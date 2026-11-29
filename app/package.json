@@ -1,6 +1,6 @@
 {
   "name": "extra-app",
-  "version": "0.4.1",
+  "version": "0.4.2",
   "description": "ExtraApp — Sovereign desktop companion & mission control cockpit for Extra computer-use engine",
   "private": true,
   "type": "module",

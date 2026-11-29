@@ -253,7 +253,7 @@ logger = logging.getLogger("extra.mcp")
 try:
     from extra import __version__ as _EXTRA_VERSION
 except ImportError:
-    _EXTRA_VERSION = "0.4.1"
+    _EXTRA_VERSION = "0.4.2"
 
 
 
@@ -1040,7 +1040,7 @@ def extra_click(
 
             if _fast_click:
 
-                d_res = distill_screen(format="compact", max_elements=60, interactive_only=True, fast=True)
+                d_res = distill_screen(format="compact", max_elements=25, interactive_only=True, fast=True)
 
             else:
 

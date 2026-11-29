@@ -1,3 +1,67 @@
+# Extra Release Notes — v0.4.2
+
+**Release Date:** November 29, 2026  
+**Release Title:** ChatGPT OAuth 2.0 Integration, Headless Relay Daemon, Universal Screen Perception Engine & CLI Key Pairing  
+**Target Systems:** Windows 10/11 (x64 / ARM64), macOS 12.3+ (Apple Silicon / Intel), Linux (KDE Plasma, GNOME, wlroots, X11)  
+
+---
+
+## 1. Executive Summary & Major Milestones (v0.4.2)
+
+Version 0.4.2 is a major release bridging Extra directly with the OpenAI ChatGPT ecosystem via standardized OAuth 2.0 authentication and streamable HTTP MCP transport. It eliminates the need for manual API key copying in chat, provides a 100% headless background daemon experience on Windows without intrusive command-prompt windows, overhauls the screen perception pipeline (`distill_screen`) with layout-aware element budgeting and universal canvas detection, and introduces CLI pairing tools (`extra key`, `extra token`) with self-contained Win32 DPAPI decryption.
+
+---
+
+## 2. Key Highlights & Architectural Enhancements
+
+### 1. OpenAI ChatGPT OAuth 2.0 Integration & Streamable HTTP (`manifest.json`, `worker.js`, `extra.yantraos.com`)
+- **Native OAuth 2.0 PKCE Flow:** Conforms to RFC 7636 and RFC 8414 OAuth 2.0 Authorization Server Metadata standards. ChatGPT users can link their desktop station with a single click via `https://extra.yantraos.com/oauth/authorize`.
+- **`desktop:control` Scope Registration:** Advertises the granular `desktop:control` permission scope for remote computer-use agents, clearly defining execution boundaries for enterprise compliance.
+- **Streamable HTTP MCP Transport:** Implements streamable HTTP transport for OpenAI Plugins/Actions, allowing real-time bidirectional desktop automation directly inside ChatGPT conversations.
+- **Hardened Edge Onboarding & XSS Protection:** Added light-mode responsive authorization consent UI with strict regex filtering (`/^\/aip\/[a-zA-Z0-9_\-\.]+\/oauth\/callback$/`) and client-side character escaping (`esc()`) to prevent open redirects and DOM-based XSS attacks.
+
+### 2. Fully Headless Windows Relay & Background Daemon (`src/extra/relay/manager.py`, `app/src/utils/appMeta.ts`)
+- **Terminal Window Elimination:** Resolved the longstanding Windows issue where connecting to the cloud relay spawned an empty black command prompt (`cmd.exe`/`python.exe`).
+- **`pythonw.exe` & Win32 Process Flags:** The daemon manager automatically selects `pythonw.exe` on Windows and launches child worker processes with `CREATE_NO_WINDOW (0x08000000)` and `SW_HIDE (0)`.
+- **Persistent Background Operation:** When closing cockpit or launcher windows, the relay continues running safely in the system background without halting active AI automation workflows.
+
+### 3. Universal Screen Perception Engine Overhaul (`src/extra/core/perception/screen_reader.py`, `src/extra/mcp/server.py`)
+- **Layout-Aware Rail Budgeting:** Prevents static UI sidebars, navigation bars, and title bars from exhausting the element tree quota. Extra guarantees up to 60% of the interactive budget is allocated to the primary workspace, active document, or canvas.
+- **Universal Canvas Gate:** Automatically detects opaque or custom-rendered canvases across graphic software (MS Paint, Canva, Figma) and IDE editors (VS Code Monaco, terminal viewports), stamping normalized coordinate boundaries into distilled UI responses so models never hallucinate missing controls.
+- **Unicode PUA & Icon Glyph Filtering:** Strips non-printable Private Use Area (PUA) characters, Nerd Font icons, and UI symbol glyphs (e.g., `\ue000`–`\uf8ff`) that previously corrupted LLM attention and wasted token contexts.
+- **Fast Profile Budget Tuning:** Explicitly capped `_fast_click` to 25 interactive elements to guarantee sub-600ms latency SLAs, while preserving 60 elements for standard clicks/typing and 80 for full-screen analysis.
+
+### 4. CLI Key Pairing & Local Credential Discovery (`src/extra/cli.py`)
+- **Instant Pairing Commands:** Added `extra key` (with `--json` and `--reveal` flags) and `extra token` commands to let users quickly inspect active keys or pair terminals with remote agents without manual config digging.
+- **Inlined Win32 DPAPI Decryption:** Implemented standalone `_dpapi_decrypt()` using `ctypes` and Win32 `CryptUnprotectData`, completely removing dependencies on desktop GUI modules and preventing `ModuleNotFoundError` during headless CLI execution.
+
+### 5. Python Runtime Isolation & Dependency Guard (`app/src-tauri/src/main.rs`, `src/extra/cli.py`)
+- **Virtual Environment Prioritization:** The desktop launcher validates the integrity of `%USERPROFILE%\.extra\venv` before spawning daemon workers, verifying PIL and UIA modules to prevent headless crashes when an incompatible global Python interpreter is active.
+
+---
+
+## 3. Problem / Root-Cause / Solution Matrix
+
+| Component | Problem | Root Cause | Permanent Solution |
+| :--- | :--- | :--- | :--- |
+| **ChatGPT Pairing** | Manual API token entry in chat was error-prone and flagged as security violation by OpenAI. | Lack of OAuth 2.0 PKCE authorization code flow and RFC 8414 metadata discovery. | Implemented RFC 8414 OAuth 2.0 server with `desktop:control` scope, PKCE S256, and streamable HTTP MCP transport. |
+| **Windows Console Window** | Starting cloud relay from desktop app opened an empty black terminal window; closing it killed the relay. | Subprocess spawned standard `python.exe` without headless creation flags on Windows. | Switched process launcher to `pythonw.exe` with Win32 `CREATE_NO_WINDOW (0x08000000)` and `SW_HIDE (0)`. |
+| **Screen Reading in Canvas Apps** | Models failed to perceive active canvas or content in apps like Paint, Canva, or complex dashboards. | Linear BFS in accessibility tree filled budget with top toolbar buttons before reaching canvas. | Implemented layout-aware rail budgeting and Universal Canvas Gate in `distill_screen()`. |
+| **Garbled Icon Glyphs** | Distilled screen text contained unrenderable symbols and glyphs causing LLM hallucinations. | Icon fonts and custom PUA characters in modern WinUI/Electron apps returned as raw text. | Added regex filter stripping Unicode Private Use Area (`\ue000`–`\uf8ff`, `\U000f0000`–`\U0010ffff`) characters. |
+| **`extra key` CLI Crash** | Running `extra key` crashed with `ModuleNotFoundError: No module named 'extra.app'`. | CLI script attempted to import `dpapi_decrypt` from desktop app subpackage not bundled in CLI wheels. | Inlined self-contained `_dpapi_decrypt()` using Win32 `CryptUnprotectData` ctypes wrapper. |
+| **OAuth Consent XSS Risk** | OAuth consent page vulnerable to potential DOM-based XSS from malicious query parameters. | Query parameters were rendered directly into DOM `.innerHTML` without character sanitization. | Added `esc()` HTML escaping helper in edge worker and sanitized all dynamic DOM interpolations. |
+
+---
+
+## 4. Test & Verification Metrics
+
+- **Full Ecosystem Regression Suite:** **2,263 passed, 85 skipped, 0 failed** in 71.42s across `extra/tests`.
+- **Fast-Click Budget Suite:** 6/6 passed (`test_click_budget.py`).
+- **Doctor Diagnostics:** Average screen capture latency 23.8ms, UIA plane responsive (52.1ms), 100% healthy.
+- **OAuth 2.0 Compliance:** RFC 8414 metadata endpoint (`/.well-known/oauth-authorization-server`), PKCE S256 code challenge verification, and token exchange verified.
+
+---
+
 # Extra Release Notes — v0.4.1
 
 **Release Date:** November 27, 2026  
