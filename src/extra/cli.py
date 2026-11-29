@@ -653,6 +653,30 @@ def cmd_connect(args: argparse.Namespace) -> int:
     return 0
 
 
+def _dpapi_decrypt(cipher_bytes: bytes) -> bytes:
+    """Decrypt data bound to the current Windows user login using Windows DPAPI."""
+    if sys.platform != "win32":
+        return cipher_bytes
+    try:
+        import ctypes
+        import ctypes.wintypes
+
+        class DATA_BLOB(ctypes.Structure):
+            _fields_ = [("cbData", ctypes.wintypes.DWORD), ("pbData", ctypes.POINTER(ctypes.c_char))]
+
+        blob_in = DATA_BLOB(len(cipher_bytes), ctypes.create_string_buffer(cipher_bytes, len(cipher_bytes)))
+        blob_out = DATA_BLOB()
+        if not ctypes.windll.crypt32.CryptUnprotectData(
+            ctypes.byref(blob_in), None, None, None, None, 0, ctypes.byref(blob_out)
+        ):
+            return cipher_bytes
+        res = ctypes.string_at(blob_out.pbData, blob_out.cbData)
+        ctypes.windll.kernel32.LocalFree(blob_out.pbData)
+        return res
+    except Exception:
+        return cipher_bytes
+
+
 def cmd_key(args: argparse.Namespace) -> int:
     """Displays the workstation's Relay Key for pairing with ChatGPT or Cloud Hub."""
     cfg_dir = Path.home() / ".extra"
@@ -681,8 +705,7 @@ def cmd_key(args: argparse.Namespace) -> int:
             creds_file = cfg_dir / "station_credentials.dat"
             if creds_file.exists():
                 raw = creds_file.read_bytes()
-                from extra.app.run_app import dpapi_decrypt
-                decrypted = dpapi_decrypt(raw)
+                decrypted = _dpapi_decrypt(raw)
                 creds = json.loads(decrypted.decode("utf-8"))
                 token = creds.get("relay_token") or (creds.get("user") or {}).get("relay_token")
                 user_id = user_id or (creds.get("user") or {}).get("id")
