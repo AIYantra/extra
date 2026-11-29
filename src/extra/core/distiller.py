@@ -84,6 +84,21 @@ CONTAINER_CONTROL_TYPES: Set[str] = {
     "AXTable",
 }
 
+PUA_AND_CONTROL_RE = re.compile(
+    r"[\ue000-\uf8ff\ufff0-\uffff\U000F0000-\U0010FFFF\x00-\x08\x0b\x0c\x0e-\x1f]"
+)
+
+
+def sanitize_ui_text(text: str) -> str:
+    """Removes PUA icon glyphs, object replacement characters, and collapses excessive whitespace."""
+    if not text:
+        return ""
+    cleaned = PUA_AND_CONTROL_RE.sub(" ", text)
+    cleaned = cleaned.replace("\ufffc", " ").replace("\ufffd", " ")
+    lines = [re.sub(r"[ \t]+", " ", line).strip() for line in cleaned.splitlines()]
+    non_empty = [ln for ln in lines if ln]
+    return " \n ".join(non_empty) if len(non_empty) > 1 else (" ".join(non_empty))
+
 
 @dataclass
 class DistillationResult:
@@ -148,7 +163,7 @@ class UIDistiller:
         window_title: Optional[str] = None,
         format: str = "markdown",
         include_coordinates: bool = True,
-        max_elements: int = 50,
+        max_elements: int = 80,
         interactive_only: bool = False,
         group_by_type: bool = True,
         force_vision: bool = False,
@@ -254,19 +269,28 @@ class UIDistiller:
                     self._vision_parser = EdgeVisionParser()
                 ws = self._vision_parser.detect_work_surface_in_window(target_hwnd)
                 if ws:
-                    work_surface_dict = ws.to_dict()
-
-                    # Universal Hybrid Canvas Vision:
-                    # Detect opaque, custom-rendered surfaces (e.g. Qt/WebGL/DirectX canvas viewports,
-                    # chat lists, artboards) where accessibility provides zero/minimal child elements.
                     ws_left, ws_top, ws_right, ws_bottom = ws.left, ws.top, ws.right, ws.bottom
                     elements_inside_ws = [
                         el for el in filtered_elements
                         if ws_left <= el.center[0] <= ws_right and ws_top <= el.center[1] <= ws_bottom
                     ]
 
-                    # If the work surface spans a major area (>= 160x160 px) but has <= 2 accessibility controls inside it:
-                    if ws.width >= 160 and ws.height >= 160 and len(elements_inside_ws) <= 2:
+                    # Universal Canvas Gate:
+                    # A region is ONLY an opaque work surface/canvas if:
+                    # 1. It spans a significant portion of the window (>= 160x160 px), AND
+                    # 2. It has <= 2 accessible controls inside it (genuinely an opaque drawing/rendering surface), AND
+                    # 3. The entire window is either an opaque surface (<= 12 content controls total) OR
+                    #    the region has 0 accessible controls inside it.
+                    # Standard control-rich windows (Settings, Chrome, Explorer, Antigravity) contain dozens of controls
+                    # inside the detected background container and MUST NOT be declared as a blank CANVAS.
+                    is_opaque_canvas = (
+                        ws.width >= 160 and ws.height >= 160
+                        and len(elements_inside_ws) <= 2
+                        and (len(content_elements) <= 12 or len(elements_inside_ws) == 0)
+                    )
+
+                    if is_opaque_canvas:
+                        work_surface_dict = ws.to_dict()
                         try:
                             canvas_crop = (ws_left, ws_top, ws_right, ws_bottom)
                             vision_canvas_elements = self._vision_parser.parse_window(
@@ -288,11 +312,9 @@ class UIDistiller:
             except Exception as ex:
                 logger.debug("Work surface viewport detection skipped: %s", ex)
 
-        # Truncate to max_elements limit
-        final_elements = filtered_elements[:max_elements]
-
-        # 4.5 Spatially Sort (Top-to-Bottom, Left-to-Right by rows)
-        sorted_elements = self._spatial_sort(final_elements)
+        # 4.5 Layout-Aware Element Budgeting & Spatial Sorting
+        # Caps high-density navigation rails and bookmark toolbars to prevent starving primary content panels
+        sorted_elements = self._balance_element_layout(filtered_elements, win_rect=win_rect, max_elements=max_elements)
 
         # Count interactives
         interactive_count = sum(
@@ -383,6 +405,16 @@ class UIDistiller:
             name = (el.name or "").strip()
             auto_id = (el.automation_id or "").strip()
 
+            # Universal Unicode Sanitization:
+            # Clean Private Use Area (PUA) glyphs (e.g. \uE000-\uF8FF, \uFFF0-\uFFFF), replacement markers,
+            # and excessive whitespace that degrade LLM comprehension in Electron/web applications.
+            if name:
+                cleaned_name = sanitize_ui_text(name)
+                if not cleaned_name and auto_id and len(auto_id) > 2 and not auto_id.startswith("{"):
+                    cleaned_name = auto_id.replace("_", " ").replace("-", " ")
+                el.name = cleaned_name
+                name = cleaned_name
+
             # Ignore offscreen or degenerate bounds
             if el.is_offscreen or el.width <= 2 or el.height <= 2:
                 continue
@@ -432,6 +464,65 @@ class UIDistiller:
             return (row_bucket, cx)
 
         return sorted(elements, key=sort_key)
+
+    def _balance_element_layout(
+        self,
+        elements: List[UIElement],
+        win_rect: Optional[Tuple[int, int, int, int]],
+        max_elements: int,
+    ) -> List[UIElement]:
+        """
+        Layout-aware element budgeting: prevents repetitive left navigation rails
+        or dense horizontal toolbars (e.g. Chrome bookmarks) from starving the primary
+        content panel in multi-column or tool-heavy desktop applications.
+        """
+        if len(elements) <= max_elements:
+            return self._spatial_sort(elements)
+
+        if win_rect and (win_rect[2] - win_rect[0]) > 200:
+            w_left, w_top, w_right, w_bottom = win_rect
+            w_width = w_right - w_left
+            w_height = w_bottom - w_top
+        else:
+            xs = [el.center[0] for el in elements]
+            ys = [el.center[1] for el in elements]
+            w_left = min(xs) if xs else 0
+            w_right = max(xs) if xs else 1920
+            w_top = min(ys) if ys else 0
+            w_bottom = max(ys) if ys else 1080
+            w_width = max(100, w_right - w_left)
+            w_height = max(100, w_bottom - w_top)
+
+        left_rail_boundary = w_left + int(w_width * 0.28)
+        top_strip_boundary = w_top + int(w_height * 0.16)
+
+        left_rail_elements: List[UIElement] = []
+        top_strip_elements: List[UIElement] = []
+        content_elements: List[UIElement] = []
+
+        for el in elements:
+            cx, cy = el.center
+            # Caption buttons (minimize, maximize, close) are preserved in content
+            if el.control_type in ("Button", "AXButton") and any(k in (el.name or "").lower() for k in ("minimize", "maximize", "close", "restore")):
+                content_elements.append(el)
+            elif cx <= left_rail_boundary and el.control_type in ("ListItem", "TreeItem", "TabItem", "Hyperlink", "AXRow"):
+                left_rail_elements.append(el)
+            elif cy <= top_strip_boundary and el.control_type in ("Button", "Hyperlink", "AXButton", "AXLink") and ("bookmark" in (el.name or "").lower() or "tab" in (el.name or "").lower()):
+                top_strip_elements.append(el)
+            else:
+                content_elements.append(el)
+
+        # Allocate fair quotas to rails and strips
+        max_rail_quota = min(14, max(8, max_elements // 5))
+        max_strip_quota = min(12, max(6, max_elements // 6))
+
+        budgeted: List[UIElement] = []
+        budgeted.extend(left_rail_elements[:max_rail_quota])
+        budgeted.extend(top_strip_elements[:max_strip_quota])
+        budgeted.extend(content_elements)
+
+        sorted_budgeted = self._spatial_sort(budgeted)
+        return sorted_budgeted[:max_elements]
 
     def _format_markdown(
         self,
@@ -601,13 +692,15 @@ class UIDistiller:
             if el.control_type in INFO_CONTROL_TYPES and el.name
         ]
         if info_items:
-            parts.append("INFO: " + "; ".join(info_items[:8]))
+            parts.append("INFO: " + "; ".join(info_items[:25]))
 
         input_items = []
         for el in elements:
             if el.control_type in INPUT_CONTROL_TYPES:
+                # Avoid duplicating multiline stream buffers in the INPUTS list
+                name_clean = el.name.split(" | Buffer:")[0].strip() if el.name else el.control_type
                 coords = f"({el.center[0]},{el.center[1]})" if include_coordinates else ""
-                input_items.append(f"[{el.element_id}] {el.name or el.control_type}{coords}")
+                input_items.append(f"[{el.element_id}] {name_clean}{coords}")
         if input_items:
             parts.append("INPUTS: " + " | ".join(input_items))
 
@@ -618,6 +711,15 @@ class UIDistiller:
                 action_items.append(f"[{el.element_id}] '{el.name or el.control_type}'{coords}")
         if action_items:
             parts.append("ACTIONS: " + " | ".join(action_items))
+
+        other_items = []
+        for el in elements:
+            if el.control_type not in INPUT_CONTROL_TYPES and el.control_type not in ACTION_CONTROL_TYPES and el.control_type not in INFO_CONTROL_TYPES:
+                if el.name and el.name != title:
+                    coords = f"({el.center[0]},{el.center[1]})" if include_coordinates else ""
+                    other_items.append(f"[{el.element_id}] {el.control_type} '{el.name}'{coords}")
+        if other_items:
+            parts.append("CONTAINERS: " + " | ".join(other_items[:15]))
 
         return "\n".join(parts)
 
@@ -664,7 +766,7 @@ def distill_screen(
     window_title: Optional[str] = None,
     format: str = "markdown",
     include_coordinates: bool = True,
-    max_elements: int = 50,
+    max_elements: int = 80,
     interactive_only: bool = False,
     group_by_type: bool = True,
     force_vision: bool = False,

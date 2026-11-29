@@ -455,7 +455,7 @@ def extra_screenshot(
 
         try:
 
-            d_res = distill_screen(format="compact", max_elements=30)
+            d_res = distill_screen(format="compact", max_elements=80)
 
             result["distilled_ui"] = d_res.content
 
@@ -1040,11 +1040,11 @@ def extra_click(
 
             if _fast_click:
 
-                d_res = distill_screen(format="compact", max_elements=25, interactive_only=True, fast=True)
+                d_res = distill_screen(format="compact", max_elements=60, interactive_only=True, fast=True)
 
             else:
 
-                d_res = distill_screen(format="compact", max_elements=25)
+                d_res = distill_screen(format="compact", max_elements=60)
 
             ret["distilled_ui"] = d_res.content
 
@@ -1242,7 +1242,7 @@ def extra_type(
 
         try:
 
-            d_res = distill_screen(format="compact", max_elements=25)
+            d_res = distill_screen(format="compact", max_elements=60)
 
             ret["distilled_ui"] = d_res.content
 
@@ -3467,7 +3467,7 @@ def extra_batch_actions(
 
         try:
 
-            d_res = distill_screen(format="compact", max_elements=30)
+            d_res = distill_screen(format="compact", max_elements=80)
 
             res["distilled_ui"] = d_res.content
 

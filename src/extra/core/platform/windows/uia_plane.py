@@ -8,8 +8,22 @@ and Set-of-Mark (SoM) visual badge overlays.
 from __future__ import annotations
 
 import ctypes
+import re
 import time
 from typing import Any, Dict, List, Optional, Set, Tuple, Union
+
+PUA_AND_CONTROL_RE = re.compile(
+    r"[\ue000-\uf8ff\ufff0-\uffff\U000F0000-\U0010FFFF\x00-\x08\x0b\x0c\x0e-\x1f]"
+)
+
+
+def _clean_pua(text: str) -> str:
+    """Strips Private Use Area (PUA) glyphs and object replacement chars from control names."""
+    if not text:
+        return ""
+    cleaned = PUA_AND_CONTROL_RE.sub(" ", text)
+    cleaned = cleaned.replace("\ufffc", " ").replace("\ufffd", " ")
+    return re.sub(r"[ \t]+", " ", cleaned).strip()
 
 from PIL import Image, ImageDraw, ImageFont
 
@@ -256,7 +270,7 @@ class UIAutomationPlane(AbstractAccessibilityPlane):
                     elif top < -8000 or left < -8000:
                         continue
 
-                    name = str(elem.CurrentName or "").strip()
+                    name = _clean_pua(str(elem.CurrentName or "").strip())
 
                     # Fallback A: ValuePattern (for Edit / ComboBox controls with empty Name)
                     if not name:
@@ -264,7 +278,7 @@ class UIAutomationPlane(AbstractAccessibilityPlane):
                             val_pat = elem.GetCurrentPattern(UIA_VALUE_PATTERN_ID)
                             if val_pat:
                                 val_iface = val_pat.QueryInterface(self._mod.IUIAutomationValuePattern)
-                                name = str(val_iface.CurrentValue or "").strip()
+                                name = _clean_pua(str(val_iface.CurrentValue or "").strip())
                         except Exception:
                             pass
 
@@ -288,7 +302,7 @@ class UIAutomationPlane(AbstractAccessibilityPlane):
                                         for v_idx in range(vis_ranges.Length):
                                             vr_txt = str(vis_ranges.GetElement(v_idx).GetText(-1) or "")
                                             for ln in vr_txt.splitlines():
-                                                s = ln.strip()
+                                                s = _clean_pua(ln.strip())
                                                 if s:
                                                     vis_lines.append(s)
                                 except Exception:
@@ -298,7 +312,7 @@ class UIAutomationPlane(AbstractAccessibilityPlane):
                                 doc_range = txt_iface.DocumentRange
                                 full_txt = str(doc_range.GetText(16384) or "").strip()
                                 if full_txt or vis_lines:
-                                    doc_lines = [ln.strip() for ln in full_txt.splitlines() if ln.strip()]
+                                    doc_lines = [_clean_pua(ln.strip()) for ln in full_txt.splitlines() if _clean_pua(ln.strip())]
                                     
                                     # Universal console/document buffer synthesis:
                                     # If <= 50 lines, retain the complete unabridged output.
