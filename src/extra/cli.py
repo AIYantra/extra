@@ -653,6 +653,73 @@ def cmd_connect(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_key(args: argparse.Namespace) -> int:
+    """Displays the workstation's Relay Key for pairing with ChatGPT or Cloud Hub."""
+    cfg_dir = Path.home() / ".extra"
+    cfg_path = cfg_dir / "config.json"
+    token = os.environ.get("EXTRA_KEY") or os.environ.get("EXTRA_RELAY_KEY")
+    user_id = None
+    email = None
+    device_id = None
+    plan = "free"
+
+    if cfg_path.exists():
+        try:
+            with open(cfg_path, "r", encoding="utf-8") as f:
+                cfg = json.load(f)
+            token = token or cfg.get("relay_token")
+            user_id = cfg.get("user_id")
+            email = cfg.get("email")
+            device_id = cfg.get("device_id")
+            plan = cfg.get("plan", "free")
+        except Exception:
+            pass
+
+    # Check station_credentials.dat if not found in config
+    if not token:
+        try:
+            creds_file = cfg_dir / "station_credentials.dat"
+            if creds_file.exists():
+                raw = creds_file.read_bytes()
+                from extra.app.run_app import dpapi_decrypt
+                decrypted = dpapi_decrypt(raw)
+                creds = json.loads(decrypted.decode("utf-8"))
+                token = creds.get("relay_token") or (creds.get("user") or {}).get("relay_token")
+                user_id = user_id or (creds.get("user") or {}).get("id")
+                email = email or (creds.get("user") or {}).get("email")
+                plan = plan or (creds.get("user") or {}).get("plan", "free")
+        except Exception:
+            pass
+
+    if getattr(args, "json", False):
+        print(json.dumps({
+            "relay_key": token,
+            "user_id": user_id,
+            "email": email,
+            "device_id": device_id,
+            "plan": plan
+        }))
+        return 0
+
+    print("\n" + "=" * 65)
+    print(" EXTRA WORKSTATION RELAY KEY")
+    print("=" * 65)
+    if token:
+        print(f"  Relay Key:   {token}")
+        if email:
+            print(f"  Account:     {email} ({plan.capitalize()})")
+        if device_id:
+            print(f"  Device ID:   {device_id}")
+        print("\n  >> TO USE WITH CHATGPT:")
+        print(f"     In ChatGPT, say: 'Use relay key {token} to [your command]'")
+        print("     Or paste this key when ChatGPT asks for your Workstation Relay Key.")
+    else:
+        print("  [!] No Relay Key found on this workstation.")
+        print("      Run Extra Desktop or sign in with: extra onboard")
+    print("=" * 65 + "\n")
+    return 0
+
+
 def relaunch_elevated(command_args: Optional[List[str]] = None) -> int:
     """Relaunches the current Extra CLI command in a new elevated UAC process on Windows."""
     if platform.system() != "Windows":
@@ -1832,6 +1899,12 @@ def build_parser() -> argparse.ArgumentParser:
     connect_parser.add_argument("--name", default=None, help="Custom friendly device name for this workstation")
     connect_parser.add_argument("--elevate", action="store_true", help="Relaunch with Administrator elevation via Windows UAC (enables UIPI automation in elevated apps)")
 
+    # key / token (View Workstation Relay Key for ChatGPT & Cloud Hub)
+    key_parser = subparsers.add_parser("key", help="Display your Workstation Relay Key for ChatGPT and Claude")
+    key_parser.add_argument("--json", action="store_true", help="Output as JSON")
+    token_parser = subparsers.add_parser("token", help="Display your Workstation Relay Key (alias for 'extra key')")
+    token_parser.add_argument("--json", action="store_true", help="Output as JSON")
+
     # elevate (Windows UAC self-elevation)
     elevate_parser = subparsers.add_parser("elevate", help="Relaunch Extra with Administrator privileges via Windows UAC")
     elevate_parser.add_argument("sub_args", nargs=argparse.REMAINDER, help="Arguments to pass to elevated Extra instance (e.g. 'extra elevate connect')")
@@ -1980,6 +2053,8 @@ def main() -> None:
         sys.exit(cmd_serve(args))
     elif args.command == "connect":
         sys.exit(cmd_connect(args))
+    elif args.command in ("key", "token"):
+        sys.exit(cmd_key(args))
     elif args.command == "elevate":
         sys.exit(cmd_elevate(args))
     elif args.command == "pip":
