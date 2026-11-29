@@ -6255,6 +6255,7 @@ async def _config_get_endpoint(request: Any) -> Any:
                 return JSONResponse({"status": "ok", "config": data})
         return JSONResponse({"status": "ok", "config": {}})
     except Exception as e:
+        logger.error("Error in /api/relay/status: %s", e, exc_info=True)
         return JSONResponse({"status": "error", "message": str(e)}, status_code=500)
 
 
@@ -6266,6 +6267,7 @@ async def _relay_status_endpoint(request: Any) -> Any:
         status_info = RelayManager.get_instance().get_status()
         return JSONResponse(status_info)
     except Exception as e:
+        logger.error("Error in /api/relay/status: %s", e, exc_info=True)
         return JSONResponse({"status": "error", "message": str(e)}, status_code=500)
 
 
@@ -6406,6 +6408,7 @@ async def _clients_configure_endpoint(request: Any) -> Any:
         success = configure_client(matched[0])
         return JSONResponse({"status": "ok", "results": {target_client: success}})
     except Exception as e:
+        logger.error("Error in /api/relay/status: %s", e, exc_info=True)
         return JSONResponse({"status": "error", "message": str(e)}, status_code=500)
 
 
@@ -6417,6 +6420,7 @@ async def _indicators_test_endpoint(request: Any) -> Any:
         result = run_sensory_handshake(skip_handshake=False)
         return JSONResponse({"status": "ok", "handshake": result})
     except Exception as e:
+        logger.error("Error in /api/relay/status: %s", e, exc_info=True)
         return JSONResponse({"status": "error", "message": str(e)}, status_code=500)
 
 @server.custom_route("/api/indicators/pulse", methods=["POST", "GET"])
@@ -6451,6 +6455,7 @@ async def _indicators_pulse_endpoint(request: Any) -> Any:
         _threading.Thread(target=_auto_complete, daemon=True).start()
         return JSONResponse({"status": "ok", "visual": True})
     except Exception as e:
+        logger.error("Error in /api/relay/status: %s", e, exc_info=True)
         return JSONResponse({"status": "error", "message": str(e)}, status_code=500)
 
 

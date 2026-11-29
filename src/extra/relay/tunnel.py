@@ -149,12 +149,22 @@ def start_tunnel(
     logger.info("Spawning tunnel: %s", " ".join(cmd))
 
     # Cloudflare outputs progress and tunnel URL on stderr
+    creationflags = 0
+    startupinfo = None
+    if sys.platform == "win32":
+        creationflags = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP
+        startupinfo = subprocess.STARTUPINFO()
+        startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+        startupinfo.wShowWindow = 0
+
     proc = subprocess.Popen(
         cmd,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
         bufsize=1,
+        creationflags=creationflags,
+        startupinfo=startupinfo,
     )
 
     tunnel_url: Optional[str] = None

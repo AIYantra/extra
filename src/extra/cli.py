@@ -1517,16 +1517,17 @@ def cmd_station(args: Optional[argparse.Namespace] = None) -> int:
                 try:
                     if str(cand).endswith(".py"):
                         if sys.platform == "win32":
-                            DETACHED_PROCESS = 0x00000008
-                            CREATE_NO_WINDOW = 0x08000000
-                            flags = DETACHED_PROCESS | CREATE_NO_WINDOW
+                            flags = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP
+                            si = subprocess.STARTUPINFO()
+                            si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+                            si.wShowWindow = 0  # SW_HIDE
                             py_bin = sys.executable
                             pyw_cand = Path(py_bin).parent / "pythonw.exe"
                             if pyw_cand.exists():
                                 py_bin = str(pyw_cand)
                             elif shutil.which("pythonw"):
                                 py_bin = shutil.which("pythonw")
-                            subprocess.Popen([py_bin, str(cand)], creationflags=flags, close_fds=True)
+                            subprocess.Popen([py_bin, str(cand)], creationflags=flags, startupinfo=si, close_fds=True)
                         else:
                             py_bin = sys.executable
                             venv_py = Path.home() / ".extra" / "venv" / "bin" / "python"
@@ -1537,8 +1538,11 @@ def cmd_station(args: Optional[argparse.Namespace] = None) -> int:
                         import ctypes
                         ret = ctypes.windll.shell32.ShellExecuteW(None, "open", str(cand), None, None, 1)
                         if ret <= 32:
-                            DETACHED_PROCESS = 0x00000008
-                            subprocess.Popen([str(cand)], creationflags=DETACHED_PROCESS, close_fds=True)
+                            flags = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP
+                            si = subprocess.STARTUPINFO()
+                            si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+                            si.wShowWindow = 0
+                            subprocess.Popen([str(cand)], creationflags=flags, startupinfo=si, close_fds=True)
                     else:
                         subprocess.Popen([str(cand)], start_new_session=True)
                     print(f"  [OK] Launched native Extra Companion: {cand}")

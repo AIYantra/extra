@@ -414,10 +414,23 @@ def _spawn_engine_process(py_exe: str, extra_src: Path) -> bool:
         log_fh = open(ENGINE_LOG_FILE, "a", encoding="utf-8", errors="replace")
         log_fh.write(f"\n===== engine spawn {time.strftime('%Y-%m-%d %H:%M:%S')} =====\n")
         log_fh.flush()
-        DETACHED_PROCESS = 0x00000008
-        CREATE_NEW_PROCESS_GROUP = 0x00000200
-        CREATE_NO_WINDOW = 0x08000000
-        flags = (DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW) if sys.platform == "win32" else 0
+        # Always prefer pythonw.exe on Windows to run fully headless without allocating a console window
+        if sys.platform == "win32":
+            py_exe_path = Path(py_exe)
+            if py_exe_path.name.lower() == "python.exe":
+                pyw_cand = py_exe_path.parent / "pythonw.exe"
+                if pyw_cand.exists():
+                    py_exe = str(pyw_cand)
+
+        flags = 0
+        startupinfo = None
+        if sys.platform == "win32":
+            # On Windows: Never combine DETACHED_PROCESS with CREATE_NO_WINDOW (MSDN: incompatible and causes Windows 11 Terminal to hook).
+            # Using CREATE_NO_WINDOW + CREATE_NEW_PROCESS_GROUP + SW_HIDE guarantees 100% headless background execution.
+            flags = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP
+            startupinfo = subprocess.STARTUPINFO()
+            startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+            startupinfo.wShowWindow = 0  # SW_HIDE
         _ENGINE_PROC = subprocess.Popen(
             [
                 py_exe,
@@ -437,6 +450,7 @@ def _spawn_engine_process(py_exe: str, extra_src: Path) -> bool:
             stdout=log_fh,
             stderr=subprocess.STDOUT,
             creationflags=flags,
+            startupinfo=startupinfo,
             close_fds=True,
         )
         _ENGINE_START_TS = time.time()
@@ -466,13 +480,21 @@ def _is_functional_engine_python(py_path: str, extra_src: Optional[Path] = None)
         env = os.environ.copy()
         if extra_src and extra_src.exists():
             env["PYTHONPATH"] = str(extra_src)
+        flags = 0
+        startupinfo = None
+        if sys.platform == "win32":
+            flags = subprocess.CREATE_NO_WINDOW
+            startupinfo = subprocess.STARTUPINFO()
+            startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+            startupinfo.wShowWindow = 0
         res = subprocess.run(
             [py_path, "-c", "from PIL import Image; import extra.cli; import mcp; import websockets"],
             env=env,
             capture_output=True,
             timeout=3.0,
             check=False,
-            creationflags=0x08000000 if sys.platform == "win32" else 0,
+            creationflags=flags,
+            startupinfo=startupinfo,
         )
         return res.returncode == 0
     except Exception:
@@ -483,39 +505,60 @@ def _resolve_engine_python(extra_src: Optional[Path] = None) -> Optional[str]:
     """Finds the best available, verified Python executable to run the Extra engine daemon.
 
     Priority order:
-    1. Dedicated isolated Extra virtual environment (~/.extra/venv/Scripts/python.exe on Windows,
+    1. Dedicated isolated Extra virtual environment (~/.extra/venv/Scripts/pythonw.exe on Windows,
        ~/.extra/venv/bin/python on POSIX). This is where install.ps1 and install.sh install all dependencies.
     2. Current sys.executable if running from source (not frozen).
-    3. System python candidates (shutil.which('python'), python3, py.exe).
+    3. System python candidates (shutil.which('pythonw'), shutil.which('python'), python3, py.exe).
     """
     candidates = []
 
     # 1. Dedicated isolated Extra virtual environment (Highest priority)
     if sys.platform == "win32":
+        venv_pyw = EXTRA_DIR / "venv" / "Scripts" / "pythonw.exe"
         venv_py = EXTRA_DIR / "venv" / "Scripts" / "python.exe"
+        if venv_pyw.exists():
+            candidates.append(str(venv_pyw))
+        if venv_py.exists():
+            candidates.append(str(venv_py))
     else:
         venv_py = EXTRA_DIR / "venv" / "bin" / "python"
-    if venv_py.exists():
-        candidates.append(str(venv_py))
+        if venv_py.exists():
+            candidates.append(str(venv_py))
 
     # 2. sys.executable if running from source (unfrozen)
     if not getattr(sys, "frozen", False) and sys.executable:
         candidates.append(sys.executable)
 
     # 3. System python candidates (shutil.which)
-    for cmd in ("python", "python3", "py"):
+    for cmd in ("pythonw", "python", "python3", "py"):
         found = shutil.which(cmd)
         if found and found not in candidates:
             candidates.append(found)
 
     # Developer fallback candidates
     for dev_cand in (
+        r"C:\Program Files\Python313\pythonw.exe",
         r"C:\Program Files\Python313\python.exe",
+        r"C:\Program Files\Python312\pythonw.exe",
         r"C:\Program Files\Python312\python.exe",
+        r"D:\yantra_workspace\extra\.venv\Scripts\pythonw.exe",
         r"D:\yantra_workspace\extra\.venv\Scripts\python.exe",
     ):
         if os.path.exists(dev_cand) and dev_cand not in candidates:
             candidates.append(dev_cand)
+
+    # On Windows, prioritize pythonw.exe over python.exe across all candidate paths
+    if sys.platform == "win32":
+        resolved_candidates = []
+        for c in candidates:
+            c_path = Path(c)
+            if c_path.name.lower() == "python.exe":
+                w_path = c_path.parent / "pythonw.exe"
+                if w_path.exists() and str(w_path) not in resolved_candidates:
+                    resolved_candidates.append(str(w_path))
+            if c not in resolved_candidates:
+                resolved_candidates.append(c)
+        candidates = resolved_candidates
 
     # First pass: find a candidate that already has PIL and all dependencies verified
     for c in candidates:
@@ -523,18 +566,31 @@ def _resolve_engine_python(extra_src: Optional[Path] = None) -> Optional[str]:
             return c
 
     # Second pass: if dedicated venv exists but is missing PIL, auto-repair it
-    if venv_py.exists():
+    if sys.platform == "win32":
+        repair_py = venv_py if venv_py.exists() else (venv_pyw if venv_pyw.exists() else None)
+    else:
+        repair_py = venv_py if venv_py.exists() else None
+    if repair_py and repair_py.exists():
         try:
-            print(f"[ExtraApp] Dedicated venv {venv_py} is missing dependencies; auto-repairing...", flush=True)
+            print(f"[ExtraApp] Dedicated venv {repair_py} is missing dependencies; auto-repairing...", flush=True)
+            flags = 0
+            startupinfo = None
+            if sys.platform == "win32":
+                flags = subprocess.CREATE_NO_WINDOW
+                startupinfo = subprocess.STARTUPINFO()
+                startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+                startupinfo.wShowWindow = 0
             subprocess.run(
-                [str(venv_py), "-m", "pip", "install", "--prefer-binary", "--quiet", "pillow", "mcp", "websockets", "mss", "pywin32", "comtypes", "psutil"],
+                [str(repair_py), "-m", "pip", "install", "--prefer-binary", "--quiet", "pillow", "mcp", "websockets", "mss", "pywin32", "comtypes", "psutil"],
                 capture_output=True,
                 timeout=45.0,
                 check=False,
-                creationflags=0x08000000 if sys.platform == "win32" else 0,
+                creationflags=flags,
+                startupinfo=startupinfo,
             )
-            if _is_functional_engine_python(str(venv_py), extra_src):
-                return str(venv_py)
+            cand_py = str(venv_pyw) if (sys.platform == "win32" and venv_pyw.exists()) else str(repair_py)
+            if _is_functional_engine_python(cand_py, extra_src):
+                return cand_py
         except Exception as e:
             print(f"[ExtraApp] Auto-repair failed: {e}", flush=True)
 
@@ -998,12 +1054,18 @@ def configure_local_client(client_id: str) -> bool:
         if agy_cmd:
             try:
                 creationflags = 0x08000000 if sys.platform == "win32" else 0
+                startupinfo = None
+                if sys.platform == "win32":
+                    startupinfo = subprocess.STARTUPINFO()
+                    startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+                    startupinfo.wShowWindow = 0
                 subprocess.run(
                     [agy_cmd, "mcp", "add", "extra", py, "-m", "extra.mcp.server"],
                     capture_output=True,
                     timeout=5,
                     check=False,
                     creationflags=creationflags,
+                    startupinfo=startupinfo,
                 )
                 success = True
             except Exception:
@@ -1443,7 +1505,12 @@ def _run_update_worker(target_version: str = None):
                 cmd = ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-Command", ps_cmd]
                 _set_update_status("installing", 75, "Applying signed Windows runtime update...")
                 creationflags = 0x08000000 if sys.platform == "win32" else 0
-                subprocess.run(cmd, timeout=300, creationflags=creationflags)
+                startupinfo = None
+                if sys.platform == "win32":
+                    startupinfo = subprocess.STARTUPINFO()
+                    startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
+                    startupinfo.wShowWindow = 0
+                subprocess.run(cmd, timeout=300, creationflags=creationflags, startupinfo=startupinfo)
             else:
                 cmd = "curl -sSL https://extra.yantraos.com/install.sh | bash"
                 _set_update_status("installing", 75, "Applying signed Unix runtime update...")
