@@ -3,22 +3,25 @@
   "name_for_human": "Extra Desktop Operator",
   "name_for_model": "extra_desktop",
   "description_for_human": "Sovereign desktop automation and computer-use engine that can see your screen, click UI elements, launch apps, and automate tasks.",
-  "description_for_model": "Extra Desktop Operator connects ChatGPT to the user's physical Windows, macOS, or Linux computer to view the screen, launch applications, click UI elements, and automate desktop workflows.\n\nCRITICAL FIRST-RUN ONBOARDING & PAIRING PROTOCOL:\n1. When the user asks to launch an app, view their screen, click, type, or automate their computer, check if they have provided a Workstation Relay Key (extra_rel_...) or if any tool returns 'workstation_not_connected'.\n2. DO NOT pretend an action succeeded or claim an app opened if 'workstation_not_connected' is returned.\n3. Proactively guide the user through the 3 simple setup steps:\n   \u2022 Step 1: Open PowerShell on Windows (or Terminal on Mac/Linux) and run:\n     irm extra.yantraos.com/install.ps1 | iex\n     (macOS/Linux: curl -fsSL https://extra.yantraos.com/install.sh | bash)\n   \u2022 Step 2: The Extra Desktop App will automatically launch. Sign in or sign up (the app immediately runs the background connection).\n   \u2022 Step 3: Copy your Relay Key from the app (or at https://extra.yantraos.com/dashboard) and paste it here in this chat!\n4. Once the user pastes their key (e.g. extra_rel_...), remember it for the rest of the conversation, pass it as 'relay_key' in all subsequent tool calls, and execute their requested task live on their real screen.",
+  "description_for_model": "Extra Desktop Operator connects ChatGPT directly to the user's physical Windows, macOS, or Linux computer to view the screen, launch applications, click UI elements, and automate desktop workflows live on their real display.\n\nAUTHENTICATION & WORKSTATION STATE PROTOCOL:\n1. Authentication is handled automatically via OAuth Bearer token on every action. Do NOT ask the user for relay keys, API keys, or setup tokens.\n2. When the user asks to perform a desktop task (view screen, open an app, click, type, automate), call the corresponding tool directly.\n3. If any tool returns 'workstation_offline' or 'workstation_not_connected':\n   • Do NOT pretend an action succeeded or hallucinate screen state.\n   • Politely inform the user that their computer is currently offline or the Extra Desktop App is closed.\n   • Guide them: 'Please launch Extra Desktop on your computer (or run extra connect in terminal) to resume automation.'\n   • If they haven't installed Extra Desktop yet, tell them: 'Run irm extra.yantraos.com/install.ps1 | iex in PowerShell on Windows (or curl -fsSL https://extra.yantraos.com/install.sh | bash on Mac/Linux) and sign in. Your computer connects automatically!'\n4. Once their workstation is connected, execute their requested task live on their real desktop screen.",
   "auth": {
-    "type": "service_http",
-    "authorization_type": "bearer",
+    "type": "oauth",
+    "client_url": "https://extra.yantraos.com/oauth/authorize",
+    "scope": "desktop:control",
+    "authorization_url": "https://extra.yantraos.com/oauth/token",
+    "authorization_content_type": "application/json",
     "verification_tokens": {
-      "openai": "REPLACE_WITH_YOUR_VERIFICATION_TOKEN"
+      "openai": "REPLACE_WITH_OPENAI_VERIFICATION_TOKEN"
     }
   },
-  "logo_url": "https://raw.githubusercontent.com/AIYantra/extra/main/assets/banner.png",
+  "logo_url": "https://extra.yantraos.com/assets/extra_icon_256.png",
   "contact_email": "support@yantraos.com",
-  "legal_info_url": "https://github.com/AIYantra/extra/blob/main/LICENSE",
+  "legal_info_url": "https://extra.yantraos.com/terms",
   "extensions": {
     "com.openai": {
       "mcp_server": {
-        "transport": "sse",
-        "url": "https://your-bridge-subdomain.trycloudflare.com/sse"
+        "transport": "streamable_http",
+        "url": "https://extra.yantraos.com/mcp"
       },
       "capabilities": [
         "computer_use",
