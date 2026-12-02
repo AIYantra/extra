@@ -71,6 +71,10 @@ jobs:
         run: |
           "$HOME/.extra/venv/bin/python" -m extra.cli doctor || true
 
+      - name: Install pytest into isolated venv
+        run: |
+          "$HOME/.extra/venv/bin/python" -m pip install -q pytest
+
       - name: Run macOS regression tests
         run: |
           "$HOME/.extra/venv/bin/python" -m pytest tests/test_station_macos_regression.py -v --tb=short
