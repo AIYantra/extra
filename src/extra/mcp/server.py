@@ -12,23 +12,13 @@ browser fast-path, and closed-loop stall breaking over standard stdio transport.
 
 from __future__ import annotations
 
-
-
 import json
-
 import logging
-
 import os
-
 import sys
-
 import time
-
 from pathlib import Path
-
-from typing import Any, Dict, List, Optional, Union
-
-
+from typing import Any, Dict, List, Optional
 
 # Defensive sys.path guard: ensure local 'mcp' folder never shadows the PyPI 'mcp' SDK
 
@@ -66,175 +56,81 @@ except ImportError:
 
 
 
-from extra.core.capture import capture_roi, capture_screen, get_capture_engine
-
-from extra.core.focus import (
-
-    find_window_by_title,
-
-    force_activate_window,
-
-    get_foreground_window,
-
-    get_window_executable_path,
-
-    list_windows,
-
-    snap_layout,
-
-    snap_window,
-
+from extra.core.capture import capture_screen
+from extra.core.composer import (
+    Milestone,
+    TaskBlueprint,
+    create_semantic_state_token,
+    fold_completed_milestone,
+    verify_milestone_acceptance,
 )
-
-from extra.core.geometry import (
-
-    attach_input_desktop,
-
-    denormalize_coordinates,
-
-    ensure_dpi_aware,
-
-    get_cursor_position,
-
-    get_monitors_info,
-
-    normalize_coordinates,
-
-)
-
-from extra.core.indicators import get_indicator_controller
-
-from extra.core.input_engine import (
-
-    atomic_clipboard_paste,
-
-    execute_batch_actions,
-
-    instant_type,
-
-    mouse_click,
-
-    mouse_double_click,
-
-    mouse_drag,
-
-    mouse_move,
-
-    mouse_scroll,
-
-    mouse_stroke,
-
-    send_hotkey,
-
-    smooth_mouse_move,
-
-)
-
-from extra.core.stall_breaker import EmergencyAbortError, StallBreaker, StallStatus
-
-from extra.core.uia_plane import SetOfMarkAnnotator, UIAutomationPlane
-
 from extra.core.distiller import distill_screen
-
-from extra.core.subtask import run_subtask
-
-from extra.core.mode import (
-
-    ExecutionMode,
-
-    ModeConfig,
-
-    MODE_PROFILES,
-
-    get_execution_mode,
-
-    get_mode_config,
-
-    set_execution_mode,
-
+from extra.core.evolution import (
+    analyze_task_trajectory,
+    crystallize_skill_evolution,
+    curate_skill_library,
+    ensure_startup_migration,
 )
-
+from extra.core.evolution.harness_generator import get_harness_synthesizer
+from extra.core.focus import (
+    find_window_by_title,
+    force_activate_window,
+    get_foreground_window,
+    get_window_executable_path,
+    snap_layout,
+)
+from extra.core.geometry import (
+    attach_input_desktop,
+    denormalize_coordinates,
+    ensure_dpi_aware,
+)
+from extra.core.indicators import get_indicator_controller
+from extra.core.input_engine import (
+    atomic_clipboard_paste,
+    execute_batch_actions,
+    instant_type,
+    mouse_click,
+    mouse_drag,
+    mouse_move,
+    mouse_scroll,
+    mouse_stroke,
+    send_hotkey,
+    smooth_mouse_move,
+)
+from extra.core.memory import (
+    finish_memory_recording,
+    recall_memory,
+    start_memory_recording,
+)
+from extra.core.memory.ingest import (
+    get_active_recorder,
+    record_action_app,
+    record_action_artifact,
+    record_action_stall,
+    record_action_step,
+)
+from extra.core.mode import (
+    get_mode_config,
+    set_execution_mode,
+)
+from extra.core.scout import scout_and_generate_skill
+from extra.core.stall_breaker import StallBreaker, StallStatus
+from extra.core.subtask import run_subtask
+from extra.core.uia_plane import SetOfMarkAnnotator, UIAutomationPlane
+from extra.fastpath.bridge import execute_bridge
 from extra.fastpath.browser import execute_browser_action
 from extra.fastpath.cdp_attach import (
     LiveBrowserSession,
-    fill_form as cdp_fill_form,
     guided_attach_error,
     probe_cdp_endpoint,
 )
-
-from extra.fastpath.fs import execute_fs_batch
-
-from extra.fastpath.shell import launch_app, open_uri, resolve_executable
-
-from extra.core.memory import (
-
-    finish_memory_recording,
-
-    recall_memory,
-
-    start_memory_recording,
-
+from extra.fastpath.cdp_attach import (
+    fill_form as cdp_fill_form,
 )
-
-from extra.core.memory.ingest import (
-
-    get_active_recorder,
-
-    record_action_app,
-
-    record_action_artifact,
-
-    record_action_stall,
-
-    record_action_step,
-
-)
-
-from extra.core.scout import scout_and_generate_skill
-
-from extra.core.evolution import (
-
-    analyze_task_trajectory,
-
-    crystallize_skill_evolution,
-
-    curate_skill_library,
-
-    ensure_startup_migration,
-
-    sanitize_skill_library,
-
-)
-
-from extra.fastpath.bridge import execute_bridge
-
 from extra.fastpath.cli_harness import execute_harness
-
 from extra.fastpath.cli_hub import get_cli_hub
-
-from extra.core.evolution.harness_generator import get_harness_synthesizer
-
-from extra.core.composer import (
-
-    Milestone,
-
-    MilestoneStatus,
-
-    TaskBlueprint,
-
-    create_semantic_state_token,
-
-    fold_completed_milestone,
-
-    verify_milestone_acceptance,
-
-)
-
-from extra.core.soul import wait_until_settled, evaluate_screen_milestone
-
-
-
-
+from extra.fastpath.fs import execute_fs_batch
+from extra.fastpath.shell import launch_app
 
 # Configure logging to stderr so stdio JSON-RPC stream remains pure
 
@@ -503,7 +399,8 @@ def extra_screenshot(
 
     if include_base64:
 
-        import io, base64
+        import base64
+        import io
 
         buf = io.BytesIO()
 
@@ -1894,9 +1791,8 @@ def extra_click_element(
 
     if not success and query:
 
-        from extra.core.soul import visual_ground
-
         from extra.core.input_engine import mouse_click
+        from extra.core.soul import visual_ground
 
 
 
@@ -4124,7 +4020,6 @@ def extra_task_complete(
         duration_sec = (time.time() - rec.start_time) if rec and hasattr(rec, "start_time") else 0.5
 
         from extra.core.metrics.ledger import ImpactLedger
-
         from extra.core.metrics.telemetry import TelemetryClient
 
 
@@ -5376,9 +5271,7 @@ def extra_workspace_export(
     """
 
     import os
-
     import zipfile
-
     from pathlib import Path
 
 
@@ -5858,8 +5751,8 @@ _last_dispatched_action: Dict[str, Any] = {
 @server.custom_route("/stats", methods=["GET"])
 @server.custom_route("/api/telemetry", methods=["GET"])
 async def _telemetry_endpoint(request: Any) -> Any:
-    from starlette.responses import JSONResponse
     import psutil
+    from starlette.responses import JSONResponse
 
     # 1. Resolve active foreground window title, PID, and process name
     target_window = "Desktop Workspace"
@@ -5942,8 +5835,9 @@ async def _telemetry_endpoint(request: Any) -> Any:
 
 @server.custom_route("/api/runs", methods=["GET"])
 async def _runs_endpoint(request: Any) -> Any:
-    from starlette.responses import JSONResponse
     import hashlib
+
+    from starlette.responses import JSONResponse
     runs = []
     try:
         from extra.core.metrics.ledger import ImpactLedger
@@ -5984,11 +5878,12 @@ async def _runs_endpoint(request: Any) -> Any:
 
 @server.custom_route("/api/lineage", methods=["GET"])
 async def _lineage_endpoint(request: Any) -> Any:
-    from starlette.responses import JSONResponse
-    from pathlib import Path
     import hashlib
     import os
     import time
+    from pathlib import Path
+
+    from starlette.responses import JSONResponse
 
     deliverables = []
     try:
@@ -6044,10 +5939,11 @@ async def _lineage_endpoint(request: Any) -> Any:
 
 @server.custom_route("/api/reveal", methods=["POST"])
 async def _reveal_endpoint(request: Any) -> Any:
-    from starlette.responses import JSONResponse
-    import subprocess
     import os
+    import subprocess
     from pathlib import Path
+
+    from starlette.responses import JSONResponse
     try:
         body = await request.json()
         target_path = body.get("path")
@@ -6103,10 +5999,11 @@ async def _windows_endpoint(request: Any) -> Any:
 
 @server.custom_route("/api/skills", methods=["GET"])
 async def _skills_endpoint(request: Any) -> Any:
-    from starlette.responses import JSONResponse
-    from pathlib import Path
     import os
     import re
+    from pathlib import Path
+
+    from starlette.responses import JSONResponse
 
     skills = []
     seen = set()
@@ -6221,25 +6118,26 @@ async def _config_sync_endpoint(request: Any) -> Any:
         for k in ["auth_token", "relay_token", "user_id", "email", "plan", "is_local_mode", "speed_mode"]:
             if k in body:
                 data[k] = body[k]
-        with open(cfg_path, "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=2)
+        from extra.relay.client import save_extra_config
+        save_extra_config(cfg_path, data)
 
         # Reactive Relay Lifecycle Hook: Auto-start or stop relay based on credentials
         relay_token = data.get("relay_token")
         is_local = data.get("is_local_mode", False)
+        relay_ok = True
         try:
             from extra.relay.manager import RelayManager
             mgr = RelayManager.get_instance()
             if relay_token and not is_local:
-                mgr.start(relay_token)
+                relay_ok = mgr.start(relay_token)
             elif is_local:
-                mgr.stop()
+                relay_ok = mgr.stop()
         except Exception:
-            pass
+            relay_ok = False
 
-        return JSONResponse({"status": "ok", "config_saved": True})
+        return JSONResponse({"status": "ok", "config_saved": True, "relay_updated": relay_ok})
     except Exception as e:
-        return JSONResponse({"status": "error", "message": str(e)}, status_code=400)
+        return JSONResponse({"status": "error", "config_saved": False, "message": str(e)}, status_code=500)
 
 
 @server.custom_route("/api/config", methods=["GET", "POST"])
@@ -6316,10 +6214,21 @@ async def _relay_stop_endpoint(request: Any) -> Any:
     from starlette.responses import JSONResponse
     try:
         from extra.relay.manager import RelayManager
-        RelayManager.get_instance().set_offline_mode()
-        return JSONResponse({"success": True, "status": RelayManager.get_instance().get_status()})
+        outcome = RelayManager.get_instance().set_offline_mode_detailed()
+        persisted = bool(outcome.get("persisted", False))
+        session_stopped = bool(outcome.get("session_stopped", False))
+        payload = {
+            "success": persisted and session_stopped,
+            "session_stopped": session_stopped,
+            "persisted": persisted,
+            "offline_persisted": persisted,
+            "error": outcome.get("error"),
+            "status": outcome.get("status"),
+        }
+        status_code = 200 if (persisted and session_stopped) else (500 if not persisted else 202)
+        return JSONResponse(payload, status_code=status_code)
     except Exception as e:
-        return JSONResponse({"success": False, "error": str(e)}, status_code=500)
+        return JSONResponse({"success": False, "session_stopped": False, "persisted": False, "error": str(e)}, status_code=500)
 
 
 @server.custom_route("/api/relay/ping", methods=["GET"])
@@ -6352,7 +6261,11 @@ async def _autostart_post_endpoint(request: Any) -> Any:
         enable = bool(body.get("enabled", True))
         minimized = bool(body.get("minimized", True))
 
-        from extra.core.platform.windows.autostart import enable_autostart, disable_autostart, get_autostart_info
+        from extra.core.platform.windows.autostart import (
+            disable_autostart,
+            enable_autostart,
+            get_autostart_info,
+        )
         if enable:
             ok = enable_autostart(minimized=minimized)
         else:
@@ -6394,7 +6307,7 @@ async def _clients_configure_endpoint(request: Any) -> Any:
         target_client = body.get("client_id")
         config_all = body.get("all", False)
         
-        from extra.core.onboard import detect_installed_clients, configure_client, configure_all_clients
+        from extra.core.onboard import configure_all_clients, configure_client, detect_installed_clients
         
         if config_all:
             res = configure_all_clients()
@@ -6486,7 +6399,6 @@ async def _panic_stop_endpoint(request: Any) -> Any:
         try:
 
             import win32api
-
             import win32con
 
             for vk in [
@@ -6543,9 +6455,10 @@ async def _resume_endpoint(request: Any) -> Any:
 
 @server.custom_route("/api/dispatch", methods=["POST"])
 async def _dispatch_endpoint(request: Any) -> Any:
-    from starlette.responses import JSONResponse
-    import secrets
     import os
+    import secrets
+
+    from starlette.responses import JSONResponse
 
     # 1. DNS Rebinding Protection: Host header validation
     host_header = request.headers.get("host", "")
@@ -6846,7 +6759,6 @@ def create_unified_mcp_app() -> Any:
     import contextlib
 
     from starlette.applications import Starlette
-
     from starlette.routing import Route
 
     try:

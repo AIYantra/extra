@@ -1,20 +1,20 @@
-import os
-import sys
-import time
+import ctypes
 import datetime
 import hashlib
 import json
-import socket
-import secrets
-import threading
-import subprocess
-import urllib.request
-import shutil
-import ctypes
 import multiprocessing
-from http.server import HTTPServer, SimpleHTTPRequestHandler, ThreadingHTTPServer
+import os
+import secrets
+import shutil
+import socket
+import subprocess
+import sys
+import threading
+import time
+import urllib.request
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Optional, Any, Dict, List
+from typing import Optional
 
 # Ensure extra src is in sys.path
 _src_cand = Path(__file__).resolve().parent.parent / "src"
@@ -111,8 +111,9 @@ def _resolve_runtime_version() -> str:
         pass
     # 5. Live module reload
     try:
-        import extra
         import importlib
+
+        import extra
         importlib.reload(extra)
         v = getattr(extra, "__version__", None)
         if v:
@@ -292,7 +293,7 @@ def start_background_relay(relay_token: str):
         if _RELAY_RUNNING and _RELAY_THREAD and _RELAY_THREAD.is_alive():
             if _ACTIVE_RELAY_TOKEN == relay_token:
                 return
-            print(f"[ExtraApp] Relay passkey changed while running. Reconnecting...", flush=True)
+            print("[ExtraApp] Relay passkey changed while running. Reconnecting...", flush=True)
             if _RELAY_LOOP and _RELAY_LOOP.is_running():
                 try:
                     _RELAY_LOOP.call_soon_threadsafe(_RELAY_LOOP.stop)
@@ -308,7 +309,8 @@ def start_background_relay(relay_token: str):
             try:
                 print(f"[ExtraApp] Connecting to Cloud Hub with token {relay_token[:15]}...", flush=True)
                 import asyncio
-                from extra.relay.client import run_relay_loop, DEFAULT_RELAY_URL
+
+                from extra.relay.client import DEFAULT_RELAY_URL, run_relay_loop
 
                 _RELAY_LOOP = asyncio.new_event_loop()
                 asyncio.set_event_loop(_RELAY_LOOP)
@@ -680,9 +682,10 @@ def run_live_magic_demo() -> dict:
         if str(extra_src) not in sys.path:
             sys.path.insert(0, str(extra_src))
 
-        from extra.fastpath.shell import launch_app
         from extra.core.input import type_text
         from extra.core.snap import snap_window
+
+        from extra.fastpath.shell import launch_app
 
         # 1. Launch calculator
         launch_res = launch_app("calc", wait_for_window=True, timeout=3.0)
@@ -2981,7 +2984,7 @@ class SPAHandler(SimpleHTTPRequestHandler):
             # Seamless OAuth CSRF state injection if opening the desktop sign-in bridge
             if "desktop_callback=" in target_url:
                 try:
-                    from urllib.parse import urlparse, parse_qs, urlencode, urlunparse
+                    from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
                     parsed = urlparse(target_url)
                     q = parse_qs(parsed.query)
                     if "desktop_callback" in q:
@@ -3130,19 +3133,41 @@ class SPAHandler(SimpleHTTPRequestHandler):
                 urllib.request.urlopen(stop_req, timeout=1.5)
             except Exception:
                 pass
+            persisted = False
+            save_err = None
             try:
+                from extra.relay.client import save_extra_config
                 cfg_path = Path.home() / ".extra" / "config.json"
                 cfg_data = {}
                 if cfg_path.exists():
                     with open(cfg_path, "r", encoding="utf-8") as f:
                         cfg_data = json.load(f)
                 cfg_data["is_local_mode"] = True
-                cfg_path.parent.mkdir(parents=True, exist_ok=True)
-                with open(cfg_path, "w", encoding="utf-8") as f:
-                    json.dump(cfg_data, f, indent=2)
-            except Exception:
-                pass
-            return self._send_json({"success": True, "status": "stopped"})
+                save_extra_config(cfg_path, cfg_data)
+                persisted = True
+            except Exception as ce:
+                save_err = str(ce)
+            if not persisted:
+                return self._send_json(
+                    {
+                        "success": False,
+                        "session_stopped": True,
+                        "persisted": False,
+                        "offline_persisted": False,
+                        "error": save_err,
+                        "status": "stopped",
+                    },
+                    500,
+                )
+            return self._send_json(
+                {
+                    "success": True,
+                    "session_stopped": True,
+                    "persisted": True,
+                    "offline_persisted": True,
+                    "status": "disabled",
+                }
+            )
 
         elif clean_path in ("/api/extra/relay/sync", "/api/relay/sync"):
             return self._send_json({
@@ -3766,12 +3791,22 @@ def main():
     threading.Thread(target=start_extra_server_background, daemon=True).start()
     print("[SPLASH] stage=engine label=Warming local engine", flush=True)
 
-    # 2b. Auto-connect background Cloud Relay if user has relay credentials
+    # 2b. Auto-connect background Cloud Relay if user has relay credentials and offline mode is not enabled
     creds = get_stored_credentials()
     r_tok = creds.get("relay_token") or (creds.get("user") or {}).get("relay_token")
-    if r_tok and r_tok != "anonymous":
+    is_local_mode = False
+    try:
+        cfg_file = Path.home() / ".extra" / "config.json"
+        if cfg_file.exists():
+            with open(cfg_file, "r", encoding="utf-8") as cf:
+                is_local_mode = bool(json.load(cf).get("is_local_mode", False))
+    except Exception:
+        is_local_mode = False
+    if r_tok and r_tok != "anonymous" and not is_local_mode:
         start_background_relay(r_tok)
         print(f"[SPLASH] stage=relay label=Connecting Cloud Hub ({r_tok[:10]}...)", flush=True)
+    elif is_local_mode:
+        print("[SPLASH] stage=relay label=Sovereign Offline Mode active", flush=True)
 
     # 3. Host or connect to frontend
     app_port = 5173

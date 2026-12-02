@@ -73,6 +73,7 @@ def verify(expected_version: str, check_web: bool = False) -> int:
         _check_regex(EXTRA_ROOT / "Formula/extra.rb", rf"v{ver_re}\.tar\.gz", "Formula/extra.rb URL"),
         _check_regex(EXTRA_ROOT / "Formula/extra.rb", rf"extra {ver_re}", "Formula/extra.rb test"),
         _check_regex(EXTRA_ROOT / "install.sh", rf'\\"version\\":\\"{ver_re}\\"', "install.sh"),
+        _check_regex(EXTRA_ROOT / "install.ps1", rf'"version":"{ver_re}"', "install.ps1"),
         _check_regex(
             EXTRA_ROOT / "app/src/utils/appMeta.ts", rf'DEFAULT_APP_VERSION\s*=\s*"{ver_re}"', "appMeta.ts"
         ),

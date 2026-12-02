@@ -304,6 +304,11 @@ export function DashboardTopBar({
                         <span className="size-1.5 rounded-full bg-[#0e8345] animate-pulse" />
                         Active (ap-south-1)
                       </span>
+                    ) : relayStatus?.status === "stopping" ? (
+                      <span className="inline-flex items-center gap-1 font-medium text-amber-600">
+                        <span className="size-1.5 rounded-full bg-amber-500 animate-pulse" />
+                        Stopping...
+                      </span>
                     ) : relayStatus?.status === "connecting" && !isLocalOfflineMode ? (
                       <span className="inline-flex items-center gap-1 font-medium text-amber-600">
                         <span className="size-1.5 rounded-full bg-amber-500 animate-pulse" />

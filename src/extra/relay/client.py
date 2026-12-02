@@ -16,39 +16,132 @@ import sys
 import threading
 import time
 import urllib.parse
-from typing import Dict, Any, Optional, Set
+from typing import Any, Dict, Optional
 
 logger = logging.getLogger("extra.relay")
 
 DEFAULT_RELAY_URL = "wss://rf4v1b6vul.execute-api.ap-south-1.amazonaws.com/prod"
+ACTION_DEDUP_TTL_SEC = 86400.0
 
-DEFAULT_ALLOWED_RELAY_TOOLS = frozenset({
-    "extra_screenshot",
-    "extra_click",
-    "extra_click_element",
-    "extra_mouse_move",
-    "extra_type",
-    "extra_hotkey",
-    "extra_focus_window",
-    "extra_snap_layout",
-    "extra_scroll",
-    "extra_drag",
-    "extra_stroke",
-    "extra_inspect_ui",
-    "extra_batch_actions",
-    "extra_subtask_run",
-    "extra_soul_wait",
-    "extra_indicate_status",
-    "extra_task_start",
-    "extra_task_complete",
-    "extra_launch",
-    "extra_confirm_modal",
-})
 
-DANGEROUS_REMOTE_TOOLS = frozenset({
-    "extra_execute_bridge",
-    "extra_harness_run",
-})
+def _account_scope_for_token(token: Optional[str]) -> str:
+    """Derives a non-secret account scope identifier for persistent action deduplication."""
+    import hashlib
+
+    raw = (token or "anonymous").strip()
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+
+
+class PersistentActionDedupStore:
+    """
+    Disk-backed deduplication & cancellation store keyed by (account_scope, device_id, action_id).
+    Survives WebSocket reconnects and full desktop client restarts for `ttl_sec` seconds.
+    """
+
+    def __init__(self, cache_path: Optional[Any] = None, ttl_sec: float = ACTION_DEDUP_TTL_SEC) -> None:
+        from pathlib import Path
+
+        self.cache_path = (
+            Path(cache_path)
+            if cache_path is not None
+            else (Path.home() / ".extra" / "relay_action_cache.json")
+        )
+        self.ttl_sec = float(ttl_sec)
+        self._lock = threading.Lock()
+        self._entries: Dict[str, Dict[str, Any]] = {}
+        self._load()
+
+    @staticmethod
+    def _make_key(account_scope: str, device_id: str, action_id: str) -> str:
+        return f"{account_scope}:{device_id}:{action_id}"
+
+    def _prune_expired_locked(self, now: Optional[float] = None) -> None:
+        ts = time.time() if now is None else now
+        expired = [k for k, v in self._entries.items() if float(v.get("expires_at", 0)) <= ts]
+        for k in expired:
+            self._entries.pop(k, None)
+
+    def _load(self) -> None:
+        try:
+            if self.cache_path.exists():
+                raw = json.loads(self.cache_path.read_text(encoding="utf-8"))
+                if isinstance(raw, dict):
+                    self._entries = {str(k): v for k, v in raw.items() if isinstance(v, dict)}
+                    self._prune_expired_locked()
+        except Exception as exc:
+            logger.debug("Ignoring unreadable relay action dedup cache: %s", exc)
+            self._entries = {}
+
+    def _flush_locked(self) -> None:
+        self._prune_expired_locked()
+        save_extra_config(self.cache_path, self._entries)
+
+    def get(self, account_scope: str, device_id: str, action_id: str) -> Optional[Dict[str, Any]]:
+        key = self._make_key(account_scope, device_id, action_id)
+        with self._lock:
+            self._prune_expired_locked()
+            entry = self._entries.get(key)
+            return dict(entry) if isinstance(entry, dict) else None
+
+    def record(
+        self,
+        account_scope: str,
+        device_id: str,
+        action_id: str,
+        *,
+        status: str,
+        result: Optional[Dict[str, Any]] = None,
+        executed: bool = True,
+        canceled: bool = False,
+    ) -> None:
+        key = self._make_key(account_scope, device_id, action_id)
+        now = time.time()
+        with self._lock:
+            self._entries[key] = {
+                "account_scope": account_scope,
+                "device_id": device_id,
+                "action_id": action_id,
+                "status": status,
+                "executed": executed,
+                "canceled": canceled,
+                "result": result,
+                "updated_at": now,
+                "expires_at": now + self.ttl_sec,
+            }
+            self._flush_locked()
+
+
+DEFAULT_ALLOWED_RELAY_TOOLS = frozenset(
+    {
+        "extra_screenshot",
+        "extra_click",
+        "extra_click_element",
+        "extra_mouse_move",
+        "extra_type",
+        "extra_hotkey",
+        "extra_focus_window",
+        "extra_snap_layout",
+        "extra_scroll",
+        "extra_drag",
+        "extra_stroke",
+        "extra_inspect_ui",
+        "extra_batch_actions",
+        "extra_subtask_run",
+        "extra_soul_wait",
+        "extra_indicate_status",
+        "extra_task_start",
+        "extra_task_complete",
+        "extra_launch",
+        "extra_confirm_modal",
+    }
+)
+
+DANGEROUS_REMOTE_TOOLS = frozenset(
+    {
+        "extra_execute_bridge",
+        "extra_harness_run",
+    }
+)
 
 
 def get_allowed_relay_tools() -> frozenset:
@@ -130,18 +223,20 @@ def get_persistent_device_id() -> str:
 _CUSTOM_TOOL_EXECUTOR = None
 
 
-
 _UPLOAD_SESSION = None
+
 
 def get_upload_session():
     global _UPLOAD_SESSION
     if _UPLOAD_SESSION is None:
         try:
             import requests
+
             _UPLOAD_SESSION = requests.Session()
         except Exception:
             _UPLOAD_SESSION = None
     return _UPLOAD_SESSION
+
 
 def register_tool_executor(executor_fn) -> None:
     """Registers an external tool executor callback (e.g. from MCP server or test harness)."""
@@ -154,9 +249,11 @@ def generate_relay_safe_b64(file_path: str, max_b64_len: int = 18000) -> Optiona
     if not file_path or not os.path.exists(file_path):
         return None
     try:
-        from PIL import Image
-        import io
         import base64
+        import io
+
+        from PIL import Image
+
         im = Image.open(file_path)
         w, h = im.size
         for target_w, quality in [(640, 45), (512, 35), (400, 30), (320, 25)]:
@@ -191,10 +288,12 @@ async def execute_local_tool(
 
     # Dangerous remote tools (bridge code execution, arbitrary CLI harnesses) are permanently forbidden
     if tool_name in DANGEROUS_REMOTE_TOOLS:
-        logger.warning("Remote tool execution rejected: '%s' is permanently disabled over Cloud Relay", tool_name)
+        logger.warning(
+            "Remote tool execution rejected: '%s' is permanently disabled over Cloud Relay", tool_name
+        )
         return {
             "success": False,
-            "error": f"Security Policy Violation: Tool '{tool_name}' is permanently restricted from remote cloud execution."
+            "error": f"Security Policy Violation: Tool '{tool_name}' is permanently restricted from remote cloud execution.",
         }
 
     # Enforce strict remote execution allowlist
@@ -203,14 +302,24 @@ async def execute_local_tool(
         logger.warning("Remote tool execution rejected: '%s' is not in ALLOWED_RELAY_TOOLS", tool_name)
         return {
             "success": False,
-            "error": f"Security Policy Violation: Tool '{tool_name}' is restricted from remote cloud execution."
+            "error": f"Security Policy Violation: Tool '{tool_name}' is restricted from remote cloud execution.",
         }
 
     try:
         safe_args = dict(arguments) if isinstance(arguments, dict) else {}
 
         # 0. Clean routing and auth metadata keys defensively
-        for meta_k in ("relay_key", "relay_token", "key", "token", "sandbox", "device_id", "user_id", "auth", "authorization"):
+        for meta_k in (
+            "relay_key",
+            "relay_token",
+            "key",
+            "token",
+            "sandbox",
+            "device_id",
+            "user_id",
+            "auth",
+            "authorization",
+        ):
             safe_args.pop(meta_k, None)
 
         # 1. Pluggable tool executor callback (decoupled from mcp.server)
@@ -231,6 +340,7 @@ async def execute_local_tool(
 
             # Filter arguments to match the tool function signature
             import inspect
+
             sig = inspect.signature(tool_func)
             has_varkw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
             if not has_varkw:
@@ -256,9 +366,11 @@ async def execute_local_tool(
             uploaded = False
             if fp and os.path.exists(fp):
                 try:
-                    from PIL import Image
                     import io
                     import urllib.request
+
+                    from PIL import Image
+
                     im = Image.open(fp)
                     w, h = im.size
                     inner_res["width"] = w
@@ -280,30 +392,34 @@ async def execute_local_tool(
 
                     session = get_upload_session()
                     if session is not None:
-                        up_resp = session.post(
-                            up_url,
-                            data=img_data,
-                            headers=up_headers,
-                            timeout=6
-                        )
+                        up_resp = session.post(up_url, data=img_data, headers=up_headers, timeout=6)
                         if up_resp.status_code == 200:
                             inner_res["s3_image_key"] = f"screenshots/{act_id}.jpg"
                             inner_res["image_url"] = f"https://extra.yantraos.com/screenshots/{act_id}.jpg"
                             uploaded = True
-                            logger.info("Uploaded full-resolution screenshot (%sx%s, %s bytes) to S3 via persistent session.", w, h, len(img_data))
+                            logger.info(
+                                "Uploaded full-resolution screenshot (%sx%s, %s bytes) to S3 via persistent session.",
+                                w,
+                                h,
+                                len(img_data),
+                            )
                     else:
                         up_req = urllib.request.Request(
-                            up_url,
-                            data=img_data,
-                            headers=up_headers,
-                            method="POST"
+                            up_url, data=img_data, headers=up_headers, method="POST"
                         )
                         with urllib.request.urlopen(up_req, timeout=6) as up_resp:
                             if up_resp.status == 200:
                                 inner_res["s3_image_key"] = f"screenshots/{act_id}.jpg"
-                                inner_res["image_url"] = f"https://extra.yantraos.com/screenshots/{act_id}.jpg"
+                                inner_res["image_url"] = (
+                                    f"https://extra.yantraos.com/screenshots/{act_id}.jpg"
+                                )
                                 uploaded = True
-                                logger.info("Uploaded full-resolution screenshot (%sx%s, %s bytes) to S3 via urllib.", w, h, len(img_data))
+                                logger.info(
+                                    "Uploaded full-resolution screenshot (%sx%s, %s bytes) to S3 via urllib.",
+                                    w,
+                                    h,
+                                    len(img_data),
+                                )
                 except Exception as ex:
                     logger.debug("Full-res screenshot upload failed, falling back to safe thumbnail: %s", ex)
 
@@ -328,10 +444,13 @@ async def run_relay_loop(
     reconnect_delay: float = 3.0,
     on_state_change: Optional[Any] = None,
     stop_event: Optional[Any] = None,
+    dedup_cache_path: Optional[Any] = None,
+    dedup_ttl_sec: float = ACTION_DEDUP_TTL_SEC,
 ) -> None:
     """
     Main background event loop maintaining the outbound WebSocket relay.
-    Supports graceful termination and sovereign air-gap isolation via stop_event.
+    Supports graceful termination, persistent action deduplication across reconnect/restart,
+    and honest pre-execution vs in-flight cancellation semantics.
     """
     import websockets
 
@@ -342,6 +461,92 @@ async def run_relay_loop(
         device_name = get_default_device_name()
 
     from pathlib import Path
+
+    dedup_store = PersistentActionDedupStore(cache_path=dedup_cache_path, ttl_sec=dedup_ttl_sec)
+    in_flight_tasks: Dict[str, asyncio.Task] = {}
+    executing_started: set[str] = set()
+    canceled_before_start: set[str] = set()
+
+    def _build_result_frame(act_id: str, outcome: Dict[str, Any], deduplicated: bool = False) -> str:
+        resp: Dict[str, Any] = {
+            "action": "result",
+            "action_id": act_id,
+            "device_id": device_id,
+            "result": outcome,
+            "deduplicated": deduplicated,
+            "timestamp": int(time.time() * 1000),
+        }
+        raw_payload = json.dumps(resp)
+        # Hard Guard: AWS API Gateway drops connections if frame > 32,768 bytes (Error 1009)
+        if len(raw_payload.encode("utf-8")) > 30000:
+            inner = resp.get("result", {}).get("result", {})
+            if isinstance(inner, dict) and "screenshot_base64" in inner:
+                inner["screenshot_base64"] = (
+                    "[Image omitted: exceeded 30KB frame limit. Use extra_inspect_ui]"
+                )
+            raw_payload = json.dumps(resp)
+        return raw_payload
+
+    async def _send_safe(ws_conn: Any, payload_str: str) -> None:
+        try:
+            await ws_conn.send(payload_str)
+        except Exception as send_err:
+            logger.warning(
+                "Failed sending relay frame (will rely on persistent dedup cache on retry): %s", send_err
+            )
+
+    async def _execute_once_and_persist(
+        ws_conn: Any,
+        act_id: str,
+        t_name: str,
+        t_args: Dict[str, Any],
+        acct_scope: str,
+        tok_snapshot: str,
+    ) -> None:
+        try:
+            if act_id in canceled_before_start:
+                canceled_res = {
+                    "success": False,
+                    "status": "canceled",
+                    "canceled": True,
+                    "executed": False,
+                    "error": "Action was canceled before execution.",
+                }
+                dedup_store.record(
+                    acct_scope,
+                    device_id,
+                    act_id,
+                    status="canceled",
+                    result=canceled_res,
+                    executed=False,
+                    canceled=True,
+                )
+                await _send_safe(ws_conn, _build_result_frame(act_id, canceled_res))
+                return
+
+            executing_started.add(act_id)
+            outcome = await execute_local_tool(
+                t_name,
+                t_args,
+                action_id=act_id,
+                relay_token=tok_snapshot,
+            )
+            # Persist BEFORE sending so delayed ack or transport drop never loses outcome
+            dedup_store.record(
+                acct_scope,
+                device_id,
+                act_id,
+                status="completed",
+                result=outcome,
+                executed=True,
+                canceled=False,
+            )
+            await _send_safe(ws_conn, _build_result_frame(act_id, outcome))
+            logger.info("Completed action %s: success=%s", act_id, outcome.get("success"))
+            print(f"[ACTION] Completed: {t_name} (success={outcome.get('success')})", flush=True)
+        finally:
+            in_flight_tasks.pop(act_id, None)
+            executing_started.discard(act_id)
 
     current_token = token
     while not (stop_event and stop_event.is_set()):
@@ -369,6 +574,7 @@ async def run_relay_loop(
             if stop_event and stop_event.is_set():
                 break
 
+            account_scope = _account_scope_for_token(current_token)
             params = {
                 "token": current_token,
                 "device_id": device_id,
@@ -407,45 +613,120 @@ async def run_relay_loop(
                 last_ping_time = time.time()
                 while not (stop_event and stop_event.is_set()):
                     try:
-                        # Short timeout to allow timely checking of stop_event
+                        # Short timeout to allow timely checking of stop_event and concurrent cancel frames
                         message_raw = await asyncio.wait_for(ws.recv(), timeout=2.0)
                         data = json.loads(message_raw)
 
                         action = data.get("action")
+                        if action == "cancel":
+                            target_id = str(data.get("action_id") or "").strip()
+                            if not target_id:
+                                continue
+                            cached = dedup_store.get(account_scope, device_id, target_id)
+                            if cached and cached.get("status") == "completed":
+                                ack = {
+                                    "action": "cancel_ack",
+                                    "action_id": target_id,
+                                    "device_id": device_id,
+                                    "status": "already_completed",
+                                    "canceled": False,
+                                    "effect_known": True,
+                                    "executed": True,
+                                }
+                            elif target_id in in_flight_tasks or target_id in executing_started:
+                                ack = {
+                                    "action": "cancel_ack",
+                                    "action_id": target_id,
+                                    "device_id": device_id,
+                                    "status": "completion_unknown",
+                                    "canceled": False,
+                                    "effect_known": False,
+                                    "executed": False,
+                                    "error": "Action is already executing; side effect cannot be safely rolled back.",
+                                }
+                            else:
+                                canceled_before_start.add(target_id)
+                                canceled_res = {
+                                    "success": False,
+                                    "status": "canceled",
+                                    "canceled": True,
+                                    "executed": False,
+                                    "error": "Action canceled before execution.",
+                                }
+                                dedup_store.record(
+                                    account_scope,
+                                    device_id,
+                                    target_id,
+                                    status="canceled",
+                                    result=canceled_res,
+                                    executed=False,
+                                    canceled=True,
+                                )
+                                ack = {
+                                    "action": "cancel_ack",
+                                    "action_id": target_id,
+                                    "device_id": device_id,
+                                    "status": "canceled",
+                                    "canceled": True,
+                                    "effect_known": True,
+                                    "executed": False,
+                                }
+                            await _send_safe(ws, json.dumps(ack))
+                            continue
+
                         if action == "execute":
-                            action_id = data.get("action_id")
-                            tool_name = data.get("tool")
+                            action_id = str(data.get("action_id") or f"act_{secrets.token_hex(12)}")
+                            tool_name = str(data.get("tool") or "")
                             tool_args = data.get("arguments", {})
+
+                            # 1. Persistent deduplication across reconnect & restart
+                            cached = dedup_store.get(account_scope, device_id, action_id)
+                            if cached and isinstance(cached.get("result"), dict):
+                                logger.info(
+                                    "Deduplicating replay for action_id=%s (status=%s)",
+                                    action_id,
+                                    cached.get("status"),
+                                )
+                                await _send_safe(
+                                    ws, _build_result_frame(action_id, cached["result"], deduplicated=True)
+                                )
+                                continue
+
+                            # 2. Canceled before dispatch started
+                            if action_id in canceled_before_start:
+                                canceled_res = {
+                                    "success": False,
+                                    "status": "canceled",
+                                    "canceled": True,
+                                    "executed": False,
+                                    "error": "Action was canceled before execution.",
+                                }
+                                await _send_safe(
+                                    ws, _build_result_frame(action_id, canceled_res, deduplicated=True)
+                                )
+                                continue
+
+                            # 3. Currently in-flight: never spawn a second concurrent execution
+                            if action_id in in_flight_tasks and not in_flight_tasks[action_id].done():
+                                logger.info(
+                                    "Suppressing duplicate execute frame for in-flight action_id=%s",
+                                    action_id,
+                                )
+                                continue
 
                             logger.info("Executing remote tool: %s (%s)", tool_name, action_id)
                             print(f"[ACTION] Received: {tool_name} -> executing on glass...", flush=True)
-
-                            # Run tool locally with token passed for screenshot upload authentication
-                            outcome = await execute_local_tool(
-                                tool_name,
-                                tool_args,
-                                action_id=action_id,
-                                relay_token=current_token,
+                            task = asyncio.create_task(
+                                _execute_once_and_persist(
+                                    ws,
+                                    action_id,
+                                    tool_name,
+                                    tool_args,
+                                    account_scope,
+                                    current_token,
+                                )
                             )
-
-                            # Send result back across relay
-                            resp = {
-                                "action": "result",
-                                "action_id": action_id,
-                                "result": outcome,
-                                "timestamp": int(time.time() * 1000)
-                            }
-                            raw_payload = json.dumps(resp)
-                            # Hard Guard: AWS API Gateway drops connections if frame > 32,768 bytes (Error 1009)
-                            if len(raw_payload.encode("utf-8")) > 30000:
-                                inner = resp.get("result", {}).get("result", {})
-                                if isinstance(inner, dict) and "screenshot_base64" in inner:
-                                    inner["screenshot_base64"] = "[Image omitted: exceeded 30KB frame limit. Use extra_inspect_ui]"
-                                raw_payload = json.dumps(resp)
-
-                            await ws.send(raw_payload)
-                            logger.info("Completed action %s: success=%s", action_id, outcome.get("success"))
-                            print(f"[ACTION] Completed: {tool_name} (success={outcome.get('success')})", flush=True)
+                            in_flight_tasks[action_id] = task
 
                     except asyncio.TimeoutError:
                         if stop_event and stop_event.is_set():
@@ -494,8 +775,13 @@ async def run_relay_loop(
 
             err_str = str(e)
             if "403" in err_str:
-                logger.warning("Relay connection rejected (HTTP 403 Forbidden). Token may be invalid, rotated, or fleet machine limit reached.")
-                print(f"[!] Relay connection rejected (HTTP 403 Forbidden: invalid key or fleet limit reached). Rechecking local config in {reconnect_delay}s...", flush=True)
+                logger.warning(
+                    "Relay connection rejected (HTTP 403 Forbidden). Token may be invalid, rotated, or fleet machine limit reached."
+                )
+                print(
+                    f"[!] Relay connection rejected (HTTP 403 Forbidden: invalid key or fleet limit reached). Rechecking local config in {reconnect_delay}s...",
+                    flush=True,
+                )
             else:
                 logger.error("Unexpected error in relay loop: %s", e)
                 print(f"[!] Relay error: {e}. Reconnecting in {reconnect_delay}s...", flush=True)
@@ -531,11 +817,13 @@ def start_relay(
 ) -> None:
     """Synchronous entry point to start the relay event loop."""
     try:
-        asyncio.run(run_relay_loop(
-            hub_url=hub_url,
-            token=token,
-            device_id=device_id,
-            device_name=device_name,
-        ))
+        asyncio.run(
+            run_relay_loop(
+                hub_url=hub_url,
+                token=token,
+                device_id=device_id,
+                device_name=device_name,
+            )
+        )
     except KeyboardInterrupt:
         print("\n[*] Disconnected from Extra Cloud Hub. Goodbye!", flush=True)

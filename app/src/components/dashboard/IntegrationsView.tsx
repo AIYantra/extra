@@ -503,6 +503,8 @@ export function IntegrationsView({ onNavigateTab: _onNavigateTab }: Integrations
                   <span className="text-xs font-semibold text-[#1a1a1c]">
                     {!isAuthenticated
                       ? "Cloud Relay Dormant (Unauthenticated)"
+                      : relayStatus?.status === "stopping"
+                      ? "Cloud Relay Stopping..."
                       : isLocalOfflineMode || (!relayStatus?.connected && relayStatus?.status === "stopped")
                       ? "Sovereign Offline Mode (~/.extra)"
                       : relayStatus?.connected

@@ -234,8 +234,10 @@ export interface ToolTestResult {
 
 export interface LiveRelayStatus {
   running: boolean;
-  status: "stopped" | "connecting" | "connected" | "reconnecting" | "disabled";
+  status: "stopped" | "stopping" | "connecting" | "connected" | "reconnecting" | "disabled";
   connected: boolean;
+  stopping?: boolean;
+  offline_persisted?: boolean | null;
   token_configured: boolean;
   device_name: string;
   hub_url: string;

@@ -670,6 +670,11 @@ export function SettingsView({ onNavigateTab }: SettingsViewProps = {}) {
                         <span className="size-1.5 rounded-full bg-[#0e8345] animate-ping" />
                         Online (AWS ap-south-1)
                       </span>
+                    ) : isAuthenticated && relayStatus?.status === "stopping" ? (
+                      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium bg-[#fff8e6] text-[#b7791f] border border-[#f5dfa8]">
+                        <span className="size-1.5 rounded-full bg-amber-500 animate-pulse" />
+                        Stopping...
+                      </span>
                     ) : isAuthenticated && isLocalOfflineMode ? (
                       <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium bg-[#f0f2f6] text-[#525866] border border-[#dfe4eb]">
                         <span className="size-1.5 rounded-full bg-[#868c98]" />
