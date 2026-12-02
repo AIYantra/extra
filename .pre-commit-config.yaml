@@ -1,0 +1,51 @@
+default_install_hook_types: [pre-commit, pre-push]
+default_stages: [pre-commit]
+
+repos:
+  - repo: local
+    hooks:
+      - id: gitleaks-staged
+        name: gitleaks (staged secrets scan)
+        entry: gitleaks git --staged --redact --no-banner
+        language: system
+        pass_filenames: false
+
+      - id: syntax-and-conflicts
+        name: JSON / YAML syntax & merge conflict check
+        entry: uv run --no-sync python scripts/check_repo_syntax.py
+        language: system
+        types_or: [json, yaml, text]
+
+      - id: ruff-check
+        name: ruff lint (changed Python files)
+        entry: uv run --no-sync python -m ruff check --fix
+        language: system
+        types: [python]
+
+      - id: ruff-format
+        name: ruff format check (changed Python files)
+        entry: uv run --no-sync python -m ruff format --check
+        language: system
+        types: [python]
+
+      - id: verify-manifests
+        name: verify manifest version parity & JSON syntax
+        entry: uv run --no-sync python scripts/verify_manifests.py
+        language: system
+        pass_filenames: false
+        stages: [pre-push]
+
+      - id: pytest-unit
+        name: pytest unit suite
+        entry: uv run --no-sync python -m pytest tests -m "unit" -q
+        language: system
+        pass_filenames: false
+        stages: [pre-push]
+
+      - id: app-typecheck
+        name: desktop cockpit TypeScript check (app/)
+        entry: npm --prefix app run typecheck
+        language: system
+        pass_filenames: false
+        files: ^app/
+        stages: [pre-push]
