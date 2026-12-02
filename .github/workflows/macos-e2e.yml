@@ -85,8 +85,8 @@ jobs:
 
       - name: Verify no fork-bomb in station candidates
         run: |
-          # Ensure the applet path is NOT in the macOS station candidate list
-          ! grep -n "Extra.app.*applet" src/extra/cli.py | grep -v "NOTE.*Do NOT"
+          # Ensure the applet path is NOT in non-comment macOS station candidate code
+          ! grep -n "Extra.app.*applet" src/extra/cli.py | grep -vE '^[0-9]+:[[:space:]]*#'
 
       - name: Verify single-instance lock support
         run: |
