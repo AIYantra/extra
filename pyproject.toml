@@ -104,6 +104,7 @@ ignore = [
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**/*.py" = ["B011", "B017"]
+"src/extra/mcp/server.py" = ["E402"]
 
 [tool.mypy]
 python_version = "3.10"

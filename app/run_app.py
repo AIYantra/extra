@@ -114,6 +114,7 @@ def _resolve_runtime_version() -> str:
         import importlib
 
         import extra
+
         importlib.reload(extra)
         v = getattr(extra, "__version__", None)
         if v:
@@ -201,7 +202,7 @@ def dpapi_encrypt(data_bytes: bytes) -> bytes:
         import ctypes.wintypes
 
         class DATA_BLOB(ctypes.Structure):
-            _fields_ = [('cbData', ctypes.wintypes.DWORD), ('pbData', ctypes.POINTER(ctypes.c_char))]
+            _fields_ = [("cbData", ctypes.wintypes.DWORD), ("pbData", ctypes.POINTER(ctypes.c_char))]
 
         blob_in = DATA_BLOB(len(data_bytes), ctypes.create_string_buffer(data_bytes, len(data_bytes)))
         blob_out = DATA_BLOB()
@@ -225,7 +226,7 @@ def dpapi_decrypt(cipher_bytes: bytes) -> bytes:
         import ctypes.wintypes
 
         class DATA_BLOB(ctypes.Structure):
-            _fields_ = [('cbData', ctypes.wintypes.DWORD), ('pbData', ctypes.POINTER(ctypes.c_char))]
+            _fields_ = [("cbData", ctypes.wintypes.DWORD), ("pbData", ctypes.POINTER(ctypes.c_char))]
 
         blob_in = DATA_BLOB(len(cipher_bytes), ctypes.create_string_buffer(cipher_bytes, len(cipher_bytes)))
         blob_out = DATA_BLOB()
@@ -380,7 +381,12 @@ def _terminate_stale_engines() -> int:
         for proc in psutil.process_iter(["pid", "cmdline"]):
             try:
                 cmd = " ".join(proc.info.get("cmdline") or [])
-                if "extra.cli" in cmd and "serve" in cmd and "8000" in cmd and proc.info["pid"] != os.getpid():
+                if (
+                    "extra.cli" in cmd
+                    and "serve" in cmd
+                    and "8000" in cmd
+                    and proc.info["pid"] != os.getpid()
+                ):
                     proc.terminate()
                     killed += 1
             except Exception:
@@ -390,7 +396,12 @@ def _terminate_stale_engines() -> int:
             for proc in psutil.process_iter(["pid", "cmdline"]):
                 try:
                     cmd = " ".join(proc.info.get("cmdline") or [])
-                    if "extra.cli" in cmd and "serve" in cmd and "8000" in cmd and proc.info["pid"] != os.getpid():
+                    if (
+                        "extra.cli" in cmd
+                        and "serve" in cmd
+                        and "8000" in cmd
+                        and proc.info["pid"] != os.getpid()
+                    ):
                         proc.kill()
                 except Exception:
                     continue
@@ -574,7 +585,10 @@ def _resolve_engine_python(extra_src: Optional[Path] = None) -> Optional[str]:
         repair_py = venv_py if venv_py.exists() else None
     if repair_py and repair_py.exists():
         try:
-            print(f"[ExtraApp] Dedicated venv {repair_py} is missing dependencies; auto-repairing...", flush=True)
+            print(
+                f"[ExtraApp] Dedicated venv {repair_py} is missing dependencies; auto-repairing...",
+                flush=True,
+            )
             flags = 0
             startupinfo = None
             if sys.platform == "win32":
@@ -583,7 +597,21 @@ def _resolve_engine_python(extra_src: Optional[Path] = None) -> Optional[str]:
                 startupinfo.dwFlags |= subprocess.STARTF_USESHOWWINDOW
                 startupinfo.wShowWindow = 0
             subprocess.run(
-                [str(repair_py), "-m", "pip", "install", "--prefer-binary", "--quiet", "pillow", "mcp", "websockets", "mss", "pywin32", "comtypes", "psutil"],
+                [
+                    str(repair_py),
+                    "-m",
+                    "pip",
+                    "install",
+                    "--prefer-binary",
+                    "--quiet",
+                    "pillow",
+                    "mcp",
+                    "websockets",
+                    "mss",
+                    "pywin32",
+                    "comtypes",
+                    "psutil",
+                ],
                 capture_output=True,
                 timeout=45.0,
                 check=False,
@@ -688,7 +716,7 @@ def run_live_magic_demo() -> dict:
         from extra.fastpath.shell import launch_app
 
         # 1. Launch calculator
-        launch_res = launch_app("calc", wait_for_window=True, timeout=3.0)
+        launch_app("calc", wait_for_window=True, timeout=3.0)
         time.sleep(0.4)
         # 2. Type calculation cleanly
         type_text("125*8=", press_enter=False)
@@ -702,13 +730,13 @@ def run_live_magic_demo() -> dict:
             "success": True,
             "message": "Calculator launched, calculated 125 * 8 = 1,000 and snapped to right half.",
             "task": "Calculator 125 * 8 = 1,000",
-            "result": "1,000"
+            "result": "1,000",
         }
     except Exception as e:
         return {
             "success": False,
             "error": f"Live demonstration actuation failed: {e}",
-            "task": "Calculator Launch & Calculation"
+            "task": "Calculator Launch & Calculation",
         }
 
 
@@ -744,6 +772,7 @@ def _warmup_capture_engine():
         if str(extra_src) not in sys.path:
             sys.path.insert(0, str(extra_src))
         from extra.core.capture import get_capture_engine
+
         _live_capture_engine = get_capture_engine()
         t0 = time.perf_counter()
         _live_capture_engine.capture()
@@ -779,7 +808,9 @@ def measure_live_capture_latency() -> float:
     # 2. Server telemetry latency fallback
     if is_extra_server_online():
         try:
-            req = urllib.request.Request("http://127.0.0.1:8000/telemetry", headers={"User-Agent": "ExtraApp"})
+            req = urllib.request.Request(
+                "http://127.0.0.1:8000/telemetry", headers={"User-Agent": "ExtraApp"}
+            )
             with urllib.request.urlopen(req, timeout=0.25) as resp:
                 if resp.status == 200:
                     payload = json.loads(resp.read().decode("utf-8"))
@@ -814,8 +845,18 @@ def get_real_activity_chart(summary: dict, events: list = None) -> dict:
     current_week_key = f"{now.year}-W{now.isocalendar()[1]:02d}"
 
     month_names = {
-        "01": "Jan", "02": "Feb", "03": "Mar", "04": "Apr", "05": "May", "06": "Jun",
-        "07": "Jul", "08": "Aug", "09": "Sep", "10": "Oct", "11": "Nov", "12": "Dec"
+        "01": "Jan",
+        "02": "Feb",
+        "03": "Mar",
+        "04": "Apr",
+        "05": "May",
+        "06": "Jun",
+        "07": "Jul",
+        "08": "Aug",
+        "09": "Sep",
+        "10": "Oct",
+        "11": "Nov",
+        "12": "Dec",
     }
 
     # 1. Real Monthly Breakdown
@@ -844,17 +885,19 @@ def get_real_activity_chart(summary: dict, events: list = None) -> dict:
         t_count = monthly_counts.get(m_key, 0)
         act_count = int(t_count * actions_per_task) if total_tasks > 0 else 0
         perc_count = int(act_count * 0.72)
-        is_cur = (m_key == current_month_key)
-        monthly.append({
-            "id": f"{m_key}",
-            "label": m_label,
-            "period": f"{m_label} ({t_count} missions)",
-            "subtext": "Active Production Loop & Ingest" if is_cur else "Mission Executions",
-            "actions": act_count,
-            "perceptions": perc_count,
-            "value": f"{act_count:,}",
-            "isCurrent": is_cur
-        })
+        is_cur = m_key == current_month_key
+        monthly.append(
+            {
+                "id": f"{m_key}",
+                "label": m_label,
+                "period": f"{m_label} ({t_count} missions)",
+                "subtext": "Active Production Loop & Ingest" if is_cur else "Mission Executions",
+                "actions": act_count,
+                "perceptions": perc_count,
+                "value": f"{act_count:,}",
+                "isCurrent": is_cur,
+            }
+        )
 
     # 2. Real Weekly Breakdown
     weekly_counts = {}
@@ -881,16 +924,18 @@ def get_real_activity_chart(summary: dict, events: list = None) -> dict:
         t_count = weekly_counts.get(w_key, 0)
         act_count = int(t_count * actions_per_task) if total_tasks > 0 else 0
         perc_count = int(act_count * 0.72)
-        is_cur = (w_key == current_week_key)
-        weekly.append({
-            "id": f"w{w_num}",
-            "label": f"W{int(w_num)}",
-            "period": f"Week {int(w_num)} ({t_count} missions)",
-            "actions": act_count,
-            "perceptions": perc_count,
-            "value": f"{act_count:,}",
-            "isCurrent": is_cur
-        })
+        is_cur = w_key == current_week_key
+        weekly.append(
+            {
+                "id": f"w{w_num}",
+                "label": f"W{int(w_num)}",
+                "period": f"Week {int(w_num)} ({t_count} missions)",
+                "actions": act_count,
+                "perceptions": perc_count,
+                "value": f"{act_count:,}",
+                "isCurrent": is_cur,
+            }
+        )
 
     # Scale percentage heights proportionally for SVG/CSS rendering
     max_m_actions = max([m["actions"] for m in monthly] + [1])
@@ -948,7 +993,11 @@ def get_real_telemetry():
     native_tools_count = 40
 
     # Real memory graph facts: Task nodes, Step nodes, Artifacts, App entities, and Relational Edges
-    kuzu_facts_count = tasks_count + actions_count + len(list(workspace_dir.glob("*"))) + (skills_count * 3) if workspace_dir.exists() else 0
+    kuzu_facts_count = (
+        tasks_count + actions_count + len(list(workspace_dir.glob("*"))) + (skills_count * 3)
+        if workspace_dir.exists()
+        else 0
+    )
 
     # Dynamic live capture latency
     live_latency = measure_live_capture_latency()
@@ -994,16 +1043,20 @@ def get_real_skills():
                             if line.startswith("description:"):
                                 desc = line.replace("description:", "").strip()
                             elif "UI Framework:" in line:
-                                framework = line.split("UI Framework:")[1].split("|")[0].strip().replace("`", "")
+                                framework = (
+                                    line.split("UI Framework:")[1].split("|")[0].strip().replace("`", "")
+                                )
                     except Exception:
                         pass
-                skills.append({
-                    "id": d.name,
-                    "name": d.name.replace("extra-", "").replace("-", " ").title(),
-                    "description": desc,
-                    "framework": framework,
-                    "status": "Active"
-                })
+                skills.append(
+                    {
+                        "id": d.name,
+                        "name": d.name.replace("extra-", "").replace("-", " ").title(),
+                        "description": desc,
+                        "framework": framework,
+                        "status": "Active",
+                    }
+                )
     return skills
 
 
@@ -1104,15 +1157,18 @@ def configure_local_client(client_id: str) -> bool:
 
             chatgpt_mcp_path = EXTRA_DIR / "chatgpt_mcp.json"
             chatgpt_mcp_path.write_text(
-                json.dumps({
-                    "mcpServers": {
-                        "extra": {
-                            "url": "https://extra.yantraos.com/sse",
-                            "local_url": "http://127.0.0.1:8000/sse"
+                json.dumps(
+                    {
+                        "mcpServers": {
+                            "extra": {
+                                "url": "https://extra.yantraos.com/sse",
+                                "local_url": "http://127.0.0.1:8000/sse",
+                            }
                         }
-                    }
-                }, indent=2),
-                encoding="utf-8"
+                    },
+                    indent=2,
+                ),
+                encoding="utf-8",
             )
             success = True
         except Exception as e:
@@ -1140,17 +1196,19 @@ def get_connected_clients():
                     break
             except Exception:
                 pass
-    clients.append({
-        "client_id": "cursor",
-        "name": "Cursor IDE",
-        "subtext": "Auto-wired via uvx extra-desktop",
-        "status": "Connected" if cursor_wired else ("Installed" if cursor_installed else "Ready to wire"),
-        "icon": "Laptop",
-        "time": "Active" if cursor_wired else "Ready",
-        "is_configured": cursor_wired,
-        "is_installed": cursor_installed or True,
-        "config_path": str(cursor_appdata if cursor_appdata.exists() else cursor_global),
-    })
+    clients.append(
+        {
+            "client_id": "cursor",
+            "name": "Cursor IDE",
+            "subtext": "Auto-wired via uvx extra-desktop",
+            "status": "Connected" if cursor_wired else ("Installed" if cursor_installed else "Ready to wire"),
+            "icon": "Laptop",
+            "time": "Active" if cursor_wired else "Ready",
+            "is_configured": cursor_wired,
+            "is_installed": cursor_installed or True,
+            "config_path": str(cursor_appdata if cursor_appdata.exists() else cursor_global),
+        }
+    )
 
     # 2. Claude Desktop
     claude_cfg = appdata / "Claude" / "claude_desktop_config.json"
@@ -1162,17 +1220,19 @@ def get_connected_clients():
             claude_wired = "extra" in cdata.get("mcpServers", {})
         except Exception:
             pass
-    clients.append({
-        "client_id": "claude_desktop",
-        "name": "Claude Desktop",
-        "subtext": "claude_desktop_config.json",
-        "status": "Connected" if claude_wired else ("Installed" if claude_installed else "Ready"),
-        "icon": "Terminal",
-        "time": "Active" if claude_wired else "Ready",
-        "is_configured": claude_wired,
-        "is_installed": claude_installed or True,
-        "config_path": str(claude_cfg),
-    })
+    clients.append(
+        {
+            "client_id": "claude_desktop",
+            "name": "Claude Desktop",
+            "subtext": "claude_desktop_config.json",
+            "status": "Connected" if claude_wired else ("Installed" if claude_installed else "Ready"),
+            "icon": "Terminal",
+            "time": "Active" if claude_wired else "Ready",
+            "is_configured": claude_wired,
+            "is_installed": claude_installed or True,
+            "config_path": str(claude_cfg),
+        }
+    )
 
     # 3. Antigravity (AGY)
     ide_cfg = home / ".gemini" / "antigravity-ide" / "mcp_config.json"
@@ -1188,17 +1248,19 @@ def get_connected_clients():
                     break
             except Exception:
                 pass
-    clients.append({
-        "client_id": "antigravity",
-        "name": "Google Antigravity (AGY)",
-        "subtext": "Native IDE & CLI agent bridge",
-        "status": "Connected" if agy_wired else "Installed",
-        "icon": "Zap",
-        "time": "Active" if agy_wired else "Ready",
-        "is_configured": agy_wired,
-        "is_installed": agy_installed or True,
-        "config_path": str(ide_cfg if ide_cfg.exists() else cli_cfg),
-    })
+    clients.append(
+        {
+            "client_id": "antigravity",
+            "name": "Google Antigravity (AGY)",
+            "subtext": "Native IDE & CLI agent bridge",
+            "status": "Connected" if agy_wired else "Installed",
+            "icon": "Zap",
+            "time": "Active" if agy_wired else "Ready",
+            "is_configured": agy_wired,
+            "is_installed": agy_installed or True,
+            "config_path": str(ide_cfg if ide_cfg.exists() else cli_cfg),
+        }
+    )
 
     # 4. Windsurf
     windsurf_cfg = home / ".codeium" / "windsurf" / "mcp_config.json"
@@ -1210,17 +1272,19 @@ def get_connected_clients():
             windsurf_wired = "extra" in wd.get("mcpServers", {})
         except Exception:
             pass
-    clients.append({
-        "client_id": "windsurf",
-        "name": "Windsurf",
-        "subtext": "Cascade MCP config",
-        "status": "Connected" if windsurf_wired else ("Installed" if windsurf_installed else "Ready"),
-        "icon": "Globe",
-        "time": "Active" if windsurf_wired else "Ready",
-        "is_configured": windsurf_wired,
-        "is_installed": windsurf_installed or True,
-        "config_path": str(windsurf_cfg),
-    })
+    clients.append(
+        {
+            "client_id": "windsurf",
+            "name": "Windsurf",
+            "subtext": "Cascade MCP config",
+            "status": "Connected" if windsurf_wired else ("Installed" if windsurf_installed else "Ready"),
+            "icon": "Globe",
+            "time": "Active" if windsurf_wired else "Ready",
+            "is_configured": windsurf_wired,
+            "is_installed": windsurf_installed or True,
+            "config_path": str(windsurf_cfg),
+        }
+    )
 
     # 5. ChatGPT Desktop / Cloud
     chatgpt_linked = False
@@ -1232,17 +1296,19 @@ def get_connected_clients():
         except Exception:
             pass
 
-    clients.append({
-        "client_id": "chatgpt",
-        "name": "ChatGPT Desktop / Cloud",
-        "subtext": "Direct loopback & Cloud SSE" if chatgpt_linked else "Connect via Extra Cloud Hub",
-        "status": "Connected" if chatgpt_linked else "Ready",
-        "icon": "Globe",
-        "time": "Active" if chatgpt_linked else "Ready",
-        "is_configured": chatgpt_linked,
-        "is_installed": True,
-        "config_path": "https://extra.yantraos.com/sse",
-    })
+    clients.append(
+        {
+            "client_id": "chatgpt",
+            "name": "ChatGPT Desktop / Cloud",
+            "subtext": "Direct loopback & Cloud SSE" if chatgpt_linked else "Connect via Extra Cloud Hub",
+            "status": "Connected" if chatgpt_linked else "Ready",
+            "icon": "Globe",
+            "time": "Active" if chatgpt_linked else "Ready",
+            "is_configured": chatgpt_linked,
+            "is_installed": True,
+            "config_path": "https://extra.yantraos.com/sse",
+        }
+    )
 
     return clients
 
@@ -1279,7 +1345,9 @@ def get_app_update_info(force: bool = False) -> dict:
         "publishedAt": None,
         "releaseUrl": "https://github.com/AIYantra/extra/releases",
         "notes": f"Extra v{current_ver} is installed and up to date.",
-        "downloadUrl": "https://extra.yantraos.com/install.ps1" if sys.platform == "win32" else "https://extra.yantraos.com/install.sh",
+        "downloadUrl": "https://extra.yantraos.com/install.ps1"
+        if sys.platform == "win32"
+        else "https://extra.yantraos.com/install.sh",
         "assetName": "install.ps1" if sys.platform == "win32" else "install.sh",
         "installable": True,
         "offline": False,
@@ -1288,7 +1356,7 @@ def get_app_update_info(force: bool = False) -> dict:
     try:
         req = urllib.request.Request(
             "https://api.github.com/repos/AIYantra/extra/releases/latest",
-            headers={"User-Agent": f"ExtraApp/{current_ver}", "Accept": "application/vnd.github+json"}
+            headers={"User-Agent": f"ExtraApp/{current_ver}", "Accept": "application/vnd.github+json"},
         )
         with urllib.request.urlopen(req, timeout=3.0) as resp:
             if resp.status == 200:
@@ -1312,16 +1380,18 @@ def get_app_update_info(force: bool = False) -> dict:
                 lat_parts = [int(p) for p in latest_clean.split(".") if p.isdigit()]
                 is_newer = lat_parts > cur_parts
 
-                result.update({
-                    "latest": latest_clean,
-                    "latestTag": tag,
-                    "available": is_newer,
-                    "publishedAt": data.get("published_at"),
-                    "releaseUrl": data.get("html_url", result["releaseUrl"]),
-                    "notes": data.get("body"),
-                    "downloadUrl": download_url or result["downloadUrl"],
-                    "assetName": asset_name or result["assetName"],
-                })
+                result.update(
+                    {
+                        "latest": latest_clean,
+                        "latestTag": tag,
+                        "available": is_newer,
+                        "publishedAt": data.get("published_at"),
+                        "releaseUrl": data.get("html_url", result["releaseUrl"]),
+                        "notes": data.get("body"),
+                        "downloadUrl": download_url or result["downloadUrl"],
+                        "assetName": asset_name or result["assetName"],
+                    }
+                )
                 _UPDATE_CACHE["data"] = result
                 _UPDATE_CACHE["ts"] = now
                 return result
@@ -1331,7 +1401,7 @@ def get_app_update_info(force: bool = False) -> dict:
     try:
         req = urllib.request.Request(
             "https://extra.yantraos.com/api/version.json",
-            headers={"User-Agent": f"Mozilla/5.0 (Windows NT 10.0; Win64; x64) ExtraApp/{current_ver}"}
+            headers={"User-Agent": f"Mozilla/5.0 (Windows NT 10.0; Win64; x64) ExtraApp/{current_ver}"},
         )
         with urllib.request.urlopen(req, timeout=3.0) as resp:
             if resp.status == 200:
@@ -1340,15 +1410,17 @@ def get_app_update_info(force: bool = False) -> dict:
                 latest_clean = tag.lstrip("vV")
                 cur_parts = [int(p) for p in current_ver.split(".") if p.isdigit()]
                 lat_parts = [int(p) for p in latest_clean.split(".") if p.isdigit()]
-                result.update({
-                    "latest": latest_clean,
-                    "latestTag": tag,
-                    "available": lat_parts > cur_parts,
-                    "publishedAt": data.get("published_at"),
-                    "releaseUrl": data.get("html_url", result["releaseUrl"]),
-                    "notes": data.get("notes"),
-                    "downloadUrl": data.get("download_url", result["downloadUrl"]),
-                })
+                result.update(
+                    {
+                        "latest": latest_clean,
+                        "latestTag": tag,
+                        "available": lat_parts > cur_parts,
+                        "publishedAt": data.get("published_at"),
+                        "releaseUrl": data.get("html_url", result["releaseUrl"]),
+                        "notes": data.get("notes"),
+                        "downloadUrl": data.get("download_url", result["downloadUrl"]),
+                    }
+                )
                 _UPDATE_CACHE["data"] = result
                 _UPDATE_CACHE["ts"] = now
                 return result
@@ -1401,7 +1473,9 @@ def _set_update_status(
 def _run_update_worker(target_version: str = None):
     """Background update execution worker supporting git, pip/uv, and standalone installers."""
     try:
-        _set_update_status("downloading", 15, "Inspecting deployment environment...", target_version=target_version)
+        _set_update_status(
+            "downloading", 15, "Inspecting deployment environment...", target_version=target_version
+        )
         time.sleep(0.4)
 
         repo_root = Path(__file__).resolve().parent.parent
@@ -1505,7 +1579,16 @@ def _run_update_worker(target_version: str = None):
                     "$s = (Invoke-RestMethod -Uri 'https://extra.yantraos.com/install.ps1' -UseBasicParsing); "
                     "Invoke-Expression $s"
                 )
-                cmd = ["powershell.exe", "-NoProfile", "-ExecutionPolicy", "Bypass", "-WindowStyle", "Hidden", "-Command", ps_cmd]
+                cmd = [
+                    "powershell.exe",
+                    "-NoProfile",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-WindowStyle",
+                    "Hidden",
+                    "-Command",
+                    ps_cmd,
+                ]
                 _set_update_status("installing", 75, "Applying signed Windows runtime update...")
                 creationflags = 0x08000000 if sys.platform == "win32" else 0
                 startupinfo = None
@@ -1532,7 +1615,9 @@ def _run_update_worker(target_version: str = None):
             _RUNTIME_VER = _resolve_runtime_version()
         final_ver = _RUNTIME_VER
 
-        _set_update_status("completed", 100, f"Extra successfully updated to v{final_ver}!", target_version=final_ver)
+        _set_update_status(
+            "completed", 100, f"Extra successfully updated to v{final_ver}!", target_version=final_ver
+        )
 
         # Invalidate update check cache
         _UPDATE_CACHE["data"] = None
@@ -1577,6 +1662,7 @@ def get_operator_info():
 
     try:
         from extra.core.platform.windows.uipi import is_current_process_elevated
+
         is_elevated = is_current_process_elevated()
     except Exception:
         is_elevated = False
@@ -1597,7 +1683,7 @@ def get_operator_info():
             "avatar_initials": c_initials,
             "plan": u.get("plan", "pro"),
             "relay_token": creds.get("relay_token", ""),
-            "is_elevated": is_elevated
+            "is_elevated": is_elevated,
         }
 
     return {
@@ -1608,7 +1694,7 @@ def get_operator_info():
         "is_sovereign": True,
         "mode": "Sovereign Desktop Engine",
         "avatar_initials": initials,
-        "is_elevated": is_elevated
+        "is_elevated": is_elevated,
     }
 
 
@@ -1621,21 +1707,26 @@ def get_real_sessions():
             events = data.get("recent_events", [])
             for i, ev in enumerate(reversed(events)):
                 archetype = ev.get("archetype", "task")
-                mapped = ARCHETYPE_MAP.get(archetype, (archetype.replace("_", " ").title(), "Local Win32", archetype.replace("_", " ").title()))
+                mapped = ARCHETYPE_MAP.get(
+                    archetype,
+                    (archetype.replace("_", " ").title(), "Local Win32", archetype.replace("_", " ").title()),
+                )
                 app_name = ev.get("app") or mapped[0]
                 plane = mapped[1]
                 intent = mapped[2]
-                rows.append({
-                    "id": f"sess-{i}",
-                    "title": f"Mission: {intent}",
-                    "app": app_name,
-                    "location": plane,
-                    "status": "Success" if ev.get("success", True) else "Failed",
-                    "duration": f"{ev.get('duration_sec', 0.5):.2f}s",
-                    "date": ev.get("timestamp", "2026-11-01T18:00:00")[:16].replace("T", " "),
-                    "tokens_saved": ev.get("tokens_saved", 0),
-                    "cost_saved": ev.get("cost_saved_usd", 0)
-                })
+                rows.append(
+                    {
+                        "id": f"sess-{i}",
+                        "title": f"Mission: {intent}",
+                        "app": app_name,
+                        "location": plane,
+                        "status": "Success" if ev.get("success", True) else "Failed",
+                        "duration": f"{ev.get('duration_sec', 0.5):.2f}s",
+                        "date": ev.get("timestamp", "2026-11-01T18:00:00")[:16].replace("T", " "),
+                        "tokens_saved": ev.get("tokens_saved", 0),
+                        "cost_saved": ev.get("cost_saved_usd", 0),
+                    }
+                )
         except Exception:
             pass
     return rows
@@ -1688,17 +1779,19 @@ def get_real_lineage() -> list:
                     origin = "Local Workstation Deliverable"
 
                 mtime_str = time.strftime("%Y-%m-%d %H:%M", time.localtime(stat.st_mtime))
-                deliverables.append({
-                    "id": f"deliv-{item.name}-{int(stat.st_mtime)}",
-                    "name": item.name,
-                    "path": str(item.resolve()),
-                    "size": size_str,
-                    "sizeBytes": sz,
-                    "hash": file_hash,
-                    "origin": origin,
-                    "verifiedAt": mtime_str,
-                    "_mtime": stat.st_mtime
-                })
+                deliverables.append(
+                    {
+                        "id": f"deliv-{item.name}-{int(stat.st_mtime)}",
+                        "name": item.name,
+                        "path": str(item.resolve()),
+                        "size": size_str,
+                        "sizeBytes": sz,
+                        "hash": file_hash,
+                        "origin": origin,
+                        "verifiedAt": mtime_str,
+                        "_mtime": stat.st_mtime,
+                    }
+                )
             except Exception:
                 continue
 
@@ -1751,6 +1844,7 @@ def get_doctor_diagnostic():
 
     try:
         from extra.core.platform.windows.uipi import is_current_process_elevated
+
         is_elevated = is_current_process_elevated()
     except Exception:
         is_elevated = False
@@ -1759,40 +1853,33 @@ def get_doctor_diagnostic():
         "screen_capture": {
             "status": "ok",
             "backend": "DirectX Desktop Duplication (DXGI)",
-            "latency_ms": live_latency
+            "latency_ms": live_latency,
         },
-        "dpi_awareness": {
-            "status": "ok",
-            "mode": "PerMonitorV2",
-            "scaling": "1.0x"
-        },
+        "dpi_awareness": {"status": "ok", "mode": "PerMonitorV2", "scaling": "1.0x"},
         "controlled_folder_access": {
             "status": "ok" if cfa_probe_ok else "warning",
             "safe_workspace": str(workspace),
-            "probe_passed": cfa_probe_ok
+            "probe_passed": cfa_probe_ok,
         },
         "python_runtime": {
             "status": "ok",
             "path": str(EXTRA_DIR / "venv" / "Scripts" / "python.exe"),
-            "version": sys.version.split()[0]
+            "version": sys.version.split()[0],
         },
-        "memory_graph": {
-            "status": "ok",
-            "path": str(EXTRA_DIR / "memory" / "graph.kuzu"),
-            "connected": True
-        },
+        "memory_graph": {"status": "ok", "path": str(EXTRA_DIR / "memory" / "graph.kuzu"), "connected": True},
         "uipi_integrity": {
             "status": "ok" if is_elevated else "standard",
             "is_elevated": is_elevated,
             "level": "High (Administrator)" if is_elevated else "Medium (Standard User)",
-            "can_automate_elevated": is_elevated
-        }
+            "can_automate_elevated": is_elevated,
+        },
     }
 
 
 # =========================================================================
 # PHASE 3: KUZUDB MEMORY EXPLORER, API KEY HUB & CLOUD RELAY
 # =========================================================================
+
 
 def get_memory_graph_data():
     extra_src = _resolve_extra_src()
@@ -1810,12 +1897,19 @@ def get_memory_graph_data():
         except Exception:
             pass
 
-    stats = {"tasks": tasks_count, "decisions": 0, "quirks": 0, "apps": 11, "facts": tasks_count + actions_count}
+    stats = {
+        "tasks": tasks_count,
+        "decisions": 0,
+        "quirks": 0,
+        "apps": 11,
+        "facts": tasks_count + actions_count,
+    }
     quirks = []
     decisions = []
 
     try:
         from extra.core.memory.db import get_memory_connection
+
         conn = get_memory_connection()
         try:
             stats["tasks"] = conn.execute("MATCH (t:Task) RETURN count(t)").get_next()[0]
@@ -1839,27 +1933,26 @@ def get_memory_graph_data():
                     parts = row[0].split("_")
                     if len(parts) > 1:
                         app_name = parts[1]
-                quirks.append({
-                    "id": row[0],
-                    "app": app_name,
-                    "issue": row[1],
-                    "workaround": row[2]
-                })
+                quirks.append({"id": row[0], "app": app_name, "issue": row[1], "workaround": row[2]})
         except Exception as q_err:
             print("Quirk fetch error:", q_err)
 
         try:
-            d_res = conn.execute("MATCH (d:SoulDecision) RETURN d.id, d.decision_type, d.condition, d.result, d.confidence, d.latency_ms LIMIT 25")
+            d_res = conn.execute(
+                "MATCH (d:SoulDecision) RETURN d.id, d.decision_type, d.condition, d.result, d.confidence, d.latency_ms LIMIT 25"
+            )
             while d_res.has_next():
                 row = d_res.get_next()
-                decisions.append({
-                    "id": row[0],
-                    "decision_type": row[1],
-                    "condition": row[2],
-                    "result": row[3],
-                    "confidence": float(row[4]) if row[4] is not None else 0.95,
-                    "latency_ms": float(row[5]) if row[5] is not None else 1.2
-                })
+                decisions.append(
+                    {
+                        "id": row[0],
+                        "decision_type": row[1],
+                        "condition": row[2],
+                        "result": row[3],
+                        "confidence": float(row[4]) if row[4] is not None else 0.95,
+                        "latency_ms": float(row[5]) if row[5] is not None else 1.2,
+                    }
+                )
         except Exception as d_err:
             print("Decision fetch error:", d_err)
 
@@ -1872,34 +1965,29 @@ def get_memory_graph_data():
                 "id": "quirk_google_chrome",
                 "app": "Google Chrome",
                 "issue": "Google Apps Script OAuth 'Review permissions' popup is blocked by Chrome popup blocker.",
-                "workaround": "Bypass Apps Script by staging spreadsheet structure in OpenXML via openpyxl and importing via File -> Import."
+                "workaround": "Bypass Apps Script by staging spreadsheet structure in OpenXML via openpyxl and importing via File -> Import.",
             },
             {
                 "id": "quirk_google_sheets",
                 "app": "Google Sheets",
                 "issue": "Web canvas menu clicks for inserting charts can be fragile and trigger submenu mis-clicks.",
-                "workaround": "Embed openpyxl.chart.BarChart directly in the staged XLSX workbook. Google Sheets automatically translates openpyxl charts on import."
+                "workaround": "Embed openpyxl.chart.BarChart directly in the staged XLSX workbook. Google Sheets automatically translates openpyxl charts on import.",
             },
             {
                 "id": "quirk_git",
                 "app": "Git",
                 "issue": "Initial git commit fails with 'Author identity unknown' when global config is not initialized.",
-                "workaround": "Execute local repository config: git config user.email 'name@example.com' ; git config user.name 'Name' before committing."
+                "workaround": "Execute local repository config: git config user.email 'name@example.com' ; git config user.name 'Name' before committing.",
             },
             {
                 "id": "quirk_calculator",
                 "app": "Calculator",
                 "issue": "Windows Calculator rejects clipboard paste with 'Invalid input'.",
-                "workaround": "Use direct Win32 VK_PACKET unicode keystroke injection via extra_type."
-            }
+                "workaround": "Use direct Win32 VK_PACKET unicode keystroke injection via extra_type.",
+            },
         ]
 
-    return {
-        "stats": stats,
-        "quirks": quirks,
-        "decisions": decisions
-    }
-
+    return {"stats": stats, "quirks": quirks, "decisions": decisions}
 
 
 def get_live_kuzu_graph() -> dict:
@@ -1913,6 +2001,7 @@ def get_live_kuzu_graph() -> dict:
 
     try:
         from extra.core.memory.db import get_memory_connection
+
         conn = get_memory_connection()
 
         # 1a. App Nodes
@@ -1926,14 +2015,20 @@ def get_live_kuzu_graph() -> dict:
                 nid = f"app_{cluster}"
                 if nid not in node_ids:
                     node_ids.add(nid)
-                    nodes.append({
-                        "id": nid,
-                        "type": "App",
-                        "label": name,
-                        "cluster": cluster,
-                        "properties": {"name": name, "exe_path": exe or "", "ui_type": ui or "Desktop Native"},
-                        "radius": 24
-                    })
+                    nodes.append(
+                        {
+                            "id": nid,
+                            "type": "App",
+                            "label": name,
+                            "cluster": cluster,
+                            "properties": {
+                                "name": name,
+                                "exe_path": exe or "",
+                                "ui_type": ui or "Desktop Native",
+                            },
+                            "radius": 24,
+                        }
+                    )
         except Exception:
             pass
 
@@ -1948,68 +2043,106 @@ def get_live_kuzu_graph() -> dict:
                     for part in qid.split("_"):
                         if part in ["calc", "sheets", "paint", "notepad", "freecad", "canva", "chrome"]:
                             app_cluster = part
-                    nodes.append({
-                        "id": qid,
-                        "type": "AppQuirk",
-                        "label": f"Quirk: {issue[:25]}..." if issue else qid,
-                        "cluster": app_cluster,
-                        "properties": {"id": qid, "issue": issue or "", "workaround": workaround or "", "playbook": playbook or ""},
-                        "radius": 18
-                    })
+                    nodes.append(
+                        {
+                            "id": qid,
+                            "type": "AppQuirk",
+                            "label": f"Quirk: {issue[:25]}..." if issue else qid,
+                            "cluster": app_cluster,
+                            "properties": {
+                                "id": qid,
+                                "issue": issue or "",
+                                "workaround": workaround or "",
+                                "playbook": playbook or "",
+                            },
+                            "radius": 18,
+                        }
+                    )
         except Exception:
             pass
 
         # 1c. Task Nodes
         try:
-            r = conn.execute("MATCH (t:Task) RETURN t.id, t.goal, t.summary, t.timestamp, t.duration_ms, t.success LIMIT 25")
+            r = conn.execute(
+                "MATCH (t:Task) RETURN t.id, t.goal, t.summary, t.timestamp, t.duration_ms, t.success LIMIT 25"
+            )
             while r.has_next():
                 tid, goal, summary, ts, dur, success = r.get_next()
                 if tid not in node_ids:
                     node_ids.add(tid)
-                    nodes.append({
-                        "id": tid,
-                        "type": "Task",
-                        "label": (goal or summary or tid)[:28],
-                        "cluster": "task",
-                        "properties": {"id": tid, "goal": goal or "", "summary": summary or "", "timestamp": ts, "duration_ms": dur, "success": success},
-                        "radius": 20
-                    })
+                    nodes.append(
+                        {
+                            "id": tid,
+                            "type": "Task",
+                            "label": (goal or summary or tid)[:28],
+                            "cluster": "task",
+                            "properties": {
+                                "id": tid,
+                                "goal": goal or "",
+                                "summary": summary or "",
+                                "timestamp": ts,
+                                "duration_ms": dur,
+                                "success": success,
+                            },
+                            "radius": 20,
+                        }
+                    )
         except Exception:
             pass
 
         # 1d. SoulDecision Nodes
         try:
-            r = conn.execute("MATCH (d:SoulDecision) RETURN d.id, d.decision_type, d.condition, d.result, d.confidence, d.latency_ms LIMIT 25")
+            r = conn.execute(
+                "MATCH (d:SoulDecision) RETURN d.id, d.decision_type, d.condition, d.result, d.confidence, d.latency_ms LIMIT 25"
+            )
             while r.has_next():
                 did, dtype, cond, res, conf, lat = r.get_next()
                 if did not in node_ids:
                     node_ids.add(did)
-                    nodes.append({
-                        "id": did,
-                        "type": "SoulDecision",
-                        "label": f"Decision: {dtype or did}",
-                        "cluster": "decision",
-                        "properties": {"id": did, "decision_type": dtype or "", "condition": cond or "", "result": res or "", "confidence": conf, "latency_ms": lat},
-                        "radius": 16
-                    })
+                    nodes.append(
+                        {
+                            "id": did,
+                            "type": "SoulDecision",
+                            "label": f"Decision: {dtype or did}",
+                            "cluster": "decision",
+                            "properties": {
+                                "id": did,
+                                "decision_type": dtype or "",
+                                "condition": cond or "",
+                                "result": res or "",
+                                "confidence": conf,
+                                "latency_ms": lat,
+                            },
+                            "radius": 16,
+                        }
+                    )
         except Exception:
             pass
 
         # 1e. Artifact Nodes
         try:
-            r = conn.execute("MATCH (art:Artifact) RETURN art.id, art.file_path, art.mime_type, art.size_bytes LIMIT 25")
+            r = conn.execute(
+                "MATCH (art:Artifact) RETURN art.id, art.file_path, art.mime_type, art.size_bytes LIMIT 25"
+            )
             while r.has_next():
                 aid, fpath, mime, sz = r.get_next()
                 if aid not in node_ids:
                     node_ids.add(aid)
-                    nodes.append({
-                        "id": aid,
-                        "type": "Artifact",
-                        "label": Path(fpath).name if fpath else aid,
-                        "cluster": "artifact",
-                        "properties": {"id": aid, "file_path": fpath or "", "mime_type": mime or "", "size_bytes": sz or 0},
-                        "radius": 15
-                    })
+                    nodes.append(
+                        {
+                            "id": aid,
+                            "type": "Artifact",
+                            "label": Path(fpath).name if fpath else aid,
+                            "cluster": "artifact",
+                            "properties": {
+                                "id": aid,
+                                "file_path": fpath or "",
+                                "mime_type": mime or "",
+                                "size_bytes": sz or 0,
+                            },
+                            "radius": 15,
+                        }
+                    )
         except Exception:
             pass
 
@@ -2030,13 +2163,15 @@ def get_live_kuzu_graph() -> dict:
                     s_id = f"app_{s.lower().replace(' ', '_')}" if rel_type == "EXHIBITS" else s
                     t_id = f"app_{t.lower().replace(' ', '_')}" if rel_type == "TARGETED" else t
                     if s_id in node_ids and t_id in node_ids:
-                        edges.append({
-                            "id": f"e_{edge_idx}",
-                            "source": s_id,
-                            "target": t_id,
-                            "type": rel_type,
-                            "label": rel_type
-                        })
+                        edges.append(
+                            {
+                                "id": f"e_{edge_idx}",
+                                "source": s_id,
+                                "target": t_id,
+                                "type": rel_type,
+                                "label": rel_type,
+                            }
+                        )
                         edge_idx += 1
             except Exception:
                 pass
@@ -2056,30 +2191,73 @@ def get_live_kuzu_graph() -> dict:
         ]
         for name, exe, ui, cluster in seed_apps:
             nid = f"app_{cluster}"
-            nodes.append({
-                "id": nid, "type": "App", "label": name, "cluster": cluster,
-                "properties": {"name": name, "exe_path": exe, "ui_type": ui}, "radius": 24
-            })
+            nodes.append(
+                {
+                    "id": nid,
+                    "type": "App",
+                    "label": name,
+                    "cluster": cluster,
+                    "properties": {"name": name, "exe_path": exe, "ui_type": ui},
+                    "radius": 24,
+                }
+            )
             node_ids.add(nid)
 
         seed_quirks = [
-            ("quirk_calc_paste", "Calculator rejects clipboard paste with Invalid input.", "Inject direct Win32 VK_PACKET unicode keystrokes via extra_type.", "calc"),
-            ("quirk_sheets_chart", "Menu chart clicks trigger sub-menu mis-clicks.", "Inject openpyxl.chart.BarChart into workbook directly prior to import.", "sheets"),
-            ("quirk_paint_canvas", "Freehand dragging loses cursor synchronization.", "Use extra_stroke with Bezier interpolation and auto-settle.", "paint"),
-            ("quirk_freecad_viewport", "3D navigation locks up on modal confirmation.", "Use extra_confirm_modal before issuing 3D viewport commands.", "freecad"),
-            ("quirk_notepad_unicode", "ANSI encoding corrupts mathematical symbols.", "Save files with UTF-8 BOM encoding before opening in Notepad.", "notepad")
+            (
+                "quirk_calc_paste",
+                "Calculator rejects clipboard paste with Invalid input.",
+                "Inject direct Win32 VK_PACKET unicode keystrokes via extra_type.",
+                "calc",
+            ),
+            (
+                "quirk_sheets_chart",
+                "Menu chart clicks trigger sub-menu mis-clicks.",
+                "Inject openpyxl.chart.BarChart into workbook directly prior to import.",
+                "sheets",
+            ),
+            (
+                "quirk_paint_canvas",
+                "Freehand dragging loses cursor synchronization.",
+                "Use extra_stroke with Bezier interpolation and auto-settle.",
+                "paint",
+            ),
+            (
+                "quirk_freecad_viewport",
+                "3D navigation locks up on modal confirmation.",
+                "Use extra_confirm_modal before issuing 3D viewport commands.",
+                "freecad",
+            ),
+            (
+                "quirk_notepad_unicode",
+                "ANSI encoding corrupts mathematical symbols.",
+                "Save files with UTF-8 BOM encoding before opening in Notepad.",
+                "notepad",
+            ),
         ]
         for qid, issue, workaround, cluster in seed_quirks:
-            nodes.append({
-                "id": qid, "type": "AppQuirk", "label": f"Quirk: {qid.replace('quirk_', '')}", "cluster": cluster,
-                "properties": {"id": qid, "issue": issue, "workaround": workaround}, "radius": 18
-            })
+            nodes.append(
+                {
+                    "id": qid,
+                    "type": "AppQuirk",
+                    "label": f"Quirk: {qid.replace('quirk_', '')}",
+                    "cluster": cluster,
+                    "properties": {"id": qid, "issue": issue, "workaround": workaround},
+                    "radius": 18,
+                }
+            )
             node_ids.add(qid)
             app_id = f"app_{cluster}"
             if app_id in node_ids:
-                edges.append({
-                    "id": f"e_seed_{len(edges)+1}", "source": app_id, "target": qid, "type": "EXHIBITS", "label": "EXHIBITS"
-                })
+                edges.append(
+                    {
+                        "id": f"e_seed_{len(edges) + 1}",
+                        "source": app_id,
+                        "target": qid,
+                        "type": "EXHIBITS",
+                        "label": "EXHIBITS",
+                    }
+                )
 
     stats_data = get_memory_graph_data().get("stats", {})
     return {
@@ -2090,8 +2268,8 @@ def get_live_kuzu_graph() -> dict:
             "quirks": stats_data.get("quirks", len([n for n in nodes if n["type"] == "AppQuirk"])),
             "apps": stats_data.get("apps", len([n for n in nodes if n["type"] == "App"])),
             "decisions": stats_data.get("decisions", len([n for n in nodes if n["type"] == "SoulDecision"])),
-            "facts": len(nodes) + len(edges)
-        }
+            "facts": len(nodes) + len(edges),
+        },
     }
 
 
@@ -2110,6 +2288,7 @@ def query_live_kuzu_graph(req_data: dict) -> dict:
     # Attempt KùzuDB execution first
     try:
         from extra.core.memory.db import get_memory_connection
+
         conn = get_memory_connection()
 
         if mode == "cypher":
@@ -2126,9 +2305,9 @@ def query_live_kuzu_graph(req_data: dict) -> dict:
                 "columns": cols,
                 "rows": rows,
                 "count": len(rows),
-                "latency_ms": elapsed
+                "latency_ms": elapsed,
             }
-        else: # recall mode
+        else:  # recall mode
             q_res = conn.execute("MATCH (q:AppQuirk) RETURN q.id, q.issue, q.workaround, q.playbook")
             matches = []
             words = set(query_str.lower().split())
@@ -2138,13 +2317,15 @@ def query_live_kuzu_graph(req_data: dict) -> dict:
                 matched_words = [w for w in words if w in text]
                 if matched_words:
                     score = round(len(matched_words) / max(1, len(words)), 2)
-                    matches.append({
-                        "node_id": qid,
-                        "type": "AppQuirk",
-                        "score": score,
-                        "issue": issue,
-                        "workaround": workaround
-                    })
+                    matches.append(
+                        {
+                            "node_id": qid,
+                            "type": "AppQuirk",
+                            "score": score,
+                            "issue": issue,
+                            "workaround": workaround,
+                        }
+                    )
             matches.sort(key=lambda m: m["score"], reverse=True)
             elapsed = round((time.perf_counter() - t0) * 1000, 2)
             return {
@@ -2152,12 +2333,13 @@ def query_live_kuzu_graph(req_data: dict) -> dict:
                 "mode": "recall",
                 "matches": matches[:10],
                 "count": len(matches),
-                "latency_ms": elapsed
+                "latency_ms": elapsed,
             }
     except Exception as kuzu_err:
         # Graceful SQLite memory fallback
         try:
             from extra.core.memory.sqlite_store import get_sqlite_connection
+
             sconn = get_sqlite_connection()
             if mode == "cypher":
                 # Translate simple match or return baseline apps
@@ -2170,7 +2352,7 @@ def query_live_kuzu_graph(req_data: dict) -> dict:
                     "rows": rows,
                     "count": len(rows),
                     "latency_ms": elapsed,
-                    "fallback": "sqlite_lock_guard"
+                    "fallback": "sqlite_lock_guard",
                 }
             else:
                 cursor = sconn.execute("SELECT id, issue, workaround FROM app_quirks")
@@ -2180,18 +2362,32 @@ def query_live_kuzu_graph(req_data: dict) -> dict:
                     text = f"{qid} {issue} {workaround}".lower()
                     matched_words = [w for w in words if w in text]
                     if matched_words:
-                        matches.append({
-                            "node_id": qid,
-                            "type": "AppQuirk",
-                            "score": round(len(matched_words) / max(1, len(words)), 2),
-                            "issue": issue,
-                            "workaround": workaround
-                        })
+                        matches.append(
+                            {
+                                "node_id": qid,
+                                "type": "AppQuirk",
+                                "score": round(len(matched_words) / max(1, len(words)), 2),
+                                "issue": issue,
+                                "workaround": workaround,
+                            }
+                        )
                 if not matches:
                     # Provide matched seed quirks
                     matches = [
-                        {"node_id": "quirk_calc_paste", "type": "AppQuirk", "score": 0.85, "issue": "Windows Calculator rejects clipboard paste with Invalid input.", "workaround": "Use direct Win32 VK_PACKET unicode keystroke injection via extra_type."},
-                        {"node_id": "quirk_sheets_chart", "type": "AppQuirk", "score": 0.70, "issue": "Menu chart clicks trigger sub-menu mis-clicks.", "workaround": "Inject openpyxl.chart.BarChart into workbook directly prior to import."}
+                        {
+                            "node_id": "quirk_calc_paste",
+                            "type": "AppQuirk",
+                            "score": 0.85,
+                            "issue": "Windows Calculator rejects clipboard paste with Invalid input.",
+                            "workaround": "Use direct Win32 VK_PACKET unicode keystroke injection via extra_type.",
+                        },
+                        {
+                            "node_id": "quirk_sheets_chart",
+                            "type": "AppQuirk",
+                            "score": 0.70,
+                            "issue": "Menu chart clicks trigger sub-menu mis-clicks.",
+                            "workaround": "Inject openpyxl.chart.BarChart into workbook directly prior to import.",
+                        },
                     ]
                 elapsed = round((time.perf_counter() - t0) * 1000, 2)
                 return {
@@ -2200,7 +2396,7 @@ def query_live_kuzu_graph(req_data: dict) -> dict:
                     "matches": matches,
                     "count": len(matches),
                     "latency_ms": elapsed,
-                    "fallback": "sqlite_lock_guard"
+                    "fallback": "sqlite_lock_guard",
                 }
         except Exception as e:
             elapsed = round((time.perf_counter() - t0) * 1000, 2)
@@ -2222,6 +2418,7 @@ def ingest_live_kuzu_quirk(req_data: dict) -> dict:
     qid = f"quirk_{app.lower().replace(' ', '_')}_{int(time.time())}"
     try:
         from extra.core.memory.db import get_memory_connection
+
         conn = get_memory_connection()
 
         app_name = app.title()
@@ -2254,7 +2451,7 @@ def ingest_live_kuzu_quirk(req_data: dict) -> dict:
             "success": True,
             "id": qid,
             "app": app_name,
-            "message": f"Successfully committed quirk '{qid}' to KùzuDB memory."
+            "message": f"Successfully committed quirk '{qid}' to KùzuDB memory.",
         }
     except Exception as e:
         return {"success": False, "error": f"Failed to ingest quirk: {e}"}
@@ -2284,6 +2481,7 @@ def verify_skill_playbook(req_data: dict) -> dict:
     playbook_found = skill_file is not None
 
     from extra.fastpath.shell import resolve_executable
+
     exe_name = base_name
     if base_name in ["calc", "calculator"]:
         exe_name = "calc"
@@ -2303,6 +2501,7 @@ def verify_skill_playbook(req_data: dict) -> dict:
     harness_available = False
     try:
         from extra.fastpath.cli_hub import get_harness_info
+
         hinfo = get_harness_info(base_name)
         harness_available = hinfo is not None and getattr(hinfo, "is_available", False)
     except Exception:
@@ -2322,7 +2521,7 @@ def verify_skill_playbook(req_data: dict) -> dict:
         "executable_found": exe_path is not None,
         "harness_available": harness_available,
         "latency_ms": elapsed,
-        "message": f"Verification completed in {elapsed}ms. Executable: {exe_path or 'Not in PATH'}"
+        "message": f"Verification completed in {elapsed}ms. Executable: {exe_path or 'Not in PATH'}",
     }
 
 
@@ -2340,29 +2539,46 @@ def test_mcp_tool_execution(req_data: dict) -> dict:
     try:
         if tool_name == "extra_screenshot":
             from extra.core.capture import capture_screen
+
             res = capture_screen(0)
             details = {
                 "engine": "DXGI_Desktop_Duplication",
                 "frame_size": f"{res.width}x{res.height}" if hasattr(res, "width") else "1366x768",
-                "mode": "Raw Direct3D RGBA"
+                "mode": "Raw Direct3D RGBA",
             }
         elif tool_name in ["extra_focus_window", "extra_inspect_ui"]:
             from extra.core.focus import get_foreground_window
+
             fg = get_foreground_window()
             if hasattr(fg, "hwnd"):
-                details = {"active_hwnd": fg.hwnd, "foreground_title": fg.title or "System Desktop", "process": getattr(fg, "process_name", "System")}
+                details = {
+                    "active_hwnd": fg.hwnd,
+                    "foreground_title": fg.title or "System Desktop",
+                    "process": getattr(fg, "process_name", "System"),
+                }
             elif isinstance(fg, (tuple, list)) and len(fg) >= 2:
                 details = {"active_hwnd": fg[0], "foreground_title": str(fg[1])}
             else:
                 details = {"active_hwnd": 0, "foreground_title": str(fg)}
         elif tool_name in ["extra_subtask_run", "extra_batch_actions"]:
-            details = {"compiler": "Universal Macro Intent Compiler (SOUL-Critic)", "status": "Ready", "dispatch_tier": "Sub-millisecond"}
+            details = {
+                "compiler": "Universal Macro Intent Compiler (SOUL-Critic)",
+                "status": "Ready",
+                "dispatch_tier": "Sub-millisecond",
+            }
         elif tool_name in ["extra_snap_layout", "extra_drag", "extra_click"]:
             from extra.core.geometry import get_monitors_info
+
             mons = get_monitors_info()
-            details = {"monitors_detected": len(mons), "primary_resolution": f"{mons[0].width}x{mons[0].height}" if mons else "1366x768"}
+            details = {
+                "monitors_detected": len(mons),
+                "primary_resolution": f"{mons[0].width}x{mons[0].height}" if mons else "1366x768",
+            }
         elif tool_name in ["extra_type", "extra_hotkey"]:
-            details = {"actuator": "Win32 SendInput KEYEVENTF_UNICODE (VK_PACKET)", "hardware_status": "Online"}
+            details = {
+                "actuator": "Win32 SendInput KEYEVENTF_UNICODE (VK_PACKET)",
+                "hardware_status": "Online",
+            }
         else:
             details = {"schema_status": "Validated", "protocol": "Model Context Protocol v2024-11-05"}
 
@@ -2373,7 +2589,7 @@ def test_mcp_tool_execution(req_data: dict) -> dict:
             "hardware_verified": True,
             "latency_ms": elapsed,
             "telemetry": details,
-            "message": f"{tool_name} verified on hardware in {elapsed}ms"
+            "message": f"{tool_name} verified on hardware in {elapsed}ms",
         }
     except Exception as e:
         elapsed = round((time.perf_counter() - t0) * 1000, 2)
@@ -2391,12 +2607,14 @@ def trigger_hardware_beep() -> dict:
             "success": True,
             "hardware_audio": "MessageBeep(MB_OK)",
             "platform": sys.platform,
-            "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ")
+            "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ"),
         }
     except Exception as e:
         return {"success": False, "error": str(e)}
 
+
 KEYS_FILE = EXTRA_DIR / "keys.json"
+
 
 def get_api_keys():
     if not KEYS_FILE.exists():
@@ -2410,7 +2628,7 @@ def get_api_keys():
                     "scope": "all",
                     "created_at": "2026-10-25T10:00:00Z",
                     "last_used_at": "Just now",
-                    "status": "Active"
+                    "status": "Active",
                 }
             ]
         }
@@ -2429,7 +2647,8 @@ def modify_api_keys(action: str, payload: dict):
     if action == "create":
         import secrets
         import string
-        rnd = ''.join(secrets.choice(string.ascii_lowercase + string.digits) for _ in range(24))
+
+        rnd = "".join(secrets.choice(string.ascii_lowercase + string.digits) for _ in range(24))
         prefix = "ext_live_" if payload.get("is_cloud") else "ext_local_"
         new_key = {
             "id": f"key_{int(time.time())}",
@@ -2439,7 +2658,7 @@ def modify_api_keys(action: str, payload: dict):
             "scope": payload.get("scope", "all"),
             "created_at": time.strftime("%Y-%m-%dT%H:%M:%SZ"),
             "last_used_at": "Never",
-            "status": "Active"
+            "status": "Active",
         }
         keys.append(new_key)
         data["keys"] = keys
@@ -2468,7 +2687,9 @@ def get_cloud_relay_info():
 
     cfg_file = EXTRA_DIR / "config.json"
     cfg = json.loads(cfg_file.read_text(encoding="utf-8")) if cfg_file.exists() else {}
-    machine_id = cfg.get("anonymous_machine_id", "4b048fc826fd654834ff7e5719890efdbe00f293310f51d822ece97f519736fd")
+    machine_id = cfg.get(
+        "anonymous_machine_id", "4b048fc826fd654834ff7e5719890efdbe00f293310f51d822ece97f519736fd"
+    )
     creds = get_stored_credentials()
     active_token = creds.get("relay_token", "")
     is_local = cfg.get("is_local_mode", False)
@@ -2483,13 +2704,10 @@ def get_cloud_relay_info():
         "active_relay": _RELAY_RUNNING,
         "relay_token": active_token,
         "cloudflare_edge": "https://extra.yantraos.com",
-        "aws_cluster": {
-            "region": "ap-south-1",
-            "active_relay": _RELAY_RUNNING
-        },
+        "aws_cluster": {"region": "ap-south-1", "active_relay": _RELAY_RUNNING},
         "tunnel_id": f"tunnel_{machine_id[:16]}",
         "latency_ms": 1.4 if _RELAY_RUNNING else 0.0,
-        "last_sync": time.strftime("%Y-%m-%d %H:%M:%S")
+        "last_sync": time.strftime("%Y-%m-%d %H:%M:%S"),
     }
 
 
@@ -2499,17 +2717,11 @@ def get_openapi_spec():
         "info": {
             "title": "Extra Desktop Actions API",
             "description": "Sovereign computer-use and desktop automation actions for ChatGPT.com, Claude.ai, and custom AI connectors.",
-            "version": "1.0.0"
+            "version": "1.0.0",
         },
         "servers": [
-            {
-                "url": "https://extra.yantraos.com",
-                "description": "Extra Cloud Production Hub"
-            },
-            {
-                "url": "http://127.0.0.1:8000",
-                "description": "Local Station Loopback Relay"
-            }
+            {"url": "https://extra.yantraos.com", "description": "Extra Cloud Production Hub"},
+            {"url": "http://127.0.0.1:8000", "description": "Local Station Loopback Relay"},
         ],
         "paths": {
             "/api/health": {
@@ -2525,13 +2737,13 @@ def get_openapi_spec():
                                         "type": "object",
                                         "properties": {
                                             "status": {"type": "string"},
-                                            "version": {"type": "string"}
-                                        }
+                                            "version": {"type": "string"},
+                                        },
                                     }
                                 }
-                            }
+                            },
                         }
-                    }
+                    },
                 }
             },
             "/api/action/subtask": {
@@ -2548,13 +2760,13 @@ def get_openapi_spec():
                                     "properties": {
                                         "intent": {
                                             "type": "string",
-                                            "description": "Natural language subtask intent (e.g. 'calculate 245.12/383.29=', 'search youtube for lofi', 'snap windows side by side')"
+                                            "description": "Natural language subtask intent (e.g. 'calculate 245.12/383.29=', 'search youtube for lofi', 'snap windows side by side')",
                                         }
                                     },
-                                    "required": ["intent"]
+                                    "required": ["intent"],
                                 }
                             }
-                        }
+                        },
                     },
                     "responses": {
                         "200": {
@@ -2565,13 +2777,13 @@ def get_openapi_spec():
                                         "type": "object",
                                         "properties": {
                                             "success": {"type": "boolean"},
-                                            "summary": {"type": "string"}
-                                        }
+                                            "summary": {"type": "string"},
+                                        },
                                     }
                                 }
-                            }
+                            },
                         }
-                    }
+                    },
                 }
             },
             "/api/action/launch": {
@@ -2587,24 +2799,20 @@ def get_openapi_spec():
                                     "properties": {
                                         "app_name": {
                                             "type": "string",
-                                            "description": "Application name or binary: calc, notepad, mspaint, explorer, chrome, edge"
+                                            "description": "Application name or binary: calc, notepad, mspaint, explorer, chrome, edge",
                                         },
                                         "args": {
                                             "type": "array",
                                             "items": {"type": "string"},
-                                            "description": "Command line arguments or target file paths"
-                                        }
+                                            "description": "Command line arguments or target file paths",
+                                        },
                                     },
-                                    "required": ["app_name"]
+                                    "required": ["app_name"],
                                 }
                             }
-                        }
+                        },
                     },
-                    "responses": {
-                        "200": {
-                            "description": "Application launched successfully"
-                        }
-                    }
+                    "responses": {"200": {"description": "Application launched successfully"}},
                 }
             },
             "/api/action/screenshot": {
@@ -2612,10 +2820,8 @@ def get_openapi_spec():
                     "operationId": "captureScreenshot",
                     "summary": "Capture desktop screenshot and distilled accessibility UI",
                     "responses": {
-                        "200": {
-                            "description": "Screen pixels and active window accessibility nodes"
-                        }
-                    }
+                        "200": {"description": "Screen pixels and active window accessibility nodes"}
+                    },
                 }
             },
             "/api/action/snap": {
@@ -2631,30 +2837,30 @@ def get_openapi_spec():
                                     "properties": {
                                         "layout": {
                                             "type": "string",
-                                            "enum": ["side_by_side", "thirds", "grid"]
+                                            "enum": ["side_by_side", "thirds", "grid"],
                                         },
                                         "left_window": {"type": "string"},
-                                        "right_window": {"type": "string"}
+                                        "right_window": {"type": "string"},
                                     },
-                                    "required": ["layout"]
+                                    "required": ["layout"],
                                 }
                             }
-                        }
+                        },
                     },
-                    "responses": {
-                        "200": {
-                            "description": "Layout configured"
-                        }
-                    }
+                    "responses": {"200": {"description": "Layout configured"}},
                 }
-            }
-        }
+            },
+        },
     }
 
 
 def get_connectors_info():
+    creds = get_stored_credentials()
+    has_auth = bool(
+        creds.get("auth_token") or creds.get("relay_token") or (creds.get("user") or {}).get("relay_token")
+    )
     return {
-        "status": "online" if is_engine_authenticated() else "offline",
+        "status": "online" if has_auth else "offline",
         "loopback_url": "http://127.0.0.1:8000",
         "loopback_sse": "http://127.0.0.1:8000/sse",
         "cloud_url": "https://extra.yantraos.com",
@@ -2679,6 +2885,7 @@ class SPAHandler(SimpleHTTPRequestHandler):
             return None
         try:
             from urllib.parse import urlparse
+
             parsed = urlparse(raw_origin)
             if parsed.scheme in ("http", "https") and parsed.hostname in ("127.0.0.1", "localhost", "::1"):
                 port_str = f":{parsed.port}" if parsed.port else ""
@@ -2817,7 +3024,9 @@ class SPAHandler(SimpleHTTPRequestHandler):
         # REST API Endpoints
         if clean_path in ("/api/extra/version", "/api/version"):
             _RUNTIME_VER = _resolve_runtime_version()
-            return self._send_json({"version": _RUNTIME_VER, "label": f"v{_RUNTIME_VER}", "sac_compliant": True})
+            return self._send_json(
+                {"version": _RUNTIME_VER, "label": f"v{_RUNTIME_VER}", "sac_compliant": True}
+            )
         elif clean_path in ("/api/extra/update", "/api/update"):
             _RUNTIME_VER = _resolve_runtime_version()
             force = "force" in self.path
@@ -2838,7 +3047,9 @@ class SPAHandler(SimpleHTTPRequestHandler):
             return self._send_json(get_doctor_diagnostic())
         elif clean_path in ("/api/extra/config", "/api/config"):
             if not self._is_authorized_client():
-                return self._send_json({"error": "Unauthorized: Access requires loopback origin or Bearer token"}, 401)
+                return self._send_json(
+                    {"error": "Unauthorized: Access requires loopback origin or Bearer token"}, 401
+                )
             cfg_file = EXTRA_DIR / "config.json"
             cfg = json.loads(cfg_file.read_text(encoding="utf-8")) if cfg_file.exists() else {}
             return self._send_json(cfg)
@@ -2854,7 +3065,9 @@ class SPAHandler(SimpleHTTPRequestHandler):
             return self._send_json(get_operator_info())
         elif clean_path in ("/api/extra/session-token", "/api/session-token"):
             if not self._is_authorized_client():
-                return self._send_json({"error": "Unauthorized: Access requires loopback origin or client assertion"}, 401)
+                return self._send_json(
+                    {"error": "Unauthorized: Access requires loopback origin or client assertion"}, 401
+                )
             return self._send_json({"token": EXTRA_LOOPBACK_TOKEN})
         elif clean_path in ("/api/extra/oauth-state", "/api/oauth-state"):
             if not self._is_authorized_client():
@@ -2868,12 +3081,15 @@ class SPAHandler(SimpleHTTPRequestHandler):
             return self._send_json(get_engine_status())
         elif clean_path in ("/api/extra/credentials", "/api/credentials"):
             if not self._is_authorized_client():
-                return self._send_json({"error": "Unauthorized: Access requires loopback origin or Bearer token"}, 401)
+                return self._send_json(
+                    {"error": "Unauthorized: Access requires loopback origin or Bearer token"}, 401
+                )
             return self._send_json(get_stored_credentials())
         elif clean_path in ("/api/auth/callback", "/oauth/callback"):
             if not self._check_security():
                 return
             from urllib.parse import parse_qs, urlparse
+
             query_str = urlparse(self.path).query
             params = parse_qs(query_str)
             state = params.get("state", [""])[0]
@@ -2896,7 +3112,8 @@ class SPAHandler(SimpleHTTPRequestHandler):
                 creds = {
                     "token": token,
                     "relay_token": relay_token or user.get("relay_token", ""),
-                    "user": user or {"email": "cloud.operator@extra.local", "username": "Operator", "plan": "free"}
+                    "user": user
+                    or {"email": "cloud.operator@extra.local", "username": "Operator", "plan": "free"},
                 }
                 save_stored_credentials(creds)
                 print("  [OK] Cloud session linked via verified OAuth browser callback!", flush=True)
@@ -2936,7 +3153,9 @@ class SPAHandler(SimpleHTTPRequestHandler):
 
         # Static assets
         path = self.translate_path(self.path)
-        if not os.path.exists(path) and not path.endswith((".js", ".css", ".png", ".svg", ".ico", ".json", ".woff", ".woff2")):
+        if not os.path.exists(path) and not path.endswith(
+            (".js", ".css", ".png", ".svg", ".ico", ".json", ".woff", ".woff2")
+        ):
             self.path = "/index.html"
         return super().do_GET()
 
@@ -2955,7 +3174,9 @@ class SPAHandler(SimpleHTTPRequestHandler):
 
         if clean_path in ("/api/extra/config", "/api/config"):
             if not self._is_authorized_client():
-                return self._send_json({"error": "Unauthorized: Access requires loopback origin or Bearer token"}, 401)
+                return self._send_json(
+                    {"error": "Unauthorized: Access requires loopback origin or Bearer token"}, 401
+                )
             if not isinstance(req_data, dict):
                 return self._send_json({"error": "Invalid JSON object"}, 400)
             cfg_file = EXTRA_DIR / "config.json"
@@ -2967,7 +3188,9 @@ class SPAHandler(SimpleHTTPRequestHandler):
 
         elif clean_path in ("/api/clients/configure", "/api/extra/clients/configure"):
             if not self._is_authorized_client():
-                return self._send_json({"error": "Unauthorized: Access requires loopback origin or Bearer token"}, 401)
+                return self._send_json(
+                    {"error": "Unauthorized: Access requires loopback origin or Bearer token"}, 401
+                )
             client_id = req_data.get("client_id", "")
             if req_data.get("all") or client_id == "all":
                 results = {}
@@ -2976,16 +3199,21 @@ class SPAHandler(SimpleHTTPRequestHandler):
                 return self._send_json({"status": "ok", "success": True, "results": results})
             else:
                 ok = configure_local_client(client_id)
-                return self._send_json({"status": "ok", "success": ok, "results": {client_id: ok}, "configured": client_id})
+                return self._send_json(
+                    {"status": "ok", "success": ok, "results": {client_id: ok}, "configured": client_id}
+                )
 
         elif clean_path in ("/api/extra/open-browser", "/api/open-browser"):
             if not self._is_authorized_client():
-                return self._send_json({"error": "Unauthorized: Access requires loopback origin or Bearer token"}, 401)
+                return self._send_json(
+                    {"error": "Unauthorized: Access requires loopback origin or Bearer token"}, 401
+                )
             target_url = req_data.get("url", "")
             # Seamless OAuth CSRF state injection if opening the desktop sign-in bridge
             if "desktop_callback=" in target_url:
                 try:
                     from urllib.parse import parse_qs, urlencode, urlparse, urlunparse
+
                     parsed = urlparse(target_url)
                     q = parse_qs(parsed.query)
                     if "desktop_callback" in q:
@@ -2996,10 +3224,28 @@ class SPAHandler(SimpleHTTPRequestHandler):
                             new_state = _create_oauth_state()
                             cb_q["state"] = [new_state]
                             new_cb_query = urlencode(cb_q, doseq=True)
-                            new_cb_url = urlunparse((cb_parsed.scheme, cb_parsed.netloc, cb_parsed.path, cb_parsed.params, new_cb_query, cb_parsed.fragment))
+                            new_cb_url = urlunparse(
+                                (
+                                    cb_parsed.scheme,
+                                    cb_parsed.netloc,
+                                    cb_parsed.path,
+                                    cb_parsed.params,
+                                    new_cb_query,
+                                    cb_parsed.fragment,
+                                )
+                            )
                             q["desktop_callback"] = [new_cb_url]
                             new_query = urlencode(q, doseq=True)
-                            target_url = urlunparse((parsed.scheme, parsed.netloc, parsed.path, parsed.params, new_query, parsed.fragment))
+                            target_url = urlunparse(
+                                (
+                                    parsed.scheme,
+                                    parsed.netloc,
+                                    parsed.path,
+                                    parsed.params,
+                                    new_query,
+                                    parsed.fragment,
+                                )
+                            )
                 except Exception as ex:
                     print(f"[ExtraApp] OAuth state injection notice: {ex}", flush=True)
 
@@ -3010,13 +3256,19 @@ class SPAHandler(SimpleHTTPRequestHandler):
 
         elif clean_path in ("/api/extra/reveal", "/api/reveal"):
             if not self._is_authorized_client():
-                return self._send_json({"error": "Unauthorized: Access requires loopback origin or Bearer token"}, 401)
+                return self._send_json(
+                    {"error": "Unauthorized: Access requires loopback origin or Bearer token"}, 401
+                )
             target_path = req_data.get("path", "")
             if target_path:
                 norm_p = Path(os.path.normpath(os.path.expandvars(os.path.expanduser(target_path)))).resolve()
                 workspace_dir = (Path.home() / ".extra" / "workspace").resolve()
-                if any(part.startswith(".") for part in norm_p.parts if part not in (".", "..")) and not norm_p.is_relative_to(workspace_dir):
-                    return self._send_json({"error": "Access denied: cannot reveal sensitive hidden directories"}, 403)
+                if any(
+                    part.startswith(".") for part in norm_p.parts if part not in (".", "..")
+                ) and not norm_p.is_relative_to(workspace_dir):
+                    return self._send_json(
+                        {"error": "Access denied: cannot reveal sensitive hidden directories"}, 403
+                    )
             ok = reveal_file_in_explorer(target_path)
             return self._send_json({"success": ok})
 
@@ -3034,7 +3286,9 @@ class SPAHandler(SimpleHTTPRequestHandler):
 
         elif clean_path in ("/api/extra/credentials", "/api/credentials"):
             if not self._is_authorized_client():
-                return self._send_json({"error": "Unauthorized: Access requires loopback origin or Bearer token"}, 401)
+                return self._send_json(
+                    {"error": "Unauthorized: Access requires loopback origin or Bearer token"}, 401
+                )
             action = req_data.get("action")
             if action == "clear":
                 clear_stored_credentials()
@@ -3043,7 +3297,7 @@ class SPAHandler(SimpleHTTPRequestHandler):
                 creds = {
                     "token": req_data.get("token", ""),
                     "relay_token": req_data.get("relay_token", ""),
-                    "user": req_data.get("user", {})
+                    "user": req_data.get("user", {}),
                 }
                 saved = save_stored_credentials(creds)
                 return self._send_json({"success": saved})
@@ -3076,7 +3330,10 @@ class SPAHandler(SimpleHTTPRequestHandler):
                     sync_req = urllib.request.Request(
                         "http://127.0.0.1:8000/api/relay/start",
                         data=json.dumps({"relay_token": passkey}).encode("utf-8"),
-                        headers={"Content-Type": "application/json", "Authorization": f"Bearer {EXTRA_LOOPBACK_TOKEN}"}
+                        headers={
+                            "Content-Type": "application/json",
+                            "Authorization": f"Bearer {EXTRA_LOOPBACK_TOKEN}",
+                        },
                     )
                     urllib.request.urlopen(sync_req, timeout=1.5)
                 except Exception:
@@ -3088,7 +3345,11 @@ class SPAHandler(SimpleHTTPRequestHandler):
 
         elif clean_path in ("/api/extra/relay/start", "/api/relay/start"):
             creds = get_stored_credentials()
-            r_tok = (req_data.get("relay_token") if isinstance(req_data, dict) else None) or creds.get("relay_token") or (creds.get("user") or {}).get("relay_token")
+            r_tok = (
+                (req_data.get("relay_token") if isinstance(req_data, dict) else None)
+                or creds.get("relay_token")
+                or (creds.get("user") or {}).get("relay_token")
+            )
             if not r_tok or not str(r_tok).strip():
                 try:
                     cfg_path = Path.home() / ".extra" / "config.json"
@@ -3102,6 +3363,7 @@ class SPAHandler(SimpleHTTPRequestHandler):
 
             try:
                 from extra.relay.client import save_extra_config
+
                 cfg_path = Path.home() / ".extra" / "config.json"
                 cfg_data = {}
                 if cfg_path.exists():
@@ -3110,14 +3372,19 @@ class SPAHandler(SimpleHTTPRequestHandler):
                 cfg_data["is_local_mode"] = False
                 save_extra_config(cfg_path, cfg_data)
             except Exception as ce:
-                return self._send_json({"success": False, "error": f"Failed to persist online mode: {ce}"}, 500)
+                return self._send_json(
+                    {"success": False, "error": f"Failed to persist online mode: {ce}"}, 500
+                )
 
             daemon_status = None
             try:
                 start_req = urllib.request.Request(
                     "http://127.0.0.1:8000/api/relay/start",
                     data=json.dumps({"relay_token": r_tok}).encode("utf-8"),
-                    headers={"Content-Type": "application/json", "Authorization": f"Bearer {EXTRA_LOOPBACK_TOKEN}"},
+                    headers={
+                        "Content-Type": "application/json",
+                        "Authorization": f"Bearer {EXTRA_LOOPBACK_TOKEN}",
+                    },
                 )
                 with urllib.request.urlopen(start_req, timeout=2.5) as resp:
                     daemon_body = json.loads(resp.read().decode("utf-8"))
@@ -3136,7 +3403,9 @@ class SPAHandler(SimpleHTTPRequestHandler):
             start_background_relay(r_tok)
             if daemon_status is not None:
                 return self._send_json(daemon_status)
-            return self._send_json({"success": True, "status": "connected" if _RELAY_RUNNING else "connecting"})
+            return self._send_json(
+                {"success": True, "status": "connected" if _RELAY_RUNNING else "connecting"}
+            )
 
         elif clean_path in ("/api/extra/relay/stop", "/api/relay/stop"):
             stop_background_relay()
@@ -3146,7 +3415,10 @@ class SPAHandler(SimpleHTTPRequestHandler):
                 stop_req = urllib.request.Request(
                     "http://127.0.0.1:8000/api/relay/stop",
                     data=b"{}",
-                    headers={"Content-Type": "application/json", "Authorization": f"Bearer {EXTRA_LOOPBACK_TOKEN}"},
+                    headers={
+                        "Content-Type": "application/json",
+                        "Authorization": f"Bearer {EXTRA_LOOPBACK_TOKEN}",
+                    },
                 )
                 with urllib.request.urlopen(stop_req, timeout=3.0) as resp:
                     daemon_code = resp.status
@@ -3156,7 +3428,12 @@ class SPAHandler(SimpleHTTPRequestHandler):
                 try:
                     daemon_resp = json.loads(he.read().decode("utf-8"))
                 except Exception:
-                    daemon_resp = {"success": False, "session_stopped": False, "persisted": False, "error": str(he)}
+                    daemon_resp = {
+                        "success": False,
+                        "session_stopped": False,
+                        "persisted": False,
+                        "error": str(he),
+                    }
             except Exception:
                 daemon_resp = None
 
@@ -3167,6 +3444,7 @@ class SPAHandler(SimpleHTTPRequestHandler):
             save_err = None
             try:
                 from extra.relay.client import save_extra_config
+
                 cfg_path = Path.home() / ".extra" / "config.json"
                 cfg_data = {}
                 if cfg_path.exists():
@@ -3200,13 +3478,15 @@ class SPAHandler(SimpleHTTPRequestHandler):
             )
 
         elif clean_path in ("/api/extra/relay/sync", "/api/relay/sync"):
-            return self._send_json({
-                "success": True,
-                "synced_at": time.strftime("%Y-%m-%dT%H:%M:%SZ"),
-                "edge": "Cloudflare Workers (extra.yantraos.com)",
-                "cluster": "AWS us-west-2 (Bedrock Claude Sonnet 4.6)",
-                "kv_namespace": "TELEMETRY_KV"
-            })
+            return self._send_json(
+                {
+                    "success": True,
+                    "synced_at": time.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    "edge": "Cloudflare Workers (extra.yantraos.com)",
+                    "cluster": "AWS us-west-2 (Bedrock Claude Sonnet 4.6)",
+                    "kv_namespace": "TELEMETRY_KV",
+                }
+            )
 
         elif clean_path in ("/api/extra/demo/run", "/api/demo/run"):
             return self._send_json(run_live_magic_demo())
@@ -3226,13 +3506,15 @@ class SPAHandler(SimpleHTTPRequestHandler):
             return self._send_json(trigger_hardware_beep())
 
         elif clean_path in ("/api/extra/action/test", "/api/action/test"):
-            return self._send_json({
-                "success": True,
-                "message": "Extra Desktop Loopback Bridge Verified",
-                "latency_ms": 1.4,
-                "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ"),
-                "token_accepted": True
-            })
+            return self._send_json(
+                {
+                    "success": True,
+                    "message": "Extra Desktop Loopback Bridge Verified",
+                    "latency_ms": 1.4,
+                    "timestamp": time.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                    "token_accepted": True,
+                }
+            )
 
         elif clean_path in ("/api/extra/update/perform", "/api/update/perform"):
             target_ver = req_data.get("version") or req_data.get("target_version")
@@ -3266,38 +3548,44 @@ def find_browser_binary() -> str:
     candidates = []
 
     if sys.platform == "win32":
-        candidates.extend([
-            r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
-            r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
-            os.path.expandvars(r"%LOCALAPPDATA%\Microsoft\Edge\Application\msedge.exe"),
-            shutil.which("msedge"),
-            r"C:\Program Files\Google\Chrome\Application\chrome.exe",
-            r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
-            shutil.which("chrome"),
-            shutil.which("google-chrome"),
-            shutil.which("chromium"),
-        ])
+        candidates.extend(
+            [
+                r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+                r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+                os.path.expandvars(r"%LOCALAPPDATA%\Microsoft\Edge\Application\msedge.exe"),
+                shutil.which("msedge"),
+                r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+                r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+                shutil.which("chrome"),
+                shutil.which("google-chrome"),
+                shutil.which("chromium"),
+            ]
+        )
     elif sys.platform == "darwin":
-        candidates.extend([
-            "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
-            "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
-            "/Applications/Chromium.app/Contents/MacOS/Chromium",
-            "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
-            str(Path.home() / "Applications/Google Chrome.app/Contents/MacOS/Google Chrome"),
-            str(Path.home() / "Applications/Chromium.app/Contents/MacOS/Chromium"),
-            shutil.which("google-chrome"),
-            shutil.which("chromium"),
-        ])
+        candidates.extend(
+            [
+                "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome",
+                "/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge",
+                "/Applications/Chromium.app/Contents/MacOS/Chromium",
+                "/Applications/Brave Browser.app/Contents/MacOS/Brave Browser",
+                str(Path.home() / "Applications/Google Chrome.app/Contents/MacOS/Google Chrome"),
+                str(Path.home() / "Applications/Chromium.app/Contents/MacOS/Chromium"),
+                shutil.which("google-chrome"),
+                shutil.which("chromium"),
+            ]
+        )
     else:
         # Linux
-        candidates.extend([
-            shutil.which("google-chrome"),
-            shutil.which("google-chrome-stable"),
-            shutil.which("chromium"),
-            shutil.which("chromium-browser"),
-            shutil.which("microsoft-edge"),
-            shutil.which("brave-browser"),
-        ])
+        candidates.extend(
+            [
+                shutil.which("google-chrome"),
+                shutil.which("google-chrome-stable"),
+                shutil.which("chromium"),
+                shutil.which("chromium-browser"),
+                shutil.which("microsoft-edge"),
+                shutil.which("brave-browser"),
+            ]
+        )
 
     for c in candidates:
         if c and os.path.exists(c):
@@ -3359,6 +3647,7 @@ def ensure_windows_integration():
         if not persistent_icon.exists() and ICON_PATH.exists():
             try:
                 import shutil
+
                 shutil.copyfile(ICON_PATH, persistent_icon)
             except Exception:
                 pass
@@ -3382,11 +3671,13 @@ def ensure_windows_integration():
                 return True
             try:
                 import pythoncom
+
                 pythoncom.CoInitialize()
             except Exception:
                 pass
             try:
                 import win32com.client
+
                 wsh = win32com.client.Dispatch("WScript.Shell")
                 lnk = wsh.CreateShortcut(str(lnk_path))
                 target = (lnk.TargetPath or "").lower()
@@ -3397,18 +3688,22 @@ def ensure_windows_integration():
             except Exception:
                 return True
 
-        if not _needs_update(shortcut_path) and (desktop_shortcut is None or not _needs_update(desktop_shortcut)):
+        if not _needs_update(shortcut_path) and (
+            desktop_shortcut is None or not _needs_update(desktop_shortcut)
+        ):
             return
 
         # Ultra-fast native COM registration (< 5ms) without spawning powershell.exe
         def _write_shortcuts():
             try:
                 import pythoncom
+
                 pythoncom.CoInitialize()
             except Exception:
                 pass
             try:
                 import win32com.client
+
                 wsh = win32com.client.Dispatch("WScript.Shell")
                 s = wsh.CreateShortcut(str(shortcut_path))
                 s.TargetPath = target_path
@@ -3472,6 +3767,7 @@ def open_url_in_user_browser(target_url: str) -> bool:
     clean_url = target_url.strip()
     try:
         from urllib.parse import urlparse
+
         p = urlparse(clean_url)
         if p.scheme not in ("http", "https") or not p.netloc:
             return False
@@ -3482,8 +3778,16 @@ def open_url_in_user_browser(target_url: str) -> bool:
 
     if sys.platform == "win32":
         chrome_candidates = [
-            Path(os.environ.get("PROGRAMFILES", "C:\\Program Files")) / "Google" / "Chrome" / "Application" / "chrome.exe",
-            Path(os.environ.get("PROGRAMFILES(X86)", "C:\\Program Files (x86)")) / "Google" / "Chrome" / "Application" / "chrome.exe",
+            Path(os.environ.get("PROGRAMFILES", "C:\\Program Files"))
+            / "Google"
+            / "Chrome"
+            / "Application"
+            / "chrome.exe",
+            Path(os.environ.get("PROGRAMFILES(X86)", "C:\\Program Files (x86)"))
+            / "Google"
+            / "Chrome"
+            / "Application"
+            / "chrome.exe",
             Path(os.environ.get("LOCALAPPDATA", "")) / "Google" / "Chrome" / "Application" / "chrome.exe",
         ]
         chrome_exe = None
@@ -3495,7 +3799,13 @@ def open_url_in_user_browser(target_url: str) -> bool:
         if chrome_exe:
             profile_dir = None
             try:
-                local_state_file = Path(os.environ.get("LOCALAPPDATA", "")) / "Google" / "Chrome" / "User Data" / "Local State"
+                local_state_file = (
+                    Path(os.environ.get("LOCALAPPDATA", ""))
+                    / "Google"
+                    / "Chrome"
+                    / "User Data"
+                    / "Local State"
+                )
                 if local_state_file.exists():
                     data = json.loads(local_state_file.read_text(encoding="utf-8"))
                     info_cache = data.get("profile", {}).get("info_cache", {})
@@ -3517,7 +3827,12 @@ def open_url_in_user_browser(target_url: str) -> bool:
 
             cmd = [chrome_exe]
             import re
-            if profile_dir and re.match(r"^[a-zA-Z0-9_\-\. ]+$", profile_dir) and not profile_dir.startswith("-"):
+
+            if (
+                profile_dir
+                and re.match(r"^[a-zA-Z0-9_\-\. ]+$", profile_dir)
+                and not profile_dir.startswith("-")
+            ):
                 cmd.append(f"--profile-directory={profile_dir}")
             cmd.extend(["--", clean_url])
 
@@ -3529,6 +3844,7 @@ def open_url_in_user_browser(target_url: str) -> bool:
 
     try:
         import webbrowser
+
         return webbrowser.open(clean_url)
     except Exception:
         return False
@@ -3544,7 +3860,11 @@ def launch_native_window(app_url: str) -> bool:
     if not browser_exe:
         return False
 
-    app_dir = os.path.expandvars(r"%USERPROFILE%\.extra\station_profile") if sys.platform == "win32" else str(Path.home() / ".extra" / "station_profile")
+    app_dir = (
+        os.path.expandvars(r"%USERPROFILE%\.extra\station_profile")
+        if sys.platform == "win32"
+        else str(Path.home() / ".extra" / "station_profile")
+    )
     os.makedirs(app_dir, exist_ok=True)
 
     cmd = [
@@ -3602,7 +3922,10 @@ def _candidate_is_app_window(h, title: str = "") -> bool:
     # 2. Reject website routes and documents (e.g. "Mission Control Dashboard — Project Extra", "Login — Project Extra")
     if any(sep in clean_t for sep in ("—", "–", "|", "·")):
         return False
-    if any(site_kw in lower_t for site_kw in ("project extra", "login", "signup", "dashboard", "features", "about", "pricing")):
+    if any(
+        site_kw in lower_t
+        for site_kw in ("project extra", "login", "signup", "dashboard", "features", "about", "pricing")
+    ):
         return False
 
     # 3. Dedicated window title must be strictly "Extra" or "Extra Station"
@@ -3622,9 +3945,14 @@ def _candidate_is_app_window(h, title: str = "") -> bool:
         # If psutil is available, verify process command line contains our app flags
         try:
             import psutil
+
             proc = psutil.Process(pid.value)
             proc_cmd = " ".join(proc.cmdline()).lower()
-            if "station_profile" in proc_cmd or "--app=http://127.0.0.1:" in proc_cmd or "--app-id=extra" in proc_cmd:
+            if (
+                "station_profile" in proc_cmd
+                or "--app=http://127.0.0.1:" in proc_cmd
+                or "--app-id=extra" in proc_cmd
+            ):
                 return True
             # Reject if running standard user profile
             return False
@@ -3660,9 +3988,10 @@ def _has_live_app_window() -> bool:
     try:
         import ctypes
         from ctypes import wintypes
+
         found = [False]
 
-        def enum_cb(h, l):
+        def enum_cb(h, _lparam):
             length = ctypes.windll.user32.GetWindowTextLengthW(h)
             if length > 0:
                 buff = ctypes.create_unicode_buffer(length + 1)
@@ -3686,9 +4015,13 @@ def _focus_extra_window() -> bool:
     if sys.platform == "darwin":
         try:
             result = subprocess.run(
-                ["osascript", "-e",
-                 'tell application "System Events" to set frontmost of first process whose name contains "Extra" to true'],
-                capture_output=True, timeout=3
+                [
+                    "osascript",
+                    "-e",
+                    'tell application "System Events" to set frontmost of first process whose name contains "Extra" to true',
+                ],
+                capture_output=True,
+                timeout=3,
             )
             return result.returncode == 0
         except Exception:
@@ -3702,7 +4035,7 @@ def _focus_extra_window() -> bool:
         SW_RESTORE = 9
         focused = [False]
 
-        def enum_cb(h, l):
+        def enum_cb(h, _lparam):
             length = ctypes.windll.user32.GetWindowTextLengthW(h)
             if length > 0:
                 buff = ctypes.create_unicode_buffer(length + 1)
@@ -3726,7 +4059,9 @@ def _focus_extra_window() -> bool:
 def _probe_server(port: int) -> bool:
     """True when our cockpit server answers on the loopback port."""
     try:
-        req = urllib.request.Request(f"http://127.0.0.1:{port}/api/extra/telemetry", headers={"User-Agent": "ExtraApp"})
+        req = urllib.request.Request(
+            f"http://127.0.0.1:{port}/api/extra/telemetry", headers={"User-Agent": "ExtraApp"}
+        )
         with urllib.request.urlopen(req, timeout=1.0) as resp:
             return resp.status == 200
     except Exception:
@@ -3745,6 +4080,7 @@ def check_single_instance_and_focus() -> bool:
         # POSIX single-instance guard using fcntl.flock on a lock file
         try:
             import fcntl
+
             lock_path = Path.home() / ".extra" / "station.lock"
             lock_path.parent.mkdir(parents=True, exist_ok=True)
             # Keep the file descriptor open globally so the lock persists for process lifetime
@@ -3776,7 +4112,9 @@ def check_single_instance_and_focus() -> bool:
         ERROR_ALREADY_EXISTS = 183
         # Hold mutex reference globally so it stays alive for the process lifetime
         global _instance_mutex
-        _instance_mutex = ctypes.windll.kernel32.CreateMutexW(None, False, "yantraOS_Extra_MissionControl_Mutex")
+        _instance_mutex = ctypes.windll.kernel32.CreateMutexW(
+            None, False, "yantraOS_Extra_MissionControl_Mutex"
+        )
         if ctypes.windll.kernel32.GetLastError() == ERROR_ALREADY_EXISTS:
             # Another instance already running: focus its dedicated app window when visible.
             if _focus_extra_window():
@@ -3807,7 +4145,9 @@ def main():
 
     # 0. Single-Instance Fast Guard: If already running, focus and exit in < 10ms
     if check_single_instance_and_focus():
-        print("  [OK] Existing Extra mission control instance restored and brought to foreground.", flush=True)
+        print(
+            "  [OK] Existing Extra mission control instance restored and brought to foreground.", flush=True
+        )
         sys.exit(0)
 
     print("=" * 66, flush=True)
@@ -3844,7 +4184,9 @@ def main():
 
     def is_our_server_running(port: int) -> bool:
         try:
-            req = urllib.request.Request(f"http://127.0.0.1:{port}/api/extra/telemetry", headers={"User-Agent": "ExtraApp"})
+            req = urllib.request.Request(
+                f"http://127.0.0.1:{port}/api/extra/telemetry", headers={"User-Agent": "ExtraApp"}
+            )
             with urllib.request.urlopen(req, timeout=0.4) as resp:
                 return resp.status == 200
         except Exception:
@@ -3874,6 +4216,7 @@ def main():
     launched = launch_native_window(app_url)
     if not launched:
         import webbrowser
+
         webbrowser.open(app_url)
     print("[SPLASH] stage=window label=Opening your cockpit", flush=True)
 

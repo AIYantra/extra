@@ -524,7 +524,7 @@ async def run_relay_loop(
         t_name: str,
         t_args: Dict[str, Any],
         acct_scope: str,
-        tok_snapshot: str,
+        tok_snapshot: Optional[str],
     ) -> None:
         try:
             if act_id in canceled_before_start:
@@ -576,7 +576,7 @@ async def run_relay_loop(
             in_flight_tasks.pop(act_id, None)
             executing_started.discard(act_id)
 
-    current_token = token
+    current_token: Optional[str] = token
     while not (stop_event and stop_event.is_set()):
         try:
             # Dynamically check if ~/.extra/config.json has an updated passkey or offline mode
