@@ -105,11 +105,12 @@ jobs:
           cache: "npm"
           cache-dependency-path: "app/package-lock.json"
 
-      - name: Typecheck & Build Desktop Cockpit (app/)
+      - name: Typecheck, Test & Build Desktop Cockpit (app/)
         working-directory: app
         run: |
           npm ci
           npm run typecheck
+          npm test
           npm run build
 
   test:
