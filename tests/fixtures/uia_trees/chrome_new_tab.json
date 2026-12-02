@@ -1,0 +1,31 @@
+{
+  "window": {
+    "hwnd": 1003,
+    "title": "New Tab - Google Chrome",
+    "class_name": "Chrome_WidgetWin_1",
+    "process_id": 4400,
+    "process_name": "chrome.exe",
+    "rect": [0, 0, 1366, 768]
+  },
+  "work_surface": null,
+  "elements": [
+    {"element_id": 1, "name": "Bookmark 1", "control_type": "Button", "bounding_box": [20, 82, 95, 108], "center": [57, 95]},
+    {"element_id": 2, "name": "Bookmark 2", "control_type": "Button", "bounding_box": [100, 82, 175, 108], "center": [137, 95]},
+    {"element_id": 3, "name": "Bookmark 3", "control_type": "Button", "bounding_box": [180, 82, 255, 108], "center": [217, 95]},
+    {"element_id": 4, "name": "Bookmark 4", "control_type": "Button", "bounding_box": [260, 82, 335, 108], "center": [297, 95]},
+    {"element_id": 5, "name": "Bookmark 5", "control_type": "Button", "bounding_box": [340, 82, 415, 108], "center": [377, 95]},
+    {"element_id": 6, "name": "Bookmark 6", "control_type": "Button", "bounding_box": [420, 82, 495, 108], "center": [457, 95]},
+    {"element_id": 7, "name": "Bookmark 7", "control_type": "Button", "bounding_box": [500, 82, 575, 108], "center": [537, 95]},
+    {"element_id": 8, "name": "Bookmark 8", "control_type": "Button", "bounding_box": [580, 82, 655, 108], "center": [617, 95]},
+    {"element_id": 9, "name": "Bookmark 9", "control_type": "Button", "bounding_box": [660, 82, 735, 108], "center": [697, 95]},
+    {"element_id": 10, "name": "Bookmark 10", "control_type": "Button", "bounding_box": [740, 82, 815, 108], "center": [777, 95]},
+    {"element_id": 11, "name": "Bookmark 11", "control_type": "Button", "bounding_box": [820, 82, 895, 108], "center": [857, 95]},
+    {"element_id": 12, "name": "Bookmark 12", "control_type": "Button", "bounding_box": [900, 82, 975, 108], "center": [937, 95]},
+    {"element_id": 13, "name": "Bookmark 13", "control_type": "Button", "bounding_box": [980, 82, 1055, 108], "center": [1017, 95]},
+    {"element_id": 14, "name": "Bookmark 14", "control_type": "Button", "bounding_box": [1060, 82, 1135, 108], "center": [1097, 95]},
+    {"element_id": 15, "name": "Bookmark 15", "control_type": "Button", "bounding_box": [1140, 82, 1215, 108], "center": [1177, 95]},
+    {"element_id": 16, "name": "Bookmark 16", "control_type": "Button", "bounding_box": [1220, 82, 1295, 108], "center": [1257, 95]},
+    {"element_id": 70, "name": "Search Google or type a URL", "control_type": "Edit", "bounding_box": [380, 385, 840, 430], "center": [607, 407]},
+    {"element_id": 73, "name": "Ask AI Mode in Google Search", "control_type": "Button", "bounding_box": [920, 385, 1070, 430], "center": [994, 407]}
+  ]
+}

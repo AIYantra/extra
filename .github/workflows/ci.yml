@@ -90,6 +90,14 @@ jobs:
           echo "### pip-audit Dependency Report" >> "$GITHUB_STEP_SUMMARY"
           uv run --no-sync python -m pip_audit --progress-spinner off --format markdown >> "$GITHUB_STEP_SUMMARY" || true
 
+      - name: Dead Code Scan (vulture Advisory Summary)
+        continue-on-error: true
+        run: |
+          echo "### vulture Dead-Code Report (>=90% confidence)" >> "$GITHUB_STEP_SUMMARY"
+          echo '```text' >> "$GITHUB_STEP_SUMMARY"
+          uv run --no-sync python -m vulture src/extra --min-confidence 90 >> "$GITHUB_STEP_SUMMARY" || true
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+
       - name: Set up Node.js (Desktop Cockpit)
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -143,9 +151,9 @@ jobs:
         shell: bash
         run: |
           if [ "$RUNNER_OS" = "Linux" ]; then
-            xvfb-run -a uv run --no-sync python -m pytest tests -v -m "not benchmark" --junitxml=test-results.xml
+            xvfb-run -a uv run --no-sync python -m pytest tests -v -m "not benchmark" --cov=extra --cov-report=term-missing:skip-covered --junitxml=test-results.xml
           else
-            uv run --no-sync python -m pytest tests -v -m "not benchmark" --junitxml=test-results.xml
+            uv run --no-sync python -m pytest tests -v -m "not benchmark" --cov=extra --cov-report=term-missing:skip-covered --junitxml=test-results.xml
           fi
 
       - name: Upload Test Results

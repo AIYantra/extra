@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from enum import Enum
-from typing import Any, Dict, List, Optional, Tuple, Union
+from typing import Any, Dict, Optional, Tuple, Union
 
 
 class DecisionType(str, Enum):
@@ -23,6 +23,7 @@ class SoulDecision:
     Structured outcome of a SOUL reflex decision.
     Mathematically typed with confidence score and latency benchmark.
     """
+
     decision_type: DecisionType
     result: Union[bool, str, float, int]
     confidence: float
@@ -54,6 +55,7 @@ class SoulBoundingBox:
     Normalized [ymin, xmin, ymax, xmax] bounding box in [0.0, 1000.0] coordinate space.
     Compatible with extra.core.geometry for PerMonitorV2 physical monitor mapping.
     """
+
     ymin: float
     xmin: float
     ymax: float
@@ -78,6 +80,7 @@ class SoulBoundingBox:
 @dataclass
 class GroundingResult:
     """Result of an on-demand SOUL visual grounding operation."""
+
     query: str
     matched: bool
     bounding_box: Optional[SoulBoundingBox]
@@ -87,7 +90,9 @@ class GroundingResult:
 
     @property
     def confidence(self) -> float:
-        return self.bounding_box.confidence if self.bounding_box is not None else (1.0 if self.matched else 0.0)
+        return (
+            self.bounding_box.confidence if self.bounding_box is not None else (1.0 if self.matched else 0.0)
+        )
 
 
 @dataclass
@@ -96,12 +101,29 @@ class WorkSurfaceViewport:
     Represents a detected high-contrast rectangular work surface / canvas within a window.
     Completely agnostic to the running application (drawing canvas, document page, or artboard).
     """
+
     bounding_box: Tuple[int, int, int, int]  # (left, top, right, bottom) in screen coordinates
     width: int
     height: int
     center: Tuple[int, int]
     aspect_ratio: float = 1.0
     confidence: float = 0.90
+
+    @property
+    def left(self) -> int:
+        return int(self.bounding_box[0])
+
+    @property
+    def top(self) -> int:
+        return int(self.bounding_box[1])
+
+    @property
+    def right(self) -> int:
+        return int(self.bounding_box[2])
+
+    @property
+    def bottom(self) -> int:
+        return int(self.bounding_box[3])
 
     def to_dict(self) -> Dict[str, Any]:
         return {
@@ -115,4 +137,3 @@ class WorkSurfaceViewport:
             "aspect_ratio": round(float(self.aspect_ratio), 2),
             "confidence": round(float(self.confidence), 2),
         }
-
