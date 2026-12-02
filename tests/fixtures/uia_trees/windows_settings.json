@@ -1,0 +1,40 @@
+{
+  "window": {
+    "hwnd": 1001,
+    "title": "Settings",
+    "class_name": "ApplicationFrameWindow",
+    "process_id": 4200,
+    "process_name": "ApplicationFrameHost.exe",
+    "rect": [0, 0, 1366, 768]
+  },
+  "work_surface": {
+    "bounding_box": [40, 97, 400, 677],
+    "width": 360,
+    "height": 580,
+    "center": [220, 387],
+    "aspect_ratio": 0.62,
+    "confidence": 0.92
+  },
+  "elements": [
+    {"element_id": 1, "name": "Find a setting", "control_type": "Edit", "bounding_box": [520, 10, 840, 40], "center": [680, 25]},
+    {"element_id": 2, "name": "Home", "control_type": "ListItem", "bounding_box": [45, 145, 280, 180], "center": [156, 161]},
+    {"element_id": 3, "name": "System", "control_type": "ListItem", "bounding_box": [45, 185, 280, 220], "center": [156, 201]},
+    {"element_id": 4, "name": "Bluetooth & devices", "control_type": "ListItem", "bounding_box": [45, 225, 280, 260], "center": [156, 241]},
+    {"element_id": 5, "name": "Network & internet", "control_type": "ListItem", "bounding_box": [45, 265, 280, 300], "center": [156, 281]},
+    {"element_id": 6, "name": "Personalization", "control_type": "ListItem", "bounding_box": [45, 305, 280, 340], "center": [156, 321]},
+    {"element_id": 7, "name": "Apps", "control_type": "ListItem", "bounding_box": [45, 345, 280, 380], "center": [156, 361]},
+    {"element_id": 8, "name": "Accounts", "control_type": "ListItem", "bounding_box": [45, 385, 280, 420], "center": [156, 401]},
+    {"element_id": 9, "name": "Time & language", "control_type": "ListItem", "bounding_box": [45, 425, 280, 460], "center": [156, 441]},
+    {"element_id": 10, "name": "Gaming", "control_type": "ListItem", "bounding_box": [45, 465, 280, 500], "center": [156, 481]},
+    {"element_id": 11, "name": "Accessibility", "control_type": "ListItem", "bounding_box": [45, 505, 280, 540], "center": [156, 521]},
+    {"element_id": 12, "name": "Privacy & security", "control_type": "ListItem", "bounding_box": [45, 545, 280, 580], "center": [156, 561]},
+    {"element_id": 13, "name": "Windows Update", "control_type": "ListItem", "bounding_box": [45, 585, 280, 620], "center": [156, 601]},
+    {"element_id": 14, "name": "Extra Nav 13", "control_type": "ListItem", "bounding_box": [45, 622, 280, 640], "center": [156, 631]},
+    {"element_id": 15, "name": "Extra Nav 14", "control_type": "ListItem", "bounding_box": [45, 642, 280, 660], "center": [156, 651]},
+    {"element_id": 16, "name": "Extra Nav 15", "control_type": "ListItem", "bounding_box": [45, 662, 280, 675], "center": [156, 668]},
+    {"element_id": 50, "name": "Rename", "control_type": "Button", "bounding_box": [460, 165, 530, 195], "center": [495, 180]},
+    {"element_id": 61, "name": "Wi-Fi", "control_type": "Button", "bounding_box": [420, 345, 750, 385], "center": [582, 363]},
+    {"element_id": 65, "name": "Sound", "control_type": "Button", "bounding_box": [420, 410, 750, 450], "center": [582, 432]},
+    {"element_id": 68, "name": "Taskbar", "control_type": "Button", "bounding_box": [420, 480, 750, 520], "center": [582, 501]}
+  ]
+}

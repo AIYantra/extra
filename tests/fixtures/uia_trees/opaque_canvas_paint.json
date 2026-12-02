@@ -1,0 +1,23 @@
+{
+  "window": {
+    "hwnd": 1004,
+    "title": "Untitled - Paint",
+    "class_name": "MSPaintApp",
+    "process_id": 4500,
+    "process_name": "mspaint.exe",
+    "rect": [0, 0, 1366, 768]
+  },
+  "work_surface": {
+    "bounding_box": [100, 180, 1100, 700],
+    "width": 1000,
+    "height": 520,
+    "center": [600, 440],
+    "aspect_ratio": 1.92,
+    "confidence": 0.96
+  },
+  "elements": [
+    {"element_id": 1, "name": "Brushes", "control_type": "Button", "bounding_box": [320, 70, 380, 120], "center": [350, 95]},
+    {"element_id": 2, "name": "Pencil", "control_type": "Button", "bounding_box": [240, 70, 280, 105], "center": [260, 87]},
+    {"element_id": 3, "name": "Size", "control_type": "Button", "bounding_box": [410, 70, 460, 120], "center": [435, 95]}
+  ]
+}

@@ -489,7 +489,10 @@ export function IntegrationsView({ onNavigateTab: _onNavigateTab }: Integrations
             <div className="flex items-center gap-3 min-w-0">
               <div
                 className={`size-9 rounded-lg border flex items-center justify-center shrink-0 ${
-                  !isAuthenticated || isLocalOfflineMode || (!relayStatus?.connected && relayStatus?.status === "stopped")
+                  !isAuthenticated ||
+                  isLocalOfflineMode ||
+                  relayStatus?.status === "disabled" ||
+                  (!relayStatus?.connected && relayStatus?.status === "stopped")
                     ? "bg-[#f8f9fb] border-[#dfe4eb] text-[#868c98]"
                     : relayStatus?.connected
                     ? "bg-[#edfcf2] border-[#bbf0cf] text-[#0e8345]"
@@ -503,10 +506,16 @@ export function IntegrationsView({ onNavigateTab: _onNavigateTab }: Integrations
                   <span className="text-xs font-semibold text-[#1a1a1c]">
                     {!isAuthenticated
                       ? "Cloud Relay Dormant (Unauthenticated)"
-                      : isLocalOfflineMode || (!relayStatus?.connected && relayStatus?.status === "stopped")
+                      : relayStatus?.status === "stopping"
+                      ? "Cloud Relay Stopping..."
+                      : isLocalOfflineMode ||
+                        relayStatus?.status === "disabled" ||
+                        (!relayStatus?.connected && relayStatus?.status === "stopped")
                       ? "Sovereign Offline Mode (~/.extra)"
                       : relayStatus?.connected
                       ? "Cloud MCP Relay Live & Listening"
+                      : relayStatus?.status === "reconnecting"
+                      ? "Cloud Relay Reconnecting..."
                       : "Cloud Relay Connecting..."}
                   </span>
                   {isAuthenticated && relayStatus?.connected && !isLocalOfflineMode ? (

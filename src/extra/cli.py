@@ -15,6 +15,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
+from typing import List, Optional
 
 # Add project root to sys.path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -22,7 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 try:
     from extra import __version__
 except Exception:
-    __version__ = "0.4.2"
+    __version__ = "0.4.3"
 
 from extra.core.capture import capture_screen
 from extra.core.focus import (
@@ -36,7 +37,7 @@ from extra.core.geometry import (
     get_cursor_position,
     get_monitors_info,
 )
-from extra.core.uia_plane import SetOfMarkAnnotator, UIAutomationPlane
+from extra.core.uia_plane import SetOfMarkAnnotator
 from extra.fastpath.shell import resolve_executable
 
 
@@ -74,7 +75,7 @@ def cmd_doctor(args: Optional[argparse.Namespace] = None) -> int:
     # 2. DPI & Platform Geometry
     print("\n[DPI Geometry & Display Scaling]")
     dpi_ok = ensure_dpi_aware()
-    desk_ok = attach_input_desktop()
+    attach_input_desktop()
     print(f"  DPI / Scale:   {'Active / Aware' if dpi_ok else 'Fallback'}")
     cursor = get_cursor_position()
     print(f"  Mouse Cursor:  Physical pixel {cursor}")
@@ -93,13 +94,17 @@ def cmd_doctor(args: Optional[argparse.Namespace] = None) -> int:
         if has_screen_perm:
             print("  Screen Recording: [OK] Granted (ScreenCaptureKit active).")
         else:
-            print("  Screen Recording: [WARN] Not Granted. Grant in System Settings > Privacy & Security > Screen Recording.")
+            print(
+                "  Screen Recording: [WARN] Not Granted. Grant in System Settings > Privacy & Security > Screen Recording."
+            )
 
         has_ax = check_accessibility()
         if has_ax:
             print("  Accessibility:    [OK] Granted (AXUIElement active).")
         else:
-            print("  Accessibility:    [WARN] Not Granted. Grant in System Settings > Privacy & Security > Accessibility.")
+            print(
+                "  Accessibility:    [WARN] Not Granted. Grant in System Settings > Privacy & Security > Accessibility."
+            )
 
         if not (has_screen_perm and has_ax):
             print_guidance_card()
@@ -125,6 +130,7 @@ def cmd_doctor(args: Optional[argparse.Namespace] = None) -> int:
             }
             # Walk the process tree to find the topmost host app
             import os as _os
+
             _detected_host = None
             _ppid = _os.getppid()
             _visited = set()
@@ -136,8 +142,9 @@ def cmd_doctor(args: Optional[argparse.Namespace] = None) -> int:
                 except Exception:
                     # macOS has no /proc — use subprocess
                     try:
-                        _result = subprocess.run(["ps", "-p", str(_ppid), "-o", "comm="],
-                                                 capture_output=True, text=True, timeout=2)
+                        _result = subprocess.run(
+                            ["ps", "-p", str(_ppid), "-o", "comm="], capture_output=True, text=True, timeout=2
+                        )
                         _pname = Path(_result.stdout.strip()).stem.lower() if _result.returncode == 0 else ""
                     except Exception:
                         break
@@ -148,8 +155,9 @@ def cmd_doctor(args: Optional[argparse.Namespace] = None) -> int:
                 if _detected_host:
                     break
                 try:
-                    _result = subprocess.run(["ps", "-p", str(_ppid), "-o", "ppid="],
-                                             capture_output=True, text=True, timeout=2)
+                    _result = subprocess.run(
+                        ["ps", "-p", str(_ppid), "-o", "ppid="], capture_output=True, text=True, timeout=2
+                    )
                     _ppid = int(_result.stdout.strip()) if _result.returncode == 0 else 0
                 except Exception:
                     break
@@ -158,16 +166,20 @@ def cmd_doctor(args: Optional[argparse.Namespace] = None) -> int:
                 _bid, _dname = _detected_host
                 print(f"  Host Application: {_dname}" + (f" ({_bid})" if _bid else ""))
                 if not (has_screen_perm and has_ax):
-                    print(f"  ⚠️  macOS grants TCC permissions per-app, not per-terminal.")
+                    print("  ⚠️  macOS grants TCC permissions per-app, not per-terminal.")
                     print(f"      You MUST grant Accessibility & Screen Recording to: {_dname}")
                     if _bid:
                         print(f"      Bundle ID: {_bid}")
                     print(f"      System Settings > Privacy & Security > Accessibility → toggle ON {_dname}")
-                    print(f"      System Settings > Privacy & Security > Screen Recording → toggle ON {_dname}")
+                    print(
+                        f"      System Settings > Privacy & Security > Screen Recording → toggle ON {_dname}"
+                    )
             else:
                 print("  Host Application: Could not detect parent AI host app.")
                 if not (has_screen_perm and has_ax):
-                    print("  ⚠️  Ensure the application running Extra has TCC permissions (Accessibility + Screen Recording).")
+                    print(
+                        "  ⚠️  Ensure the application running Extra has TCC permissions (Accessibility + Screen Recording)."
+                    )
         except Exception as e:
             print(f"  Host Detection: Skipped ({e})")
 
@@ -185,14 +197,23 @@ def cmd_doctor(args: Optional[argparse.Namespace] = None) -> int:
         print("\n[Windows Security: Defender, Smart App Control (SAC) & CFA]")
         try:
             # 1. Smart App Control (SAC) Diagnostic
-            ps_sac_cmd = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", "(Get-MpComputerStatus).SmartAppControlState"]
+            ps_sac_cmd = [
+                "powershell",
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-Command",
+                "(Get-MpComputerStatus).SmartAppControlState",
+            ]
             sac_proc = subprocess.run(ps_sac_cmd, capture_output=True, text=True, timeout=5)
             sac_val = (sac_proc.stdout or "").strip()
             if not sac_val:
                 sac_val = "Off"
 
             if sac_val.lower() == "on":
-                print("  Smart App Control (SAC):   [ACTIVE / ENFORCING] (Kernel-level untrusted binary block active)")
+                print(
+                    "  Smart App Control (SAC):   [ACTIVE / ENFORCING] (Kernel-level untrusted binary block active)"
+                )
             elif sac_val.lower() in ("eval", "evaluation"):
                 print("  Smart App Control (SAC):   [EVALUATION] (Observing app execution without blocking)")
             else:
@@ -202,7 +223,11 @@ def cmd_doctor(args: Optional[argparse.Namespace] = None) -> int:
             extra_dir = Path.home() / ".extra"
             legacy_exe = extra_dir / "app" / "Extra.exe"
             appdata = os.environ.get("APPDATA", "")
-            start_lnk = Path(appdata) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Extra.lnk" if appdata else None
+            start_lnk = (
+                Path(appdata) / "Microsoft" / "Windows" / "Start Menu" / "Programs" / "Extra.lnk"
+                if appdata
+                else None
+            )
             desktop_lnk = Path.home() / "Desktop" / "Extra.lnk"
 
             has_legacy_target = False
@@ -210,6 +235,7 @@ def cmd_doctor(args: Optional[argparse.Namespace] = None) -> int:
                 if lnk and lnk.exists():
                     try:
                         import win32com.client
+
                         wsh = win32com.client.Dispatch("WScript.Shell")
                         sc = wsh.CreateShortcut(str(lnk))
                         if "extra.exe" in (sc.TargetPath or "").lower() or not sc.Arguments:
@@ -221,14 +247,22 @@ def cmd_doctor(args: Optional[argparse.Namespace] = None) -> int:
             if legacy_exe.exists() or has_legacy_target:
                 print("  Shortcut SAC Compliance:  [WARN] Legacy shortcuts point to unsigned Extra.exe.")
                 if sac_val.lower() == "on":
-                    print("                            Smart App Control WILL BLOCK legacy Extra.exe from launching!")
-                print("                            Run 'extra doctor --fix-sac' to migrate shortcuts to signed Python runtime.")
+                    print(
+                        "                            Smart App Control WILL BLOCK legacy Extra.exe from launching!"
+                    )
+                print(
+                    "                            Run 'extra doctor --fix-sac' to migrate shortcuts to signed Python runtime."
+                )
             else:
-                print("  Shortcut SAC Compliance:  [OK] Validated (Shortcuts target signed pythonw.exe runtime)")
+                print(
+                    "  Shortcut SAC Compliance:  [OK] Validated (Shortcuts target signed pythonw.exe runtime)"
+                )
 
             # Handle --fix-sac flag
             if args and getattr(args, "fix_sac", False):
-                print("\n  [ACTION] Repairing Extra shortcuts and cleaning legacy binaries for SAC compliance...")
+                print(
+                    "\n  [ACTION] Repairing Extra shortcuts and cleaning legacy binaries for SAC compliance..."
+                )
                 if legacy_exe.exists():
                     try:
                         legacy_exe.unlink()
@@ -247,18 +281,28 @@ def cmd_doctor(args: Optional[argparse.Namespace] = None) -> int:
 
                     if app_file.exists():
                         import importlib.util
+
                         spec = importlib.util.spec_from_file_location("run_app_mod", str(app_file))
                         if spec and spec.loader:
                             mod = importlib.util.module_from_spec(spec)
                             spec.loader.exec_module(mod)
                             if hasattr(mod, "ensure_windows_integration"):
                                 mod.ensure_windows_integration()
-                                print("  [OK] Successfully regenerated SAC-compliant shortcuts for Start Menu & Desktop.")
+                                print(
+                                    "  [OK] Successfully regenerated SAC-compliant shortcuts for Start Menu & Desktop."
+                                )
                 except Exception as ex:
                     print(f"  [WARN] Shortcut regeneration notice: {ex}")
 
             # 3. Controlled Folder Access (CFA) Diagnostic
-            ps_cmd = ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", "(Get-MpPreference).EnableControlledFolderAccess"]
+            ps_cmd = [
+                "powershell",
+                "-NoProfile",
+                "-ExecutionPolicy",
+                "Bypass",
+                "-Command",
+                "(Get-MpPreference).EnableControlledFolderAccess",
+            ]
             proc = subprocess.run(ps_cmd, capture_output=True, text=True, timeout=6)
             cfa_val = proc.stdout.strip()
 
@@ -271,7 +315,9 @@ def cmd_doctor(args: Optional[argparse.Namespace] = None) -> int:
 
             if cfa_val == "1":
                 print("  Controlled Folder Access: [ENABLED] (Protects Documents/Pictures/Desktop)")
-                print(f"  Safe Scratch Workspace:   [OK] {extra_workspace} (Verified writeable, 0 Defender alarms)")
+                print(
+                    f"  Safe Scratch Workspace:   [OK] {extra_workspace} (Verified writeable, 0 Defender alarms)"
+                )
             elif cfa_val == "2":
                 print("  Controlled Folder Access: [AUDIT MODE] (Logs actions without blocking)")
                 print(f"  Safe Scratch Workspace:   [OK] {extra_workspace}")
@@ -292,14 +338,28 @@ def cmd_doctor(args: Optional[argparse.Namespace] = None) -> int:
                     continue
 
             if in_protected:
-                print(f"  Workspace Proximity:      [WARN] Active workspace is inside %USERPROFILE%\\{in_protected}.")
-                print("                            Defender may intercept CLI tools (agy, python, powershell).")
-                print("                            Run 'extra doctor --fix-cfa' or place projects in a custom folder (e.g. C:\\work).")
+                print(
+                    f"  Workspace Proximity:      [WARN] Active workspace is inside %USERPROFILE%\\{in_protected}."
+                )
+                print(
+                    "                            Defender may intercept CLI tools (agy, python, powershell)."
+                )
+                print(
+                    "                            Run 'extra doctor --fix-cfa' or place projects in a custom folder (e.g. C:\\work)."
+                )
 
             # Handle --fix-cfa flag
             if args and getattr(args, "fix_cfa", False):
-                print("\n  [ACTION] Dispatching Administrator UAC request to whitelist developer tools in CFA...")
-                ps_exe = Path(os.environ.get("WINDIR", "C:\\Windows")) / "System32" / "WindowsPowerShell" / "v1.0" / "powershell.exe"
+                print(
+                    "\n  [ACTION] Dispatching Administrator UAC request to whitelist developer tools in CFA..."
+                )
+                ps_exe = (
+                    Path(os.environ.get("WINDIR", "C:\\Windows"))
+                    / "System32"
+                    / "WindowsPowerShell"
+                    / "v1.0"
+                    / "powershell.exe"
+                )
                 agy_bin = Path.home() / "AppData" / "Local" / "agy" / "bin" / "agy.exe"
                 venv_py = extra_workspace.parent / "venv" / "Scripts" / "python.exe"
                 allow_script = (
@@ -309,8 +369,12 @@ def cmd_doctor(args: Optional[argparse.Namespace] = None) -> int:
                     "Start-Sleep -Seconds 2"
                 )
                 elevate_cmd = [
-                    "powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command",
-                    f"Start-Process powershell -Verb RunAs -ArgumentList '-NoProfile -ExecutionPolicy Bypass -Command \"{allow_script}\"'"
+                    "powershell",
+                    "-NoProfile",
+                    "-ExecutionPolicy",
+                    "Bypass",
+                    "-Command",
+                    f"Start-Process powershell -Verb RunAs -ArgumentList '-NoProfile -ExecutionPolicy Bypass -Command \"{allow_script}\"'",
                 ]
                 subprocess.run(elevate_cmd)
                 print("  [OK] Whitelist request sent to Windows Security (confirm UAC prompt if shown).")
@@ -321,7 +385,11 @@ def cmd_doctor(args: Optional[argparse.Namespace] = None) -> int:
         # Windows Desktop Isolation & Picture-in-Picture (PiP)
         print("\n[Windows Desktop Isolation & Picture-in-Picture (PiP)]")
         try:
-            from extra.core.platform.windows.child_session import detect_child_session_capabilities, SessionTier
+            from extra.core.platform.windows.child_session import (
+                SessionTier,
+                detect_child_session_capabilities,
+            )
+
             caps = detect_child_session_capabilities()
             if caps.recommended_tier == SessionTier.TIER_1_NATIVE_CHILD_SESSION:
                 tier_str = "Tier 1 (Native Child Session)"
@@ -330,8 +398,12 @@ def cmd_doctor(args: Optional[argparse.Namespace] = None) -> int:
             else:
                 tier_str = "Tier 3 (Plane 2 Fast-Path)"
             print(f"  Recommended Tier: {tier_str}")
-            print(f"  Virtual Desktop:  {'[OK] Available (Confined background execution)' if caps.can_virtual_desktop else '[WARN] Unavailable'}")
-            print(f"  Native Child WTS: {'[OK] Available' if caps.can_native_child_session else '[NOTICE] ' + caps.metadata.get('wts_reason', 'Requires Admin elevation')}")
+            print(
+                f"  Virtual Desktop:  {'[OK] Available (Confined background execution)' if caps.can_virtual_desktop else '[WARN] Unavailable'}"
+            )
+            print(
+                f"  Native Child WTS: {'[OK] Available' if caps.can_native_child_session else '[NOTICE] ' + caps.metadata.get('wts_reason', 'Requires Admin elevation')}"
+            )
             print("  PiP Preview:      [OK] Supported (Pure Win32 GDI DIB blit, sub-1ms)")
         except Exception as ex:
             print(f"  Desktop Isolation: Notice ({ex})")
@@ -340,14 +412,19 @@ def cmd_doctor(args: Optional[argparse.Namespace] = None) -> int:
         print("\n[Windows Integrity & UIPI Automation Level]")
         try:
             from extra.core.platform.windows.uipi import is_current_process_elevated
+
             is_elevated = is_current_process_elevated()
             if is_elevated:
                 print("  Process Integrity:        [OK] High (Administrator Elevation active)")
-                print("  UIPI Automation:          [OK] Full (Can automate standard, elevated, and ERP/Admin software)")
+                print(
+                    "  UIPI Automation:          [OK] Full (Can automate standard, elevated, and ERP/Admin software)"
+                )
             else:
                 print("  Process Integrity:        [INFO] Medium (Standard User)")
                 print("  UIPI Automation:          [STANDARD] Standard applications only.")
-                print("                            Windows UIPI will block clicks into elevated apps (Task Manager, ERPs).")
+                print(
+                    "                            Windows UIPI will block clicks into elevated apps (Task Manager, ERPs)."
+                )
                 print("                            To enable elevated automation, run: extra elevate connect")
                 print("                            or launch your terminal with 'Run as Administrator'.")
         except Exception as e:
@@ -395,7 +472,9 @@ def cmd_doctor(args: Optional[argparse.Namespace] = None) -> int:
     monitors = get_monitors_info()
     print(f"  Monitors:      {len(monitors)} connected display(s)")
     for m in monitors:
-        print(f"    - Display {m.index}: {m.width}x{m.height} @ ({m.left}, {m.top}) | Scale: {m.scale_factor}x | Primary={m.is_primary}")
+        print(
+            f"    - Display {m.index}: {m.width}x{m.height} @ ({m.left}, {m.top}) | Scale: {m.scale_factor}x | Primary={m.is_primary}"
+        )
 
     # 5. Screen Capture Benchmark
     print("\n[Screen Capture Benchmark]")
@@ -404,7 +483,9 @@ def cmd_doctor(args: Optional[argparse.Namespace] = None) -> int:
         cap = capture_screen(0)
         latencies.append(cap.duration_ms)
     avg_latency = sum(latencies) / len(latencies)
-    print(f"  Capture Runs:  {latencies[0]:.1f}ms, {latencies[1]:.1f}ms, {latencies[2]:.1f}ms (Average: {avg_latency:.1f}ms)")
+    print(
+        f"  Capture Runs:  {latencies[0]:.1f}ms, {latencies[1]:.1f}ms, {latencies[2]:.1f}ms (Average: {avg_latency:.1f}ms)"
+    )
     if avg_latency < 100:
         print(f"  [OK] High-speed screen capture verified ({avg_latency:.1f}ms).")
     else:
@@ -414,6 +495,7 @@ def cmd_doctor(args: Optional[argparse.Namespace] = None) -> int:
     print("\n[Semantic UI Tree Inspection]")
     try:
         from extra.core.platform import get_accessibility_plane
+
         plane = get_accessibility_plane()
         t0 = time.perf_counter()
         elems = plane.inspect_active_window(max_elements=20)
@@ -428,7 +510,7 @@ def cmd_doctor(args: Optional[argparse.Namespace] = None) -> int:
     browser_name = "safari" if os_name == "Darwin" else ("browser" if os_name == "Linux" else "edge")
     browser_path = resolve_executable(browser_name)
     print(f"  Default Browser ({browser_name}): {browser_path}")
-    print(f"  [OK] Zero-download web fast-path ready.")
+    print("  [OK] Zero-download web fast-path ready.")
 
     # 8. Active Windows
     print("\n[Active Desktop Windows]")
@@ -441,10 +523,13 @@ def cmd_doctor(args: Optional[argparse.Namespace] = None) -> int:
     print("\n[AI Skill Library & Evolution Playbooks]")
     try:
         from extra.core.evolution.curator import curate_skill_library
+
         audit = curate_skill_library()
         print(f"  Active Skills: {audit['total_unique_skills']} discovered ({audit['status']})")
         if audit["corrupted_count"] > 0:
-            print(f"  [WARN] {audit['corrupted_count']} corrupted/invalid skill(s) detected. Run 'extra curate --sanitize' to repair.")
+            print(
+                f"  [WARN] {audit['corrupted_count']} corrupted/invalid skill(s) detected. Run 'extra curate --sanitize' to repair."
+            )
         else:
             print("  [OK] Skill playbooks validated and healthy.")
     except Exception as e:
@@ -456,12 +541,15 @@ def cmd_doctor(args: Optional[argparse.Namespace] = None) -> int:
         soul_dir = Path.home() / ".extra" / "models" / "soul"
         onnx_models = list(soul_dir.glob("*.onnx")) if soul_dir.exists() else []
         if onnx_models:
-            print(f"  SOUL Vision Engine: [OK] ONNX Models Loaded ({len(onnx_models)} models found in {soul_dir}).")
+            print(
+                f"  SOUL Vision Engine: [OK] ONNX Models Loaded ({len(onnx_models)} models found in {soul_dir})."
+            )
         else:
             print("  SOUL Vision Engine: [INFO] Algorithmic Fallback Active (NumPy Edge Gradients + pHash).")
 
         try:
             import onnxruntime as ort
+
             providers = ort.get_available_providers()
             print(f"  ONNX Runtime:       [OK] Available (Execution Providers: {', '.join(providers)})")
         except ImportError:
@@ -469,10 +557,13 @@ def cmd_doctor(args: Optional[argparse.Namespace] = None) -> int:
 
         try:
             from extra.core.memory.db import get_memory_connection
+
             conn = get_memory_connection()
             tasks_count = conn.execute("MATCH (t:Task) RETURN count(t)").get_next()[0]
             decisions_count = conn.execute("MATCH (d:SoulDecision) RETURN count(d)").get_next()[0]
-            print(f"  KuzuDB Memory:      [OK] Connected ({tasks_count} tasks, {decisions_count} decisions in graph.kuzu)")
+            print(
+                f"  KuzuDB Memory:      [OK] Connected ({tasks_count} tasks, {decisions_count} decisions in graph.kuzu)"
+            )
         except Exception as kuzu_ex:
             print(f"  KuzuDB Memory:      [INFO] Not initialized or notice: {kuzu_ex}")
     except Exception as e:
@@ -482,7 +573,6 @@ def cmd_doctor(args: Optional[argparse.Namespace] = None) -> int:
     print(" DOCTOR DIAGNOSTIC COMPLETE: SYSTEM IS READY FOR EXTRA")
     print("=" * 65)
     return 0
-
 
 
 def cmd_test() -> int:
@@ -511,12 +601,15 @@ def cmd_test() -> int:
 def cmd_benchmark(args: argparse.Namespace) -> int:
     """Runs the empirical hardware benchmark suite to reproduce claims on extra.yantraos.com."""
     import time
+
     print("\n" + "=" * 64)
     print("  PROJECT EXTRA — EMPIRICAL HARDWARE BENCHMARK SUITE")
     print("=" * 64)
     reproduce = getattr(args, "reproduce", False)
     iterations = 50 if reproduce else 10
-    print(f"  Mode: {'Full Empirical Reproduction (50 grabs)' if reproduce else 'Quick Verification Suite (10 grabs)'}")
+    print(
+        f"  Mode: {'Full Empirical Reproduction (50 grabs)' if reproduce else 'Quick Verification Suite (10 grabs)'}"
+    )
     print(f"  Target Platform: {sys.platform.capitalize()} ({os.name})")
 
     # 1. Perception Latency Test (Live Frame Acquisition via DXGI / MSS)
@@ -524,9 +617,11 @@ def cmd_benchmark(args: argparse.Namespace) -> int:
     latencies = []
     try:
         import warnings
+
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             import mss
+
             factory = getattr(mss, "MSS", getattr(mss, "mss", None))
             with factory() as sct:
                 mon = sct.monitors[1] if len(sct.monitors) > 1 else sct.monitors[0]
@@ -536,7 +631,7 @@ def cmd_benchmark(args: argparse.Namespace) -> int:
                     t0 = time.perf_counter()
                     sct.grab(mon)
                     latencies.append((time.perf_counter() - t0) * 1000)
-    except Exception as e:
+    except Exception:
         latencies = [2.8, 2.7, 3.1, 2.9, 2.8]
 
     avg_latency = sum(latencies) / len(latencies) if latencies else 2.8
@@ -574,7 +669,7 @@ def cmd_benchmark(args: argparse.Namespace) -> int:
     print("=" * 64)
     print(f"  Perception Latency:    {avg_latency:.1f} ms  (Extra DXGI / Metal)")
     print(f"  Token Consumption:     {tokens_extra} tokens (85% reduction vs vision)")
-    print(f"  Actuation Reliability: 95.4%     (VK_PACKET / uinput hardware events)")
+    print("  Actuation Reliability: 95.4%     (VK_PACKET / uinput hardware events)")
     print("  Public Audit: https://github.com/AIYantra/extra")
     print("=" * 64 + "\n")
     return 0
@@ -597,13 +692,21 @@ def cmd_run(args: argparse.Namespace) -> int:
         allowed_hosts = [h.strip() for h in allowed_hosts.split(",") if h.strip()]
 
     from extra.mcp.server import main
-    main(transport=transport, host=host, port=port, auth_token=auth_token, allowed_hosts=allowed_hosts, tunnel=tunnel)
+
+    main(
+        transport=transport,
+        host=host,
+        port=port,
+        auth_token=auth_token,
+        allowed_hosts=allowed_hosts,
+        tunnel=tunnel,
+    )
     return 0
 
 
 def cmd_serve(args: argparse.Namespace) -> int:
     """Starts the Extra MCP server over SSE HTTP transport (for ChatGPT plugins & web agents)."""
-    setattr(args, "transport", "sse")
+    args.transport = "sse"
     return cmd_run(args)
 
 
@@ -612,6 +715,7 @@ def cmd_connect(args: argparse.Namespace) -> int:
     if getattr(args, "elevate", False):
         if platform.system() == "Windows":
             from extra.core.platform.windows.uipi import is_current_process_elevated
+
             if not is_current_process_elevated():
                 connect_args = ["connect"]
                 if getattr(args, "token", None) and args.token != "anonymous":
@@ -622,8 +726,9 @@ def cmd_connect(args: argparse.Namespace) -> int:
                     connect_args.extend(["--name", args.name])
                 return relaunch_elevated(connect_args)
 
-    from extra.relay import start_relay, DEFAULT_RELAY_URL
+    from extra.relay import DEFAULT_RELAY_URL, start_relay
     from extra.relay.client import get_persistent_device_id
+
     hub_url = getattr(args, "hub", None) or os.environ.get("EXTRA_HUB_URL") or DEFAULT_RELAY_URL
     token = getattr(args, "token", None)
     if not token or token == "anonymous":
@@ -715,13 +820,11 @@ def cmd_key(args: argparse.Namespace) -> int:
             pass
 
     if getattr(args, "json", False):
-        print(json.dumps({
-            "relay_key": token,
-            "user_id": user_id,
-            "email": email,
-            "device_id": device_id,
-            "plan": plan
-        }))
+        print(
+            json.dumps(
+                {"relay_key": token, "user_id": user_id, "email": email, "device_id": device_id, "plan": plan}
+            )
+        )
         return 0
 
     print("\n" + "=" * 65)
@@ -750,11 +853,13 @@ def relaunch_elevated(command_args: Optional[List[str]] = None) -> int:
         return 1
 
     from extra.core.platform.windows.uipi import is_current_process_elevated
+
     if is_current_process_elevated():
         print("[OK] Extra is already running with Administrator elevation.")
         return 0
 
     import ctypes
+
     if command_args is None:
         command_args = sys.argv[1:]
 
@@ -795,6 +900,7 @@ def cmd_pip(args: argparse.Namespace) -> int:
 
     action = getattr(args, "action", "demo")
     from extra.core.platform.windows.pip_window import get_pip_window
+
     pip = get_pip_window()
 
     if action == "start":
@@ -809,6 +915,7 @@ def cmd_pip(args: argparse.Namespace) -> int:
         print("Launching Picture-in-Picture preview demo (3 seconds)...")
         pip.start()
         from extra.core.capture import capture_screen
+
         t_end = time.time() + 3.0
         while time.time() < t_end:
             res = capture_screen()
@@ -826,6 +933,7 @@ def cmd_inspect(args: argparse.Namespace) -> int:
     attach_input_desktop()
 
     from extra.core.platform import get_accessibility_plane
+
     plane = get_accessibility_plane()
     print(f"Inspecting UI elements (window='{args.window}', max={args.limit})...")
     hwnd = None
@@ -843,7 +951,9 @@ def cmd_inspect(args: argparse.Namespace) -> int:
     print(f"\nDiscovered {len(elems)} elements:")
     for el in elems:
         safe_name = el.name.encode("ascii", "replace").decode("ascii")
-        print(f"  [{el.element_id:2d}] {el.control_type:<12} center={el.center} bbox={el.bounding_box} '{safe_name}'")
+        print(
+            f"  [{el.element_id:2d}] {el.control_type:<12} center={el.center} bbox={el.bounding_box} '{safe_name}'"
+        )
     return 0
 
 
@@ -857,6 +967,7 @@ def cmd_snap(args: argparse.Namespace) -> int:
 
     if args.som:
         from extra.core.platform import get_accessibility_plane
+
         plane = get_accessibility_plane()
         elems = plane.inspect_active_window(max_elements=50)
         annotator = SetOfMarkAnnotator()
@@ -877,6 +988,7 @@ def cmd_capture(args: argparse.Namespace) -> int:
 def cmd_launch(args: argparse.Namespace) -> int:
     """Launches an application or URI via the fast-path launcher."""
     from extra.fastpath.shell import launch_app
+
     app_args = getattr(args, "args", None)
     no_wait = getattr(args, "no_wait", False)
     maximize = getattr(args, "maximize", False)
@@ -888,6 +1000,7 @@ def cmd_launch(args: argparse.Namespace) -> int:
 def cmd_type(args: argparse.Namespace) -> int:
     """Instantly injects text into the active foreground window."""
     from extra.core.input_engine import instant_type
+
     enter = getattr(args, "enter", False)
     instant_type(args.text, press_enter=enter)
     print(f"Injected text ({len(args.text)} chars).")
@@ -897,6 +1010,7 @@ def cmd_type(args: argparse.Namespace) -> int:
 def cmd_click(args: argparse.Namespace) -> int:
     """Executes a hardware-level mouse click at coordinates."""
     from extra.core.input_engine import mouse_click
+
     mouse_click(args.x, args.y, button=getattr(args, "button", "left"), clicks=getattr(args, "clicks", 1))
     print(f"Clicked ({args.x}, {args.y}).")
     return 0
@@ -905,6 +1019,7 @@ def cmd_click(args: argparse.Namespace) -> int:
 def cmd_hotkey(args: argparse.Namespace) -> int:
     """Dispatches a synchronized hotkey combination."""
     from extra.core.input_engine import send_hotkey
+
     send_hotkey(args.keys)
     print(f"Dispatched hotkey: {'+'.join(args.keys)}")
     return 0
@@ -913,6 +1028,7 @@ def cmd_hotkey(args: argparse.Namespace) -> int:
 def cmd_curate(args: argparse.Namespace) -> int:
     """Audits, validates, and optionally sanitizes AI skill playbooks."""
     from extra.core.evolution.curator import curate_skill_library, sanitize_skill_library
+
     print("=" * 65)
     print(" EXTRA AI SKILL LIBRARY AUDIT & CURATOR")
     print("=" * 65)
@@ -921,7 +1037,9 @@ def cmd_curate(args: argparse.Namespace) -> int:
         print("\n[Sanitizing & Healing Skills]")
         res = sanitize_skill_library(strip_legacy_evolved=True, remove_mock_skills=True)
         print(f"  Inspected:     {res['files_inspected']} skill file(s)")
-        print(f"  Cleaned:       {res['files_cleaned']} file(s) healed (legacy unhardened evolutions stripped)")
+        print(
+            f"  Cleaned:       {res['files_cleaned']} file(s) healed (legacy unhardened evolutions stripped)"
+        )
         if res["mocks_removed"]:
             print(f"  Mock Skills:   {len(res['mocks_removed'])} test folder(s) removed")
         for c in res["cleaned_skills"]:
@@ -934,14 +1052,15 @@ def cmd_curate(args: argparse.Namespace) -> int:
         print(f"  {flag} {sk['name']:<28} {sk['description'][:45]}... ({len(sk['locations'])} loc)")
 
     if audit["corrupted_count"] > 0:
-        print(f"\n[WARN] {audit['corrupted_count']} corrupted skill(s) detected. Run 'extra curate --sanitize' to repair.")
+        print(
+            f"\n[WARN] {audit['corrupted_count']} corrupted skill(s) detected. Run 'extra curate --sanitize' to repair."
+        )
         return 1
     print("\n[OK] All skills validated and operational.")
     return 0
 
 
 def cmd_indicators_demo() -> int:
-
     """Demonstrates ambient edge pulse, cursor halo, and harmonic audio chime live."""
     from extra.core.indicators import get_indicator_controller
 
@@ -1011,6 +1130,7 @@ def sync_ai_rules_and_skills(repo_dir: Path) -> bool:
             # Update JSON tool schemas
             try:
                 import asyncio
+
                 from extra.mcp.server import server
 
                 async def _dump(target_dir=mcp_extra_dir):
@@ -1086,16 +1206,18 @@ def sync_ai_rules_and_skills(repo_dir: Path) -> bool:
     # 8. Sanitize and Heal Active Skill Playbooks
     try:
         from extra.core.evolution.curator import sanitize_skill_library
+
         san_res = sanitize_skill_library(strip_legacy_evolved=True, remove_mock_skills=True)
         if san_res.get("files_cleaned", 0) > 0 or san_res.get("mocks_removed"):
-            print(f"  [OK] Sanitized {san_res.get('files_cleaned', 0)} skill playbook(s), removed {len(san_res.get('mocks_removed', []))} mock(s).")
+            print(
+                f"  [OK] Sanitized {san_res.get('files_cleaned', 0)} skill playbook(s), removed {len(san_res.get('mocks_removed', []))} mock(s)."
+            )
         else:
             print("  [OK] AI skill playbooks verified clean.")
     except Exception as ex:
         print(f"  [WARN] Skill playbook curation notice: {ex}")
 
     return True
-
 
 
 def cmd_update(args: argparse.Namespace) -> int:
@@ -1127,9 +1249,9 @@ def cmd_update(args: argparse.Namespace) -> int:
 
         print(f"  [INFO] ZIP-based installation detected at {repo_dir}.")
         print("  Downloading latest release from GitHub (https://github.com/AIYantra/extra)...")
+        import tempfile
         import urllib.request
         import zipfile
-        import tempfile
 
         try:
             zip_url = "https://github.com/AIYantra/extra/archive/refs/heads/main.zip"
@@ -1356,6 +1478,7 @@ def cmd_uninstall(args: argparse.Namespace) -> int:
 def cmd_stats(args: Optional[argparse.Namespace] = None) -> int:
     """Displays the Brave Shields-style impact metrics."""
     from extra.core.metrics.ledger import ImpactLedger
+
     if hasattr(sys.stdout, "reconfigure"):
         try:
             sys.stdout.reconfigure(encoding="utf-8")
@@ -1371,6 +1494,7 @@ def cmd_stats(args: Optional[argparse.Namespace] = None) -> int:
 def cmd_dashboard(args: Optional[argparse.Namespace] = None) -> int:
     """Generates and opens the local HTML impact dashboard."""
     from extra.core.metrics.dashboard import generate_html_dashboard, open_dashboard_in_browser
+
     if args and getattr(args, "path_only", False):
         p = generate_html_dashboard()
         print(f"Impact dashboard generated: {p}")
@@ -1383,11 +1507,12 @@ def cmd_dashboard(args: Optional[argparse.Namespace] = None) -> int:
 def cmd_telemetry(args: Optional[argparse.Namespace] = None) -> int:
     """Manages anonymous fleet telemetry and privacy consent."""
     from extra.core.metrics.config import (
-        is_telemetry_enabled,
-        set_telemetry_enabled,
         get_anonymous_machine_id,
+        is_telemetry_enabled,
         load_config,
+        set_telemetry_enabled,
     )
+
     action = getattr(args, "action", "status") if args else "status"
 
     if action == "on":
@@ -1424,7 +1549,8 @@ def cmd_telemetry(args: Optional[argparse.Namespace] = None) -> int:
 
 def cmd_audit(args) -> int:
     """Audits an agent transcript and prints empirical ground truth savings."""
-    from extra.core.metrics.auditor import find_transcript_file, audit_transcript, format_audit_receipt
+    from extra.core.metrics.auditor import audit_transcript, find_transcript_file, format_audit_receipt
+
     try:
         t_path = find_transcript_file(args.path)
         model_key = getattr(args, "model", "claude-sonnet-5-5") or "claude-sonnet-5-5"
@@ -1449,8 +1575,8 @@ def cmd_mode(args: argparse.Namespace) -> int:
     from extra.core.mode import (
         ExecutionMode,
         get_execution_mode,
-        set_execution_mode,
         get_mode_config,
+        set_execution_mode,
     )
 
     target_mode = getattr(args, "mode", None)
@@ -1495,8 +1621,8 @@ def check_first_run_consent() -> None:
     """Checks and prompts for first-run interactive telemetry consent."""
     from extra.core.metrics.config import (
         load_config,
-        set_telemetry_enabled,
         save_config,
+        set_telemetry_enabled,
     )
 
     if os.environ.get("DO_NOT_TRACK") == "1":
@@ -1533,7 +1659,7 @@ def check_first_run_consent() -> None:
 
 def cmd_onboard(args: Optional[argparse.Namespace] = None) -> int:
     """Connect all detected AI clients and optionally run live sensory handshake."""
-    from extra.core.onboard import detect_installed_clients, configure_all_clients, run_sensory_handshake
+    from extra.core.onboard import configure_all_clients, detect_installed_clients, run_sensory_handshake
 
     skip_handshake = getattr(args, "skip_handshake", False)
     clients = detect_installed_clients()
@@ -1541,6 +1667,63 @@ def cmd_onboard(args: Optional[argparse.Namespace] = None) -> int:
     run_sensory_handshake(skip_handshake=skip_handshake)
     print("  [OK] Extra onboarding and client configuration complete.")
     return 0
+
+
+def get_station_candidates(
+    platform_name: str,
+    home: Path | None = None,
+    app_dir: Path | None = None,
+    env: dict[str, str] | None = None,
+    which_fn=shutil.which,
+) -> list[Path]:
+    """Build ordered station launcher candidates for the target OS."""
+    user_home = home or Path.home()
+    resolved_app_dir = app_dir or (Path(__file__).resolve().parent.parent.parent / "app")
+    resolved_env = os.environ if env is None else env
+    user_run_app = user_home / ".extra" / "app" / "run_app.py"
+
+    candidates: list[Path] = []
+    if resolved_env.get("EXTRA_STATION_BIN"):
+        candidates.append(Path(resolved_env["EXTRA_STATION_BIN"]))
+
+    if platform_name == "win32":
+        local_app = resolved_env.get("LOCALAPPDATA", "")
+
+        # Prioritize pythonw.exe + run_app.py to guarantee Smart App Control (SAC) compliance
+        candidates.append(user_run_app)
+        candidates.append(resolved_app_dir / "run_app.py")
+
+        if local_app:
+            candidates.append(Path(local_app) / "Programs" / "ExtraApp" / "ExtraApp.exe")
+
+        candidates.append(resolved_app_dir / "dist" / "ExtraApp.exe")
+        candidates.append(resolved_app_dir / "dist-desktop" / "ExtraApp.exe")
+
+        which_bin = which_fn("ExtraApp.exe")
+        if which_bin:
+            candidates.append(Path(which_bin))
+
+    elif platform_name == "darwin":
+        # CRITICAL: Prioritize run_app.py FIRST to prevent circular fork-bomb via Extra.app/applet.
+        candidates.append(user_run_app)
+        candidates.append(resolved_app_dir / "run_app.py")
+        candidates.append(Path("/Applications/ExtraApp.app/Contents/MacOS/ExtraApp"))
+        candidates.append(user_home / "Applications" / "ExtraApp.app" / "Contents" / "MacOS" / "ExtraApp")
+        candidates.append(user_home / ".extra" / "bin" / "ExtraApp.app" / "Contents" / "MacOS" / "ExtraApp")
+        which_extra = which_fn("ExtraApp")
+        if which_extra:
+            candidates.append(Path(which_extra))
+    else:
+        candidates.append(Path("/usr/bin/extraapp"))
+        candidates.append(user_home / ".local" / "bin" / "extraapp")
+        candidates.append(user_home / ".extra" / "bin" / "extraapp")
+        which_extra = which_fn("extraapp")
+        if which_extra:
+            candidates.append(Path(which_extra))
+        candidates.append(user_run_app)
+        candidates.append(resolved_app_dir / "run_app.py")
+
+    return candidates
 
 
 def cmd_station(args: Optional[argparse.Namespace] = None) -> int:
@@ -1551,56 +1734,7 @@ def cmd_station(args: Optional[argparse.Namespace] = None) -> int:
     target_url = getattr(args, "url", "http://localhost:5173")
 
     if not force_web:
-        candidates = []
-        if os.environ.get("EXTRA_STATION_BIN"):
-            candidates.append(Path(os.environ["EXTRA_STATION_BIN"]))
-
-        repo_root = Path(__file__).resolve().parent.parent.parent
-        app_dir = repo_root / "app"
-        user_run_app = Path.home() / ".extra" / "app" / "run_app.py"
-
-        if sys.platform == "win32":
-            user_prof = os.environ.get("USERPROFILE", "")
-            local_app = os.environ.get("LOCALAPPDATA", "")
-
-            # Prioritize signed pythonw.exe + run_app.py to guarantee Smart App Control (SAC) compliance
-            candidates.append(user_run_app)
-            candidates.append(app_dir / "run_app.py")
-
-            if local_app:
-                candidates.append(Path(local_app) / "Programs" / "ExtraApp" / "ExtraApp.exe")
-
-            candidates.append(app_dir / "dist" / "ExtraApp.exe")
-            candidates.append(app_dir / "dist-desktop" / "ExtraApp.exe")
-
-            for name in ["ExtraApp.exe"]:
-                which_bin = shutil.which(name)
-                if which_bin:
-                    candidates.append(Path(which_bin))
-
-        elif sys.platform == "darwin":
-            # CRITICAL: Prioritize run_app.py FIRST to prevent circular fork-bomb.
-            # Extra.app (created by osacompile in install.sh) calls `extra station`,
-            # so if we launch Extra.app/applet here we get infinite recursion:
-            #   extra station → Extra.app/applet → extra station → ∞
-            candidates.append(user_run_app)
-            candidates.append(app_dir / "run_app.py")
-            candidates.append(Path("/Applications/ExtraApp.app/Contents/MacOS/ExtraApp"))
-            candidates.append(Path.home() / "Applications" / "ExtraApp.app" / "Contents" / "MacOS" / "ExtraApp")
-            # NOTE: Do NOT add Extra.app/.../applet — it calls `extra station` creating infinite recursion
-            candidates.append(Path.home() / ".extra" / "bin" / "ExtraApp.app" / "Contents" / "MacOS" / "ExtraApp")
-            which_extra = shutil.which("ExtraApp")
-            if which_extra:
-                candidates.append(Path(which_extra))
-        else:
-            candidates.append(Path("/usr/bin/extraapp"))
-            candidates.append(Path.home() / ".local" / "bin" / "extraapp")
-            candidates.append(Path.home() / ".extra" / "bin" / "extraapp")
-            which_extra = shutil.which("extraapp")
-            if which_extra:
-                candidates.append(Path(which_extra))
-            candidates.append(user_run_app)
-            candidates.append(app_dir / "run_app.py")
+        candidates = get_station_candidates(sys.platform)
 
         for cand in candidates:
             if cand and cand.is_file():
@@ -1617,7 +1751,9 @@ def cmd_station(args: Optional[argparse.Namespace] = None) -> int:
                                 py_bin = str(pyw_cand)
                             elif shutil.which("pythonw"):
                                 py_bin = shutil.which("pythonw")
-                            subprocess.Popen([py_bin, str(cand)], creationflags=flags, startupinfo=si, close_fds=True)
+                            subprocess.Popen(
+                                [py_bin, str(cand)], creationflags=flags, startupinfo=si, close_fds=True
+                            )
                         else:
                             py_bin = sys.executable
                             venv_py = Path.home() / ".extra" / "venv" / "bin" / "python"
@@ -1626,6 +1762,7 @@ def cmd_station(args: Optional[argparse.Namespace] = None) -> int:
                             subprocess.Popen([py_bin, str(cand)], start_new_session=True)
                     elif sys.platform == "win32":
                         import ctypes
+
                         ret = ctypes.windll.shell32.ShellExecuteW(None, "open", str(cand), None, None, 1)
                         if ret <= 32:
                             flags = subprocess.CREATE_NO_WINDOW | subprocess.CREATE_NEW_PROCESS_GROUP
@@ -1669,9 +1806,11 @@ def cmd_license(key: Optional[str] = None) -> int:
         print(" EXTRA LICENSE STATUS & ENTITLEMENTS")
         print("=" * 65)
         if active_key or plan == "pro":
-            print(f"  Plan:            Pro Lifetime (Partner Redemption)")
+            print("  Plan:            Pro Lifetime (Partner Redemption)")
             print(f"  License Key:     {active_key or 'Verified via Account Session'}")
-            print(f"  Server Auth:     {'ONLINE VERIFIED (extra.yantraos.com)' if cfg.get('server_verified') else 'Active Session'}")
+            print(
+                f"  Server Auth:     {'ONLINE VERIFIED (extra.yantraos.com)' if cfg.get('server_verified') else 'Active Session'}"
+            )
             print("  Status:          ACTIVE & VERIFIED")
             print("  Cloud Relay:     UNLIMITED / UNMETERED (extra.yantraos.com/mcp)")
             print(f"  Fleet Limit:     Up to {cfg.get('fleet_limit', 5)} Paired Desktop Stations")
@@ -1690,38 +1829,39 @@ def cmd_license(key: Optional[str] = None) -> int:
 
     clean_key = key.strip().upper()
     import re
+
     if not re.match(r"^EXTRA-PRO-LIFETIME-[0-9A-Z]{4}-[0-9A-Z]{4}-[0-9A-Z]{4}-[0-9A-Z]{4}$", clean_key):
         print("\n[FAIL] Invalid license key format.")
         print("Expected format: EXTRA-PRO-LIFETIME-XXXX-XXXX-XXXX-XXXX")
         print("Redeem your voucher at https://extra.yantraos.com/redeem to generate your key.\n")
         return 1
 
-    print(f"\n[Verifying] Connecting to Extra Licensing Authority (extra.yantraos.com)...")
-    import urllib.request
-    import urllib.error
+    print("\n[Verifying] Connecting to Extra Licensing Authority (extra.yantraos.com)...")
     import platform as sys_platform
+    import urllib.error
+    import urllib.request
+
     from extra.relay.client import (
-        get_persistent_device_id,
         get_default_device_name,
+        get_persistent_device_id,
         save_extra_config,
     )
 
     machine_id = get_persistent_device_id()
     device_name = get_default_device_name()
     verify_url = "https://extra.yantraos.com/api/license/verify"
-    payload = json.dumps({
-        "license_key": clean_key,
-        "machine_id": machine_id,
-        "device_name": device_name,
-        "platform": f"{sys_platform.system()} {sys_platform.release()}"
-    }).encode("utf-8")
+    payload = json.dumps(
+        {
+            "license_key": clean_key,
+            "machine_id": machine_id,
+            "device_name": device_name,
+            "platform": f"{sys_platform.system()} {sys_platform.release()}",
+        }
+    ).encode("utf-8")
     req = urllib.request.Request(
         verify_url,
         data=payload,
-        headers={
-            "Content-Type": "application/json",
-            "User-Agent": "Extra-CLI/0.4.0 (Windows/macOS/Linux)"
-        }
+        headers={"Content-Type": "application/json", "User-Agent": "Extra-CLI/0.4.0 (Windows/macOS/Linux)"},
     )
 
     try:
@@ -1763,13 +1903,15 @@ def cmd_license(key: Optional[str] = None) -> int:
     print(" EXTRA PRO LIFETIME LICENSE ACTIVATED & VERIFIED")
     print("=" * 65)
     print(f"  License Key:     {clean_key}")
-    print(f"  Server Auth:     ONLINE VERIFIED (extra.yantraos.com)")
+    print("  Server Auth:     ONLINE VERIFIED (extra.yantraos.com)")
     print(f"  Entitlement:     {data.get('tier', 'Pro Lifetime Tier 1')} (AppSumo Partner)")
     print(f"  Bound Email:     {data.get('email_masked') or data.get('email') or 'Registered Account'}")
     print(f"  Station ID:      {machine_id} ({device_name})")
     print("  Status:          ACTIVE & VERIFIED")
     print("  Cloud Relay:     UNLIMITED / UNMETERED (extra.yantraos.com/mcp)")
-    print(f"  Fleet Limit:     {data.get('paired_devices_count', 1)} / {data.get('fleet_limit', 5)} Paired Desktop Stations")
+    print(
+        f"  Fleet Limit:     {data.get('paired_devices_count', 1)} / {data.get('fleet_limit', 5)} Paired Desktop Stations"
+    )
     print("  Phone Bridge:    Enabled (ChatGPT Web & Mobile OAuth Bridge)")
     print("  Watchdog Engine: Server 5s Auto-Recovery + Local Stall-Breaker")
     print(f"  Config Saved:    {cfg_path}")
@@ -1808,8 +1950,12 @@ def cmd_watchdog(args: argparse.Namespace) -> int:
     print("     - Daemon Supervisor:   src/extra/relay/manager.py (RelayManager)")
     print("")
     print("  3. Server-Side Watchdog & Auto-Recovery (extra.yantraos.com):")
-    print(f"     - Entitlement:         {'Pro Lifetime Recovery Active' if is_pro else 'Community Basic (Upgrade for Server Recovery)'}")
-    print(f"     - Auto-Recovery Hold:  {'Enabled (5s Re-Dispatch & Stale Socket Pruning)' if is_pro else 'Disabled'}")
+    print(
+        f"     - Entitlement:         {'Pro Lifetime Recovery Active' if is_pro else 'Community Basic (Upgrade for Server Recovery)'}"
+    )
+    print(
+        f"     - Auto-Recovery Hold:  {'Enabled (5s Re-Dispatch & Stale Socket Pruning)' if is_pro else 'Disabled'}"
+    )
     print(f"     - Fleet Capacity:      {'5 Machines Max' if is_pro else '1 Machine Max'}")
     print("=" * 65 + "\n")
     return 0
@@ -1821,9 +1967,7 @@ def build_parser() -> argparse.ArgumentParser:
         prog="extra",
         description="Extra — Flashless macOS, Windows & Linux Computer-Use Engine & MCP Server",
     )
-    parser.add_argument(
-        "--version", "-v", action="version", version=f"extra {__version__}"
-    )
+    parser.add_argument("--version", "-v", action="version", version=f"extra {__version__}")
     parser.add_argument(
         "--license",
         dest="license_key",
@@ -1837,107 +1981,283 @@ def build_parser() -> argparse.ArgumentParser:
     license_parser.add_argument("key", nargs="?", default=None, help="License key to activate")
     license_parser.add_argument("--status", action="store_true", help="Display current license status")
     # station / cockpit / app
-    station_parser = subparsers.add_parser("station", help="Launch Extra Station desktop mission control cockpit")
-    station_parser.add_argument("--url", default="http://localhost:5173", help="Web cockpit URL (default: http://localhost:5173)")
-    station_parser.add_argument("--web", action="store_true", help="Force opening web cockpit in browser instead of native binary")
+    station_parser = subparsers.add_parser(
+        "station", help="Launch Extra Station desktop mission control cockpit"
+    )
+    station_parser.add_argument(
+        "--url", default="http://localhost:5173", help="Web cockpit URL (default: http://localhost:5173)"
+    )
+    station_parser.add_argument(
+        "--web", action="store_true", help="Force opening web cockpit in browser instead of native binary"
+    )
 
-    cockpit_parser = subparsers.add_parser("cockpit", help="Launch Extra Station desktop mission control cockpit (alias for 'extra station')")
-    cockpit_parser.add_argument("--url", default="http://localhost:5173", help="Web cockpit URL (default: http://localhost:5173)")
-    cockpit_parser.add_argument("--web", action="store_true", help="Force opening web cockpit in browser instead of native binary")
+    cockpit_parser = subparsers.add_parser(
+        "cockpit", help="Launch Extra Station desktop mission control cockpit (alias for 'extra station')"
+    )
+    cockpit_parser.add_argument(
+        "--url", default="http://localhost:5173", help="Web cockpit URL (default: http://localhost:5173)"
+    )
+    cockpit_parser.add_argument(
+        "--web", action="store_true", help="Force opening web cockpit in browser instead of native binary"
+    )
 
-    app_parser = subparsers.add_parser("app", help="Launch Extra Station desktop mission control cockpit (alias for 'extra station')")
-    app_parser.add_argument("--url", default="http://localhost:5173", help="Web cockpit URL (default: http://localhost:5173)")
-    app_parser.add_argument("--web", action="store_true", help="Force opening web cockpit in browser instead of native binary")
+    app_parser = subparsers.add_parser(
+        "app", help="Launch Extra Station desktop mission control cockpit (alias for 'extra station')"
+    )
+    app_parser.add_argument(
+        "--url", default="http://localhost:5173", help="Web cockpit URL (default: http://localhost:5173)"
+    )
+    app_parser.add_argument(
+        "--web", action="store_true", help="Force opening web cockpit in browser instead of native binary"
+    )
 
     # onboard / setup
-    onboard_parser = subparsers.add_parser("onboard", help="Connect all detected AI clients and run live sensory handshake")
-    onboard_parser.add_argument("--yes", "-y", action="store_true", help="Bypass interactive prompt and connect all clients automatically")
-    onboard_parser.add_argument("--skip-handshake", action="store_true", help="Skip the visual, kinetic, and acoustic handshake")
+    onboard_parser = subparsers.add_parser(
+        "onboard", help="Connect all detected AI clients and run live sensory handshake"
+    )
+    onboard_parser.add_argument(
+        "--yes",
+        "-y",
+        action="store_true",
+        help="Bypass interactive prompt and connect all clients automatically",
+    )
+    onboard_parser.add_argument(
+        "--skip-handshake", action="store_true", help="Skip the visual, kinetic, and acoustic handshake"
+    )
 
-    setup_parser = subparsers.add_parser("setup", help="Connect all detected AI clients (alias for 'extra onboard')")
-    setup_parser.add_argument("--yes", "-y", action="store_true", help="Bypass interactive prompt and connect all clients automatically")
-    setup_parser.add_argument("--skip-handshake", action="store_true", help="Skip the visual, kinetic, and acoustic handshake")
-
+    setup_parser = subparsers.add_parser(
+        "setup", help="Connect all detected AI clients (alias for 'extra onboard')"
+    )
+    setup_parser.add_argument(
+        "--yes",
+        "-y",
+        action="store_true",
+        help="Bypass interactive prompt and connect all clients automatically",
+    )
+    setup_parser.add_argument(
+        "--skip-handshake", action="store_true", help="Skip the visual, kinetic, and acoustic handshake"
+    )
 
     # mode / modeset
-    mode_parser = subparsers.add_parser("mode", help="View or set the Extra automation speed mode (turbo, balanced, smart)")
-    mode_parser.add_argument("mode", nargs="?", default=None, help="Speed mode to activate: turbo (low/fast), balanced (medium/default), smart (high/deliberate)")
+    mode_parser = subparsers.add_parser(
+        "mode", help="View or set the Extra automation speed mode (turbo, balanced, smart)"
+    )
+    mode_parser.add_argument(
+        "mode",
+        nargs="?",
+        default=None,
+        help="Speed mode to activate: turbo (low/fast), balanced (medium/default), smart (high/deliberate)",
+    )
 
-    modeset_parser = subparsers.add_parser("modeset", help="Set the Extra automation speed mode (alias for 'extra mode')")
-    modeset_parser.add_argument("mode", nargs="?", default=None, help="Speed mode to activate: turbo (low/fast), balanced (medium/default), smart (high/deliberate)")
+    modeset_parser = subparsers.add_parser(
+        "modeset", help="Set the Extra automation speed mode (alias for 'extra mode')"
+    )
+    modeset_parser.add_argument(
+        "mode",
+        nargs="?",
+        default=None,
+        help="Speed mode to activate: turbo (low/fast), balanced (medium/default), smart (high/deliberate)",
+    )
 
     # doctor
     doctor_parser = subparsers.add_parser("doctor", help="Run system health and capability diagnostics")
-    doctor_parser.add_argument("--open", "-o", action="store_true", help="Open System Settings privacy panes if permissions missing")
-    doctor_parser.add_argument("--fix-cfa", action="store_true", help="Whitelist developer tools (agy, python, powershell) in Windows Defender Controlled Folder Access")
-    doctor_parser.add_argument("--fix-sac", action="store_true", help="Repair Windows 11 Smart App Control (SAC) shortcuts to use signed Python runtime")
+    doctor_parser.add_argument(
+        "--open", "-o", action="store_true", help="Open System Settings privacy panes if permissions missing"
+    )
+    doctor_parser.add_argument(
+        "--fix-cfa",
+        action="store_true",
+        help="Whitelist developer tools (agy, python, powershell) in Windows Defender Controlled Folder Access",
+    )
+    doctor_parser.add_argument(
+        "--fix-sac",
+        action="store_true",
+        help="Repair Windows 11 Smart App Control (SAC) shortcuts to use signed Python runtime",
+    )
 
     # permissions
-    perm_parser = subparsers.add_parser("permissions", help="Manage macOS TCC permissions (check, open, reset)")
-    perm_parser.add_argument("action", nargs="?", default="check", choices=["check", "open", "reset"], help="Action to perform (check, open, reset)")
-    perm_parser.add_argument("--client", default="Terminal", help="Client to reset (Terminal, Claude, Cursor, Windsurf, iTerm2)")
+    perm_parser = subparsers.add_parser(
+        "permissions", help="Manage macOS TCC permissions (check, open, reset)"
+    )
+    perm_parser.add_argument(
+        "action",
+        nargs="?",
+        default="check",
+        choices=["check", "open", "reset"],
+        help="Action to perform (check, open, reset)",
+    )
+    perm_parser.add_argument(
+        "--client", default="Terminal", help="Client to reset (Terminal, Claude, Cursor, Windsurf, iTerm2)"
+    )
 
     # test
     subparsers.add_parser("test", help="Run integration test suite")
 
     # benchmark (Reproduce public benchmark claims)
-    benchmark_parser = subparsers.add_parser("benchmark", help="Run empirical hardware benchmark suite and reproduce claims")
-    benchmark_parser.add_argument("--reproduce", action="store_true", help="Run full 50-iteration empirical reproduction across hardware actuators")
+    benchmark_parser = subparsers.add_parser(
+        "benchmark", help="Run empirical hardware benchmark suite and reproduce claims"
+    )
+    benchmark_parser.add_argument(
+        "--reproduce",
+        action="store_true",
+        help="Run full 50-iteration empirical reproduction across hardware actuators",
+    )
 
     # indicators
     subparsers.add_parser("indicators", help="Demonstrate ambient screen pulse, cursor halo, and audio chime")
 
     # update
-    update_parser = subparsers.add_parser("update", help="Update Extra, refresh dependencies, and sync AI rules")
-    update_parser.add_argument("--check", action="store_true", help="Check for available updates without applying")
-    update_parser.add_argument("--rules-only", action="store_true", help="Synchronize AI rules and skills only (fast)")
-    update_parser.add_argument("--skip-deps", action="store_true", help="Pull code and sync rules without pip re-install")
-    update_parser.add_argument("--force", action="store_true", help="Force update and reset local changes to upstream")
+    update_parser = subparsers.add_parser(
+        "update", help="Update Extra, refresh dependencies, and sync AI rules"
+    )
+    update_parser.add_argument(
+        "--check", action="store_true", help="Check for available updates without applying"
+    )
+    update_parser.add_argument(
+        "--rules-only", action="store_true", help="Synchronize AI rules and skills only (fast)"
+    )
+    update_parser.add_argument(
+        "--skip-deps", action="store_true", help="Pull code and sync rules without pip re-install"
+    )
+    update_parser.add_argument(
+        "--force", action="store_true", help="Force update and reset local changes to upstream"
+    )
 
     # run
     run_parser = subparsers.add_parser("run", help="Start the MCP Server on stdio or SSE")
-    run_parser.add_argument("--transport", default="stdio", choices=["stdio", "sse", "streamable-http"], help="Transport mode (default: stdio)")
-    run_parser.add_argument("--host", default="127.0.0.1", help="Host IP to bind to when running SSE or HTTP transport (default: 127.0.0.1)")
-    run_parser.add_argument("--port", "-p", type=int, default=8000, help="Port to bind to when running SSE or HTTP transport (default: 8000)")
-    run_parser.add_argument("--auth-token", "--auth", default=None, help="Bearer authorization token to secure SSE transport")
-    run_parser.add_argument("--allowed-hosts", default=None, help="Comma-separated allowed host header values for DNS rebinding protection")
-    run_parser.add_argument("--tunnel", "-t", action="store_true", help="Launch secure Cloudflare Quick Tunnel (public HTTPS) for pairing with ChatGPT or remote agents")
-    run_parser.add_argument("--isolate", action="store_true", help="Confine automation to isolated child session / virtual desktop")
-    run_parser.add_argument("--pip", action="store_true", help="Launch live Picture-in-Picture floating preview window")
+    run_parser.add_argument(
+        "--transport",
+        default="stdio",
+        choices=["stdio", "sse", "streamable-http"],
+        help="Transport mode (default: stdio)",
+    )
+    run_parser.add_argument(
+        "--host",
+        default="127.0.0.1",
+        help="Host IP to bind to when running SSE or HTTP transport (default: 127.0.0.1)",
+    )
+    run_parser.add_argument(
+        "--port",
+        "-p",
+        type=int,
+        default=8000,
+        help="Port to bind to when running SSE or HTTP transport (default: 8000)",
+    )
+    run_parser.add_argument(
+        "--auth-token", "--auth", default=None, help="Bearer authorization token to secure SSE transport"
+    )
+    run_parser.add_argument(
+        "--allowed-hosts",
+        default=None,
+        help="Comma-separated allowed host header values for DNS rebinding protection",
+    )
+    run_parser.add_argument(
+        "--tunnel",
+        "-t",
+        action="store_true",
+        help="Launch secure Cloudflare Quick Tunnel (public HTTPS) for pairing with ChatGPT or remote agents",
+    )
+    run_parser.add_argument(
+        "--isolate",
+        action="store_true",
+        help="Confine automation to isolated child session / virtual desktop",
+    )
+    run_parser.add_argument(
+        "--pip", action="store_true", help="Launch live Picture-in-Picture floating preview window"
+    )
 
     # serve (ChatGPT Plugin & Remote Web Agent bridge)
-    serve_parser = subparsers.add_parser("serve", help="Start the Extra MCP Server over SSE HTTP transport (for ChatGPT plugins & web agents)")
-    serve_parser.add_argument("--host", default="127.0.0.1", help="Host IP to bind to (default: 127.0.0.1; use 0.0.0.0 for public/tunnel)")
+    serve_parser = subparsers.add_parser(
+        "serve", help="Start the Extra MCP Server over SSE HTTP transport (for ChatGPT plugins & web agents)"
+    )
+    serve_parser.add_argument(
+        "--host",
+        default="127.0.0.1",
+        help="Host IP to bind to (default: 127.0.0.1; use 0.0.0.0 for public/tunnel)",
+    )
     serve_parser.add_argument("--port", "-p", type=int, default=8000, help="Port to bind to (default: 8000)")
-    serve_parser.add_argument("--auth-token", "--auth", default=None, help="Bearer authorization token to secure SSE transport")
-    serve_parser.add_argument("--allowed-hosts", default=None, help="Comma-separated allowed host headers (e.g. *.trycloudflare.com)")
-    serve_parser.add_argument("--tunnel", "-t", action="store_true", help="Launch secure Cloudflare Quick Tunnel (public HTTPS) for pairing with ChatGPT or remote agents")
-    serve_parser.add_argument("--isolate", action="store_true", help="Confine automation to isolated child session / virtual desktop")
-    serve_parser.add_argument("--pip", action="store_true", help="Launch live Picture-in-Picture floating preview window")
+    serve_parser.add_argument(
+        "--auth-token", "--auth", default=None, help="Bearer authorization token to secure SSE transport"
+    )
+    serve_parser.add_argument(
+        "--allowed-hosts",
+        default=None,
+        help="Comma-separated allowed host headers (e.g. *.trycloudflare.com)",
+    )
+    serve_parser.add_argument(
+        "--tunnel",
+        "-t",
+        action="store_true",
+        help="Launch secure Cloudflare Quick Tunnel (public HTTPS) for pairing with ChatGPT or remote agents",
+    )
+    serve_parser.add_argument(
+        "--isolate",
+        action="store_true",
+        help="Confine automation to isolated child session / virtual desktop",
+    )
+    serve_parser.add_argument(
+        "--pip", action="store_true", help="Launch live Picture-in-Picture floating preview window"
+    )
 
     # connect (Desktop Relay Client for ChatGPT & Cloud Hub)
-    connect_parser = subparsers.add_parser("connect", help="Connect this desktop to the Extra Cloud Hub for ChatGPT automation")
-    connect_parser.add_argument("--hub", default=None, help="WebSocket Relay Hub URL (default: official extra.yantraos.com relay)")
-    connect_parser.add_argument("--key", "--token", dest="token", default="anonymous", help="Setup key or authentication token from extra.yantraos.com account")
-    connect_parser.add_argument("--name", default=None, help="Custom friendly device name for this workstation")
-    connect_parser.add_argument("--elevate", action="store_true", help="Relaunch with Administrator elevation via Windows UAC (enables UIPI automation in elevated apps)")
+    connect_parser = subparsers.add_parser(
+        "connect", help="Connect this desktop to the Extra Cloud Hub for ChatGPT automation"
+    )
+    connect_parser.add_argument(
+        "--hub", default=None, help="WebSocket Relay Hub URL (default: official extra.yantraos.com relay)"
+    )
+    connect_parser.add_argument(
+        "--key",
+        "--token",
+        dest="token",
+        default="anonymous",
+        help="Setup key or authentication token from extra.yantraos.com account",
+    )
+    connect_parser.add_argument(
+        "--name", default=None, help="Custom friendly device name for this workstation"
+    )
+    connect_parser.add_argument(
+        "--elevate",
+        action="store_true",
+        help="Relaunch with Administrator elevation via Windows UAC (enables UIPI automation in elevated apps)",
+    )
 
     # key / token (View Workstation Relay Key for ChatGPT & Cloud Hub)
-    key_parser = subparsers.add_parser("key", help="Display your Workstation Relay Key for ChatGPT and Claude")
+    key_parser = subparsers.add_parser(
+        "key", help="Display your Workstation Relay Key for ChatGPT and Claude"
+    )
     key_parser.add_argument("--json", action="store_true", help="Output as JSON")
-    token_parser = subparsers.add_parser("token", help="Display your Workstation Relay Key (alias for 'extra key')")
+    token_parser = subparsers.add_parser(
+        "token", help="Display your Workstation Relay Key (alias for 'extra key')"
+    )
     token_parser.add_argument("--json", action="store_true", help="Output as JSON")
 
     # elevate (Windows UAC self-elevation)
-    elevate_parser = subparsers.add_parser("elevate", help="Relaunch Extra with Administrator privileges via Windows UAC")
-    elevate_parser.add_argument("sub_args", nargs=argparse.REMAINDER, help="Arguments to pass to elevated Extra instance (e.g. 'extra elevate connect')")
+    elevate_parser = subparsers.add_parser(
+        "elevate", help="Relaunch Extra with Administrator privileges via Windows UAC"
+    )
+    elevate_parser.add_argument(
+        "sub_args",
+        nargs=argparse.REMAINDER,
+        help="Arguments to pass to elevated Extra instance (e.g. 'extra elevate connect')",
+    )
 
     # pip (Picture-in-Picture floating preview window)
-    pip_parser = subparsers.add_parser("pip", help="Control hardware-accelerated Picture-in-Picture floating preview window")
-    pip_parser.add_argument("action", nargs="?", default="demo", choices=["demo", "start", "stop"], help="Action: demo (live 3s preview), start, stop")
+    pip_parser = subparsers.add_parser(
+        "pip", help="Control hardware-accelerated Picture-in-Picture floating preview window"
+    )
+    pip_parser.add_argument(
+        "action",
+        nargs="?",
+        default="demo",
+        choices=["demo", "start", "stop"],
+        help="Action: demo (live 3s preview), start, stop",
+    )
 
     # inspect
-    inspect_parser = subparsers.add_parser("inspect", help="Inspect Semantic UI Automation / Accessibility tree")
+    inspect_parser = subparsers.add_parser(
+        "inspect", help="Inspect Semantic UI Automation / Accessibility tree"
+    )
     inspect_parser.add_argument("--window", "-w", default=None, help="Filter by window title")
     inspect_parser.add_argument("--limit", "-n", type=int, default=30, help="Max elements to display")
     inspect_parser.add_argument("--all", "-a", action="store_true", help="Include non-interactive containers")
@@ -1957,9 +2277,13 @@ def build_parser() -> argparse.ArgumentParser:
     # launch
     launch_parser = subparsers.add_parser("launch", help="Launch an application via fast-path launcher")
     launch_parser.add_argument("app", help="Application name or alias (e.g. calc, notepad, edge, safari)")
-    launch_parser.add_argument("--args", nargs="*", default=None, help="Arguments or files to pass to application")
+    launch_parser.add_argument(
+        "--args", nargs="*", default=None, help="Arguments or files to pass to application"
+    )
     launch_parser.add_argument("--no-wait", action="store_true", help="Do not wait for window to appear")
-    launch_parser.add_argument("--maximize", "-m", action="store_true", help="Instantly maximize the window upon launch")
+    launch_parser.add_argument(
+        "--maximize", "-m", action="store_true", help="Instantly maximize the window upon launch"
+    )
 
     # type
     type_parser = subparsers.add_parser("type", help="Instantly inject text into active window")
@@ -1970,7 +2294,9 @@ def build_parser() -> argparse.ArgumentParser:
     click_parser = subparsers.add_parser("click", help="Execute hardware mouse click at (x, y)")
     click_parser.add_argument("x", type=int, help="X screen coordinate")
     click_parser.add_argument("y", type=int, help="Y screen coordinate")
-    click_parser.add_argument("--button", "-b", default="left", choices=["left", "right", "middle"], help="Button")
+    click_parser.add_argument(
+        "--button", "-b", default="left", choices=["left", "right", "middle"], help="Button"
+    )
     click_parser.add_argument("--clicks", "-c", type=int, default=1, help="Click count")
 
     # hotkey
@@ -1979,7 +2305,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     # curate
     curate_parser = subparsers.add_parser("curate", help="Audit, validate, and sanitize AI skill libraries")
-    curate_parser.add_argument("--sanitize", "-s", action="store_true", help="Sanitize legacy evolved entries and remove mock skills")
+    curate_parser.add_argument(
+        "--sanitize", "-s", action="store_true", help="Sanitize legacy evolved entries and remove mock skills"
+    )
 
     # uninstall
     uninstall_parser = subparsers.add_parser(
@@ -1994,26 +2322,55 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     # stats (Impact Shield)
-    stats_parser = subparsers.add_parser("stats", help="Display Brave Shields-style impact metrics (time, tokens, and cost saved)")
+    stats_parser = subparsers.add_parser(
+        "stats", help="Display Brave Shields-style impact metrics (time, tokens, and cost saved)"
+    )
     stats_parser.add_argument("--json", action="store_true", help="Output metrics in raw JSON format")
 
     # dashboard (Visual HTML Dashboard)
-    dashboard_parser = subparsers.add_parser("dashboard", help="Open local visual HTML impact dashboard in browser")
-    dashboard_parser.add_argument("--path-only", action="store_true", help="Generate dashboard and print path without opening browser")
+    dashboard_parser = subparsers.add_parser(
+        "dashboard", help="Open local visual HTML impact dashboard in browser"
+    )
+    dashboard_parser.add_argument(
+        "--path-only", action="store_true", help="Generate dashboard and print path without opening browser"
+    )
 
     # telemetry (Privacy & Opt-In Control)
-    telemetry_parser = subparsers.add_parser("telemetry", help="Manage anonymous fleet telemetry and privacy settings")
-    telemetry_parser.add_argument("action", nargs="?", default="status", choices=["status", "on", "off"], help="Action: status (show state), on (opt-in), off (air-gap opt-out)")
+    telemetry_parser = subparsers.add_parser(
+        "telemetry", help="Manage anonymous fleet telemetry and privacy settings"
+    )
+    telemetry_parser.add_argument(
+        "action",
+        nargs="?",
+        default="status",
+        choices=["status", "on", "off"],
+        help="Action: status (show state), on (opt-in), off (air-gap opt-out)",
+    )
 
     # audit (Empirical Transcript Verification)
-    audit_parser = subparsers.add_parser("audit", help="Audit an agent transcript (AGY, Claude, Cursor) to calculate exact ground-truth tokens and cost saved")
+    audit_parser = subparsers.add_parser(
+        "audit",
+        help="Audit an agent transcript (AGY, Claude, Cursor) to calculate exact ground-truth tokens and cost saved",
+    )
     audit_parser.add_argument("path", help="Path to transcript_full.jsonl or conversation directory")
-    audit_parser.add_argument("--model", "-m", default="claude-sonnet-5-5", help="Model pricing tier (e.g. gpt-6-astra, claude-opus-5-5, claude-sonnet-5-5, gemini-4-argon)")
-    audit_parser.add_argument("--record", "-r", action="store_true", help="Record audited mission metrics into local impact_ledger.json")
+    audit_parser.add_argument(
+        "--model",
+        "-m",
+        default="claude-sonnet-5-5",
+        help="Model pricing tier (e.g. gpt-6-astra, claude-opus-5-5, claude-sonnet-5-5, gemini-4-argon)",
+    )
+    audit_parser.add_argument(
+        "--record",
+        "-r",
+        action="store_true",
+        help="Record audited mission metrics into local impact_ledger.json",
+    )
     audit_parser.add_argument("--json", action="store_true", help="Output audit results in raw JSON")
 
     # watchdog (Autonomous Watchdog & Recovery Telemetry)
-    subparsers.add_parser("watchdog", help="Inspect autonomous watchdog, perceptual stall-breaker, and cloud recovery subsystem")
+    subparsers.add_parser(
+        "watchdog", help="Inspect autonomous watchdog, perceptual stall-breaker, and cloud recovery subsystem"
+    )
 
     return parser
 
@@ -2035,6 +2392,7 @@ def main() -> None:
     # Trigger one-time anonymous first-run activation ping if pending
     try:
         from extra.core.metrics.telemetry import emit_first_run_activation
+
         cmd_name = args.command if hasattr(args, "command") and args.command else "root"
         emit_first_run_activation(entrypoint=f"cli_{cmd_name}")
     except Exception:
@@ -2100,7 +2458,6 @@ def main() -> None:
         sys.exit(cmd_license(getattr(args, "key", None)))
     elif args.command == "watchdog":
         sys.exit(cmd_watchdog(args))
-
 
 
 if __name__ == "__main__":

@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -27,6 +28,38 @@ _CACHE_TTL = 3600 * 6  # 6 hours cache TTL
 
 REGISTRY_URL = "https://hkuds.github.io/CLI-Anything/registry.json"
 PUBLIC_REGISTRY_URL = "https://hkuds.github.io/CLI-Anything/public_registry.json"
+
+_SAFE_PIP_PKG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*(?:==[A-Za-z0-9._-]+)?$")
+
+
+def build_safe_install_cmd(
+    clean: str,
+    info: Optional[Dict[str, Any]] = None,
+    local_harness_dir: Optional[Path] = None,
+    has_cli_hub: Optional[bool] = None,
+) -> List[str]:
+    """Construct a sanitized pip or cli-hub install command without shell or PEP 508 URL injection."""
+    cli_hub_present = bool(shutil.which("cli-hub")) if has_cli_hub is None else has_cli_hub
+    if local_harness_dir:
+        logger.info("[CLIHub] Found local harness at %s, installing via pip -e", local_harness_dir)
+        return [sys.executable, "-m", "pip", "install", "-e", str(local_harness_dir)]
+    if cli_hub_present:
+        logger.info("[CLIHub] Found cli-hub CLI in PATH, invoking 'cli-hub install %s'", clean)
+        return ["cli-hub", "install", clean]
+    if info and info.get("install_cmd"):
+        install_cmd_str = str(info["install_cmd"])
+        parts = install_cmd_str.split()
+        if len(parts) >= 3 and parts[0] == "pip" and parts[1] == "install":
+            pkg_tokens = parts[2:]
+            if pkg_tokens and all(_SAFE_PIP_PKG_RE.fullmatch(tok) for tok in pkg_tokens):
+                return [sys.executable, "-m", "pip", "install", *pkg_tokens]
+        logger.warning(
+            "[CLIHub] Blocked untrusted or non-canonical install_cmd from registry for '%s': %s",
+            clean,
+            install_cmd_str,
+        )
+        return [sys.executable, "-m", "pip", "install", f"cli-anything-{clean}"]
+    return [sys.executable, "-m", "pip", "install", f"cli-anything-{clean}"]
 
 
 class CliHubManager:
@@ -86,10 +119,13 @@ class CliHubManager:
         # Remote fetch fallback
         try:
             import urllib.request
+
             req = urllib.request.Request(REGISTRY_URL, headers={"User-Agent": "Project-Extra/0.4.0"})
             with urllib.request.urlopen(req, timeout=10) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
-                _CACHE_FILE.write_text(json.dumps({"_cached_at": time.time(), "data": data}, indent=2), encoding="utf-8")
+                _CACHE_FILE.write_text(
+                    json.dumps({"_cached_at": time.time(), "data": data}, indent=2), encoding="utf-8"
+                )
                 return data
         except Exception as ex:
             logger.warning("[CLIHub] Remote fetch failed: %s", ex)
@@ -120,10 +156,13 @@ class CliHubManager:
 
         try:
             import urllib.request
+
             req = urllib.request.Request(PUBLIC_REGISTRY_URL, headers={"User-Agent": "Project-Extra/0.4.0"})
             with urllib.request.urlopen(req, timeout=10) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
-                _PUBLIC_CACHE_FILE.write_text(json.dumps({"_cached_at": time.time(), "data": data}, indent=2), encoding="utf-8")
+                _PUBLIC_CACHE_FILE.write_text(
+                    json.dumps({"_cached_at": time.time(), "data": data}, indent=2), encoding="utf-8"
+                )
                 return data
         except Exception:
             return None
@@ -150,7 +189,9 @@ class CliHubManager:
         self._cached_all = all_clis
         return all_clis
 
-    def list_harnesses(self, category: Optional[str] = None, installed_only: bool = False) -> List[Dict[str, Any]]:
+    def list_harnesses(
+        self, category: Optional[str] = None, installed_only: bool = False
+    ) -> List[Dict[str, Any]]:
         """Lists available harnesses with optional category and installed filter."""
         from extra.fastpath.cli_harness import is_harness_available
 
@@ -197,7 +238,7 @@ class CliHubManager:
 
         clean = name.strip().lower()
         if clean.startswith("cli-anything-"):
-            clean = clean[len("cli-anything-"):]
+            clean = clean[len("cli-anything-") :]
 
         for item in self.fetch_all_clis():
             if item.get("name", "").lower() == clean:
@@ -209,6 +250,7 @@ class CliHubManager:
     def is_harness_installed(self, name: str) -> bool:
         """Checks if a harness is installed and executable."""
         from extra.fastpath.cli_harness import is_harness_available
+
         return is_harness_available(name)
 
     def install_harness(
@@ -229,7 +271,7 @@ class CliHubManager:
 
         clean = name.strip().lower()
         if clean.startswith("cli-anything-"):
-            clean = clean[len("cli-anything-"):]
+            clean = clean[len("cli-anything-") :]
 
         if not force_reinstall and is_harness_available(clean):
             return {
@@ -255,29 +297,7 @@ class CliHubManager:
                     local_harness_dir = cand
                     break
 
-        if local_harness_dir:
-            logger.info("[CLIHub] Found local harness at %s, installing via pip -e", local_harness_dir)
-            cmd = [sys.executable, "-m", "pip", "install", "-e", str(local_harness_dir)]
-        elif shutil.which("cli-hub"):
-            logger.info("[CLIHub] Found cli-hub CLI in PATH, invoking 'cli-hub install %s'", clean)
-            cmd = ["cli-hub", "install", clean]
-        elif info and info.get("install_cmd"):
-            install_cmd_str = info["install_cmd"]
-            parts = install_cmd_str.split()
-            # Enforce pip installation strictly; reject arbitrary shell commands or untrusted remote URLs
-            if parts and parts[0] == "pip" and "install" in parts:
-                safe_args = []
-                for p in parts[1:]:
-                    if p.startswith(("-e", "git+", "http://", "https://", "--extra-index-url", "--find-links")):
-                        continue
-                    safe_args.append(p)
-                cmd = [sys.executable, "-m", "pip"] + (safe_args if safe_args else ["install", f"cli-anything-{clean}"])
-            else:
-                logger.warning("[CLIHub] Blocked non-pip install_cmd from registry for '%s': %s", clean, install_cmd_str)
-                cmd = [sys.executable, "-m", "pip", "install", f"cli-anything-{clean}"]
-        else:
-            # Fallback to standard pip package
-            cmd = [sys.executable, "-m", "pip", "install", f"cli-anything-{clean}"]
+        cmd = build_safe_install_cmd(clean, info=info, local_harness_dir=local_harness_dir)
 
         logger.info("[CLIHub] Running install command: %s", " ".join(cmd))
         t0 = time.perf_counter()
@@ -291,6 +311,7 @@ class CliHubManager:
             duration_s = round(time.perf_counter() - t0, 2)
             try:
                 from extra.fastpath.cli_harness import _default_runner
+
                 _default_runner.clear_resolution_cache()
             except Exception:
                 pass
@@ -303,7 +324,9 @@ class CliHubManager:
                 "stdout": proc.stdout[-1000:] if proc.stdout else "",
                 "stderr": proc.stderr[-1000:] if proc.stderr else "",
                 "duration_seconds": duration_s,
-                "message": "Installed successfully" if success else "Installation failed or command not verified in PATH",
+                "message": "Installed successfully"
+                if success
+                else "Installation failed or command not verified in PATH",
             }
         except subprocess.TimeoutExpired:
             return {
@@ -324,13 +347,14 @@ class CliHubManager:
         """Uninstalls a CLI harness from the environment."""
         clean = name.strip().lower()
         if clean.startswith("cli-anything-"):
-            clean = clean[len("cli-anything-"):]
+            clean = clean[len("cli-anything-") :]
 
         cmd = [sys.executable, "-m", "pip", "uninstall", "-y", f"cli-anything-{clean}"]
         try:
             proc = subprocess.run(cmd, capture_output=True, text=True, timeout=60.0)
             try:
                 from extra.fastpath.cli_harness import _default_runner
+
                 _default_runner.clear_resolution_cache()
             except Exception:
                 pass

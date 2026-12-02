@@ -4,7 +4,7 @@ Tests for Extra Background Relay Manager and Windows Autostart Registry Configur
 
 import sys
 import unittest
-from unittest.mock import patch, MagicMock
+from unittest.mock import MagicMock, patch
 
 from extra.relay.manager import RelayManager
 
@@ -70,6 +70,124 @@ class TestRelayManager(unittest.TestCase):
         self.assertIn("ok", res)
         self.assertFalse(res["connected"])
 
+    def test_stopping_state_blocks_overlapping_worker_until_inert_executor_exits(self):
+        """A02: Holding an inert executor past join timeout keeps status='stopping' and blocks overlapping start."""
+        import asyncio
+        import threading
+        import time
+
+        started_evt = threading.Event()
+        release_evt = threading.Event()
+
+        async def _inert_loop(**kwargs):
+            cb = kwargs.get("on_state_change")
+            if cb:
+                cb("connected", None)
+            started_evt.set()
+            # Simulate an inert blocking operation ignoring stop_event & loop cancellation
+            while not release_evt.is_set():
+                time.sleep(0.02)
+            await asyncio.sleep(0)
+
+        mgr = RelayManager()
+        mgr._join_timeout = 0.08
+        with patch("extra.relay.manager.run_relay_loop", side_effect=_inert_loop):
+            self.assertTrue(mgr.start(token="extra_rel_inert_a02_token"))
+            self.assertTrue(started_evt.wait(timeout=2.0))
+
+            # stop() times out on inert executor -> stopping state visible, still running
+            stopped = mgr.stop(timeout=0.05)
+            self.assertFalse(stopped)
+            st = mgr.get_status()
+            self.assertEqual(st["status"], "stopping")
+            self.assertTrue(st["stopping"])
+            self.assertTrue(st["running"])
+
+            # Overlapping worker must NOT start while previous worker is stopping
+            self.assertFalse(mgr.start(token="extra_rel_overlapping_token"))
+            self.assertEqual(mgr.get_status()["status"], "stopping")
+
+            # Release inert executor -> transitions cleanly to stopped
+            release_evt.set()
+            deadline = time.time() + 2.0
+            while time.time() < deadline and mgr.get_status()["running"]:
+                time.sleep(0.02)
+            final_st = mgr.get_status()
+            self.assertFalse(final_st["running"])
+            self.assertEqual(final_st["status"], "stopped")
+
+            # Starting again with a new token after stop completes applies the new token cleanly
+            release_evt.clear()
+            started_evt.clear()
+            seen_tokens = []
+
+            async def _capture_loop(**kwargs):
+                seen_tokens.append(kwargs.get("token"))
+                release_evt.set()
+                await asyncio.sleep(0)
+
+            with patch("extra.relay.manager.run_relay_loop", side_effect=_capture_loop):
+                self.assertTrue(mgr.start(token="extra_rel_fresh_token_after_stop"))
+                self.assertTrue(release_evt.wait(timeout=2.0))
+                mgr.stop(timeout=1.0)
+            self.assertEqual(seen_tokens, ["extra_rel_fresh_token_after_stop"])
+
+    def test_offline_persistence_failure_propagated_and_survives_restart_once_retried(self):
+        """A03: Failed config save stops current session, returns HTTP 500 persisted=False, and stays offline after retry."""
+        import json
+        import tempfile
+        from pathlib import Path
+
+        from starlette.testclient import TestClient
+
+        import extra.mcp.server as mcp_server
+        import extra.relay.manager as relay_manager_mod
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            fake_home = Path(tmpdir)
+            cfg_path = fake_home / ".extra" / "config.json"
+            cfg_path.parent.mkdir(parents=True, exist_ok=True)
+            cfg_path.write_text(
+                json.dumps({"relay_token": "extra_rel_persist_a03", "is_local_mode": False}),
+                encoding="utf-8",
+            )
+
+            mgr = RelayManager()
+            with (
+                patch.object(Path, "home", return_value=fake_home),
+                patch.object(relay_manager_mod, "_MANAGER_INSTANCE", mgr),
+            ):
+                client = TestClient(mcp_server.server.streamable_http_app())
+                with patch(
+                    "extra.relay.manager.save_extra_config", side_effect=PermissionError("disk read-only")
+                ):
+                    resp = client.post("/api/relay/stop")
+                self.assertEqual(resp.status_code, 500)
+                body = resp.json()
+                self.assertFalse(body["success"])
+                self.assertTrue(body["session_stopped"])
+                self.assertFalse(body["persisted"])
+                self.assertEqual(body["status"]["status"], "disabled")
+                self.assertFalse(body["status"]["running"])
+
+                # Disk preference remained false because save failed
+                self.assertFalse(json.loads(cfg_path.read_text(encoding="utf-8"))["is_local_mode"])
+
+                # Retry succeeds and persists is_local_mode=True
+                retry_resp = client.post("/api/relay/stop")
+                self.assertEqual(retry_resp.status_code, 200)
+                retry_body = retry_resp.json()
+                self.assertTrue(retry_body["success"])
+                self.assertTrue(retry_body["persisted"])
+                self.assertTrue(json.loads(cfg_path.read_text(encoding="utf-8"))["is_local_mode"])
+
+                # Simulate client restart with fresh RelayManager -> remains offline
+                restarted = RelayManager()
+                started = restarted.auto_start_if_configured()
+                self.assertFalse(started)
+                self.assertEqual(restarted.get_status()["status"], "disabled")
+                self.assertFalse(restarted.get_status()["running"])
+
 
 @unittest.skipUnless(sys.platform == "win32", "Windows autostart tests require Windows")
 class TestWindowsAutostart(unittest.TestCase):
@@ -92,8 +210,8 @@ class TestWindowsAutostart(unittest.TestCase):
 class TestUpdatePipeline(unittest.TestCase):
     def test_update_status_structure(self):
         """Verifies run_app get_update_status contract."""
-        from pathlib import Path
         import importlib.util
+        from pathlib import Path
 
         run_app_path = Path(__file__).resolve().parent.parent / "app" / "run_app.py"
         spec = importlib.util.spec_from_file_location("extra_run_app", run_app_path)
@@ -109,8 +227,8 @@ class TestUpdatePipeline(unittest.TestCase):
 
     def test_update_status_clamping(self):
         """_set_update_status clamps progress percentage between 0 and 100."""
-        from pathlib import Path
         import importlib.util
+        from pathlib import Path
 
         run_app_path = Path(__file__).resolve().parent.parent / "app" / "run_app.py"
         spec = importlib.util.spec_from_file_location("extra_run_app", run_app_path)

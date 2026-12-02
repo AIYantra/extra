@@ -5,16 +5,16 @@ and normalized [0, 1000] bounding-box mathematics for Windows 10/11.
 """
 
 from __future__ import annotations
-import sys
 
 import ctypes
+import sys
 from ctypes import wintypes
-from typing import Any, List, Optional, Tuple, Union
+from typing import Any, List, Tuple, Union
 
 from extra.core.platform.base import (
     AbstractGeometry,
     MonitorInfo,
-    get_bbox_center,
+    get_bbox_center,  # noqa: F401 (re-exported by windows/__init__.py)
 )
 
 # Win32 DPI Awareness Context Constants
@@ -106,9 +106,9 @@ def ensure_dpi_aware() -> bool:
 
     # 2. Try Windows 8.1+ PROCESS_PER_MONITOR_DPI_AWARE (2) via shcore
     if shcore and hasattr(shcore, "SetProcessDpiAwareness"):
-        shcore.SetProcessDpiAwareness.argtypes = [ctypes.c_int]
-        shcore.SetProcessDpiAwareness.restype = wintypes.HRESULT
         try:
+            shcore.SetProcessDpiAwareness.argtypes = [ctypes.c_int]
+            shcore.SetProcessDpiAwareness.restype = getattr(ctypes, "HRESULT", ctypes.c_long)
             res = shcore.SetProcessDpiAwareness(2)
             if res == 0:  # S_OK
                 _dpi_initialized = True
@@ -157,7 +157,8 @@ def attach_input_desktop() -> bool:
         return False
 
     try:
-        from extra.core.platform.windows.child_session import get_child_session_manager, SessionTier
+        from extra.core.platform.windows.child_session import SessionTier, get_child_session_manager
+
         mgr = get_child_session_manager()
         if mgr and mgr.is_active() and mgr.get_active_tier() == SessionTier.TIER_2_VIRTUAL_DESKTOP:
             if mgr.attach_worker_thread():
@@ -218,8 +219,13 @@ def get_monitors_info() -> List[MonitorInfo]:
                         ctypes.POINTER(wintypes.UINT),
                         ctypes.POINTER(wintypes.UINT),
                     ]
-                    shcore.GetDpiForMonitor.restype = wintypes.HRESULT
-                    if shcore.GetDpiForMonitor(hMonitor, MDT_EFFECTIVE_DPI, ctypes.byref(dpi_x_val), ctypes.byref(dpi_y_val)) == 0:
+                    shcore.GetDpiForMonitor.restype = getattr(ctypes, "HRESULT", ctypes.c_long)
+                    if (
+                        shcore.GetDpiForMonitor(
+                            hMonitor, MDT_EFFECTIVE_DPI, ctypes.byref(dpi_x_val), ctypes.byref(dpi_y_val)
+                        )
+                        == 0
+                    ):
                         dpi_x = int(dpi_x_val.value)
                         dpi_y = int(dpi_y_val.value)
                 except Exception:
@@ -308,9 +314,7 @@ def get_primary_monitor() -> MonitorInfo:
     )
 
 
-def normalize_coordinates(
-    phys_x: int, phys_y: int, monitor_index: int = 0
-) -> Tuple[int, int]:
+def normalize_coordinates(phys_x: int, phys_y: int, monitor_index: int = 0) -> Tuple[int, int]:
     """
     Converts physical hardware screen pixel coordinates into normalized [0, 1000] scale.
     Standardized for vision models (Sonnet, GPT-4o, frontier vision models).
@@ -349,9 +353,7 @@ def denormalize_coordinates(
     return clamp_coordinates(phys_x, phys_y, monitor_index)
 
 
-def normalize_bbox(
-    rect: Tuple[int, int, int, int], monitor_index: int = 0
-) -> Tuple[int, int, int, int]:
+def normalize_bbox(rect: Tuple[int, int, int, int], monitor_index: int = 0) -> Tuple[int, int, int, int]:
     """
     Converts physical pixel bounding box (left, top, right, bottom)
     to normalized [0, 1000] bounding box (x1, y1, x2, y2).
@@ -376,9 +378,7 @@ def denormalize_bbox(
     return (left, top, right, bottom)
 
 
-def clamp_coordinates(
-    phys_x: int, phys_y: int, monitor_index: int = 0
-) -> Tuple[int, int]:
+def clamp_coordinates(phys_x: int, phys_y: int, monitor_index: int = 0) -> Tuple[int, int]:
     """Clamps physical coordinates to ensure they reside strictly within monitor bounds."""
     monitors = get_monitors_info()
     target_mon = monitors[monitor_index] if 0 <= monitor_index < len(monitors) else get_primary_monitor()
@@ -418,9 +418,7 @@ class WindowsGeometry(AbstractGeometry):
     def get_cursor_position(self) -> Tuple[int, int]:
         return get_cursor_position()
 
-    def normalize_coordinates(
-        self, phys_x: int, phys_y: int, monitor_index: int = 0
-    ) -> Tuple[int, int]:
+    def normalize_coordinates(self, phys_x: int, phys_y: int, monitor_index: int = 0) -> Tuple[int, int]:
         return normalize_coordinates(phys_x, phys_y, monitor_index)
 
     def denormalize_coordinates(
@@ -440,9 +438,7 @@ class WindowsGeometry(AbstractGeometry):
     ) -> Tuple[int, int, int, int]:
         return denormalize_bbox(bbox, monitor_index)
 
-    def clamp_coordinates(
-        self, phys_x: int, phys_y: int, monitor_index: int = 0
-    ) -> Tuple[int, int]:
+    def clamp_coordinates(self, phys_x: int, phys_y: int, monitor_index: int = 0) -> Tuple[int, int]:
         return clamp_coordinates(phys_x, phys_y, monitor_index)
 
 

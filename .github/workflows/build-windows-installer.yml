@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       sign_binary:
-        description: 'Attempt code signing (requires configured secrets)'
+        description: 'Attempt code signing via SignPath (requires configured secrets)'
         required: false
         default: false
         type: boolean
@@ -16,31 +16,39 @@ permissions:
   contents: write
   id-token: write
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   build-windows:
     name: Build Windows Standalone Installer
     runs-on: windows-latest
+    timeout-minutes: 30
 
     steps:
       - name: Checkout Repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Python 3.12
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: '3.12'
           cache: 'pip'
 
-      - name: Set up Node.js 20
-        uses: actions/setup-node@v4
+      - name: Set up Node.js 22
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: '20'
+          node-version: '22'
+          cache: 'npm'
+          cache-dependency-path: 'app/package-lock.json'
 
-      - name: Install Frontend Dependencies & Compile Cockpit
+      - name: Typecheck & Compile Desktop Cockpit
         shell: pwsh
         run: |
           cd app
           npm ci
+          npm run typecheck
           npm run build
 
       - name: Install Python Build Dependencies
@@ -63,47 +71,80 @@ jobs:
             --hidden-import "extra" `
             --hidden-import "extra.core.platform.windows.uipi" `
             run_app.py
+          Copy-Item dist/ExtraApp.exe dist/ExtraApp-Setup.exe -Force
 
-      # Optional Microsoft Trusted Signing step
-      # To enable: configure Azure Trusted Signing account, add repository secrets, and uncomment:
-      # - name: Sign Binary via Microsoft Trusted Signing
-      #   if: ${{ inputs.sign_binary == true && env.HAS_AZURE_SECRETS == 'true' }}
-      #   uses: azure/artifact-signing-action@v2
-      #   env:
-      #     HAS_AZURE_SECRETS: ${{ secrets.AZURE_CLIENT_ID != '' }}
-      #   with:
-      #     azure-tenant-id: ${{ secrets.AZURE_TENANT_ID }}
-      #     azure-client-id: ${{ secrets.AZURE_CLIENT_ID }}
-      #     azure-client-secret: ${{ secrets.AZURE_CLIENT_SECRET }}
-      #     endpoint: https://eus.codesigning.azure.net/
-      #     signing-account-name: ${{ secrets.TS_ACCOUNT_NAME }}
-      #     certificate-profile-name: ${{ secrets.TS_PROFILE_NAME }}
-      #     files-folder: app/dist
-      #     files-folder-filter: exe
+      - name: Detect Configured Signing & Winget Secrets
+        shell: pwsh
+        id: capabilities
+        env:
+          SIGNPATH_TOKEN: ${{ secrets.SIGNPATH_API_TOKEN }}
+          SIGNPATH_ORG: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
+          WINGET_TOKEN: ${{ secrets.WINGET_PAT_TOKEN }}
+        run: |
+          $hasSignPath = (-not [string]::IsNullOrWhiteSpace($env:SIGNPATH_TOKEN)) -and (-not [string]::IsNullOrWhiteSpace($env:SIGNPATH_ORG))
+          $hasWinget = -not [string]::IsNullOrWhiteSpace($env:WINGET_TOKEN)
+          "HAS_SIGNPATH=$hasSignPath" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "HAS_WINGET=$hasWinget" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
+          "VERSION=$($env:GITHUB_REF_NAME -replace '^v','')" | Out-File -FilePath $env:GITHUB_OUTPUT -Append -Encoding utf8
 
-      - name: Verify Binary & Compute Cryptographic Hashes
+      - name: Package Unsigned Binaries for SignPath
+        if: steps.capabilities.outputs.HAS_SIGNPATH == 'True' && (startsWith(github.ref, 'refs/tags/v') || inputs.sign_binary == true)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path app/dist/unsigned | Out-Null
+          Copy-Item app/dist/ExtraApp.exe app/dist/unsigned/ExtraApp.exe -Force
+          Copy-Item app/dist/ExtraApp-Setup.exe app/dist/unsigned/ExtraApp-Setup.exe -Force
+          Compress-Archive -Path app/dist/unsigned/* -DestinationPath app/dist/unsigned.zip -Force
+
+      - name: Sign Executables via SignPath Foundation
+        if: steps.capabilities.outputs.HAS_SIGNPATH == 'True' && (startsWith(github.ref, 'refs/tags/v') || inputs.sign_binary == true)
+        uses: signpath/github-action-submit-signing-request@v1
+        with:
+          api-token: ${{ secrets.SIGNPATH_API_TOKEN }}
+          organization-id: ${{ secrets.SIGNPATH_ORGANIZATION_ID }}
+          project-slug: 'extra'
+          signing-policy-slug: 'release-signing'
+          artifact-configuration-slug: 'windows-installer'
+          wait-for-completion: true
+          unsigned-artifact-file-path: 'app/dist/unsigned.zip'
+          output-artifact-directory: 'app/dist/signed'
+
+      - name: Extract & Verify Authenticode Signature
+        if: steps.capabilities.outputs.HAS_SIGNPATH == 'True' && (startsWith(github.ref, 'refs/tags/v') || inputs.sign_binary == true)
+        shell: pwsh
+        run: |
+          Expand-Archive -Path app/dist/signed/signed.zip -DestinationPath app/dist/ -Force
+          Remove-Item app/dist/unsigned.zip -Force
+          Remove-Item -Recurse -Force app/dist/unsigned, app/dist/signed
+          foreach ($bin in @("app/dist/ExtraApp.exe", "app/dist/ExtraApp-Setup.exe")) {
+            $sig = Get-AuthenticodeSignature -FilePath $bin
+            Write-Host "Binary: $bin | Signer: $($sig.SignerCertificate.Subject) | Status: $($sig.Status)"
+            if ($sig.Status -ne "Valid") {
+              throw "Authenticode signature verification failed for ${bin}: $($sig.StatusMessage)"
+            }
+          }
+
+      - name: Verify Final Binaries & Compute Cryptographic Hashes
         shell: pwsh
         id: hashes
         run: |
           $exe = Get-Item app/dist/ExtraApp.exe
-          Copy-Item $exe.FullName app/dist/ExtraApp-Setup.exe -Force
-          $sha256 = (Get-FileHash -Path $exe.FullName -Algorithm SHA256).Hash
+          $setup = Get-Item app/dist/ExtraApp-Setup.exe
+          $shaExe = (Get-FileHash -Path $exe.FullName -Algorithm SHA256).Hash
+          $shaSetup = (Get-FileHash -Path $setup.FullName -Algorithm SHA256).Hash
           $size = $exe.Length
-          
+
           Write-Host "=========================================="
-          Write-Host "Binary: $($exe.FullName)"
-          Write-Host "Size:   $size bytes ($([math]::Round($size/1MB, 2)) MB)"
-          Write-Host "SHA256: $sha256"
+          Write-Host "ExtraApp.exe       SHA256: $shaExe"
+          Write-Host "ExtraApp-Setup.exe SHA256: $shaSetup"
+          Write-Host "Size: $size bytes ($([math]::Round($size/1MB, 2)) MB)"
           Write-Host "=========================================="
-          
-          "$sha256  ExtraApp-Setup.exe" | Out-File -FilePath app/dist/SHA256SUMS.txt -Encoding ascii
-          "$sha256  ExtraApp.exe" | Out-File -FilePath app/dist/SHA256SUMS.txt -Encoding ascii -Append
-          
-          echo "SHA256=$sha256" >> $env:GITHUB_OUTPUT
-          echo "SIZE=$size" >> $env:GITHUB_OUTPUT
+
+          "$shaSetup  ExtraApp-Setup.exe" | Out-File -FilePath app/dist/SHA256SUMS.txt -Encoding ascii
+          "$shaExe  ExtraApp.exe" | Out-File -FilePath app/dist/SHA256SUMS.txt -Encoding ascii -Append
 
       - name: Archive Production Executable
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ExtraApp-Windows-x64
           path: |
@@ -113,10 +154,19 @@ jobs:
           retention-days: 14
 
       - name: Upload Artifact to GitHub Release
-        if: startsWith(github.ref, 'refs/tags/')
-        uses: softprops/action-gh-release@v2
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           files: |
             app/dist/ExtraApp.exe
             app/dist/ExtraApp-Setup.exe
             app/dist/SHA256SUMS.txt
+
+      - name: Publish to Windows Package Manager (winget)
+        if: steps.capabilities.outputs.HAS_WINGET == 'True' && startsWith(github.ref, 'refs/tags/v')
+        uses: vedantmgoyal2009/winget-releaser@v2
+        with:
+          identifier: YantraOS.Extra
+          version: ${{ steps.capabilities.outputs.VERSION }}
+          installers-regex: 'ExtraApp-Setup\.exe$'
+          token: ${{ secrets.WINGET_PAT_TOKEN }}

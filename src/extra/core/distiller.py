@@ -7,16 +7,16 @@ Saves 90%+ prompt tokens and eliminates latency overhead compared to sending raw
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
 import logging
 import re
 import sys
 import time
+from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from extra.core.focus import find_window_by_title, get_foreground_window, get_window_info
-from extra.core.platform.base import AbstractAccessibilityPlane, UIElement
 from extra.core.platform import get_accessibility_plane
+from extra.core.platform.base import AbstractAccessibilityPlane, UIElement
 
 logger = logging.getLogger("Extra-UIDistiller")
 
@@ -106,6 +106,7 @@ class DistillationResult:
     Structured outcome of a screen/window distillation.
     Provides compact representations alongside performance and token metrics.
     """
+
     window_title: str
     process_name: str
     hwnd: int
@@ -141,7 +142,6 @@ class DistillationResult:
         }
 
 
-
 class UIDistiller:
     """
     Extracts, filters, and formats accessibility trees into token-minimized
@@ -167,11 +167,11 @@ class UIDistiller:
         interactive_only: bool = False,
         group_by_type: bool = True,
         force_vision: bool = False,
-    fast: bool = False,
+        fast: bool = False,
     ) -> DistillationResult:
         """
         Distills a target window into a concise representation.
-        
+
         Args:
             hwnd: Direct native window handle.
             window_title: Window title query substring (if hwnd is not provided).
@@ -230,8 +230,14 @@ class UIDistiller:
         )
 
         # 3. Filter, Prune, and Classify (with strict window viewport boundary enforcement)
-        win_rect = win_info.rect if (win_info and win_info.rect and win_info.width > 10 and win_info.height > 10) else None
-        filtered_elements = self._prune_and_filter(raw_elements, interactive_only=interactive_only, window_rect=win_rect)
+        win_rect = (
+            win_info.rect
+            if (win_info and win_info.rect and win_info.width > 10 and win_info.height > 10)
+            else None
+        )
+        filtered_elements = self._prune_and_filter(
+            raw_elements, interactive_only=interactive_only, window_rect=win_rect
+        )
 
         # Determine default source
         plat_src = "uia_tier0"
@@ -242,7 +248,8 @@ class UIDistiller:
 
         # Content elements check: exclude pure window frame buttons (e.g. Minimize/Maximize/Close)
         content_elements = [
-            el for el in filtered_elements
+            el
+            for el in filtered_elements
             if getattr(el, "class_name", "") != "WinCaptionButton"
             and (el.name or "").lower() not in {"minimize", "maximize", "close", "restore"}
         ]
@@ -251,6 +258,7 @@ class UIDistiller:
         if (len(content_elements) <= 2 or (force_vision and not fast)) and target_hwnd:
             try:
                 from extra.core.soul.vision_parser import EdgeVisionParser
+
                 if not hasattr(self, "_vision_parser") or self._vision_parser is None:
                     self._vision_parser = EdgeVisionParser()
                 vision_elements = self._vision_parser.parse_window(target_hwnd, max_elements=max_elements)
@@ -265,13 +273,15 @@ class UIDistiller:
         if target_hwnd and not fast:
             try:
                 from extra.core.soul.vision_parser import EdgeVisionParser
+
                 if not hasattr(self, "_vision_parser") or self._vision_parser is None:
                     self._vision_parser = EdgeVisionParser()
                 ws = self._vision_parser.detect_work_surface_in_window(target_hwnd)
                 if ws:
-                    ws_left, ws_top, ws_right, ws_bottom = ws.left, ws.top, ws.right, ws.bottom
+                    ws_left, ws_top, ws_right, ws_bottom = ws.bounding_box
                     elements_inside_ws = [
-                        el for el in filtered_elements
+                        el
+                        for el in filtered_elements
                         if ws_left <= el.center[0] <= ws_right and ws_top <= el.center[1] <= ws_bottom
                     ]
 
@@ -284,7 +294,8 @@ class UIDistiller:
                     # Standard control-rich windows (Settings, Chrome, Explorer, Antigravity) contain dozens of controls
                     # inside the detected background container and MUST NOT be declared as a blank CANVAS.
                     is_opaque_canvas = (
-                        ws.width >= 160 and ws.height >= 160
+                        ws.width >= 160
+                        and ws.height >= 160
                         and len(elements_inside_ws) <= 2
                         and (len(content_elements) <= 12 or len(elements_inside_ws) == 0)
                     )
@@ -298,8 +309,7 @@ class UIDistiller:
                             )
                             if vision_canvas_elements:
                                 existing_names = {
-                                    (el.name or "").lower().strip()
-                                    for el in filtered_elements if el.name
+                                    (el.name or "").lower().strip() for el in filtered_elements if el.name
                                 }
                                 for vel in vision_canvas_elements:
                                     vel_name = (vel.name or "").strip().lower()
@@ -314,11 +324,14 @@ class UIDistiller:
 
         # 4.5 Layout-Aware Element Budgeting & Spatial Sorting
         # Caps high-density navigation rails and bookmark toolbars to prevent starving primary content panels
-        sorted_elements = self._balance_element_layout(filtered_elements, win_rect=win_rect, max_elements=max_elements)
+        sorted_elements = self._balance_element_layout(
+            filtered_elements, win_rect=win_rect, max_elements=max_elements
+        )
 
         # Count interactives
         interactive_count = sum(
-            1 for el in sorted_elements
+            1
+            for el in sorted_elements
             if el.control_type in ACTION_CONTROL_TYPES or el.control_type in INPUT_CONTROL_TYPES
         )
 
@@ -376,7 +389,6 @@ class UIDistiller:
             source=plat_src,
             duration_ms=duration_ms,
         )
-
 
     def _prune_and_filter(
         self,
@@ -503,11 +515,23 @@ class UIDistiller:
         for el in elements:
             cx, cy = el.center
             # Caption buttons (minimize, maximize, close) are preserved in content
-            if el.control_type in ("Button", "AXButton") and any(k in (el.name or "").lower() for k in ("minimize", "maximize", "close", "restore")):
+            if el.control_type in ("Button", "AXButton") and any(
+                k in (el.name or "").lower() for k in ("minimize", "maximize", "close", "restore")
+            ):
                 content_elements.append(el)
-            elif cx <= left_rail_boundary and el.control_type in ("ListItem", "TreeItem", "TabItem", "Hyperlink", "AXRow"):
+            elif cx <= left_rail_boundary and el.control_type in (
+                "ListItem",
+                "TreeItem",
+                "TabItem",
+                "Hyperlink",
+                "AXRow",
+            ):
                 left_rail_elements.append(el)
-            elif cy <= top_strip_boundary and el.control_type in ("Button", "Hyperlink", "AXButton", "AXLink") and ("bookmark" in (el.name or "").lower() or "tab" in (el.name or "").lower()):
+            elif (
+                cy <= top_strip_boundary
+                and el.control_type in ("Button", "Hyperlink", "AXButton", "AXLink")
+                and ("bookmark" in (el.name or "").lower() or "tab" in (el.name or "").lower())
+            ):
                 top_strip_elements.append(el)
             else:
                 content_elements.append(el)
@@ -550,7 +574,6 @@ class UIDistiller:
         if not elements:
             lines.append("*(No accessible UI controls detected in active window)*")
             return "\n".join(lines)
-
 
         if not group_by_type:
             # Linear spatial list
@@ -678,7 +701,7 @@ class UIDistiller:
                 stream_items.append(f"{src_tag} [{el.element_id}] {el.name}{coords}")
             if " | Buffer:" in el.name:
                 clean_buf = el.name.split(" | Buffer:", 1)[1].strip()
-                lines = [l.strip() for l in clean_buf.splitlines() if l.strip()]
+                lines = [ln.strip() for ln in clean_buf.splitlines() if ln.strip()]
                 clean_lines = " \n ".join(lines)
                 terminal_buffers.append(f"[{el.element_id}] {clean_lines}")
 
@@ -687,10 +710,7 @@ class UIDistiller:
         if stream_items:
             parts.append("STREAMS: " + " | ".join(stream_items[:4]))
 
-        info_items = [
-            f"{el.name}" for el in elements
-            if el.control_type in INFO_CONTROL_TYPES and el.name
-        ]
+        info_items = [f"{el.name}" for el in elements if el.control_type in INFO_CONTROL_TYPES and el.name]
         if info_items:
             parts.append("INFO: " + "; ".join(info_items[:25]))
 
@@ -714,7 +734,11 @@ class UIDistiller:
 
         other_items = []
         for el in elements:
-            if el.control_type not in INPUT_CONTROL_TYPES and el.control_type not in ACTION_CONTROL_TYPES and el.control_type not in INFO_CONTROL_TYPES:
+            if (
+                el.control_type not in INPUT_CONTROL_TYPES
+                and el.control_type not in ACTION_CONTROL_TYPES
+                and el.control_type not in INFO_CONTROL_TYPES
+            ):
                 if el.name and el.name != title:
                     coords = f"({el.center[0]},{el.center[1]})" if include_coordinates else ""
                     other_items.append(f"[{el.element_id}] {el.control_type} '{el.name}'{coords}")
@@ -734,6 +758,7 @@ class UIDistiller:
     ) -> str:
         """Serializes elements into structured JSON string."""
         import json
+
         payload = {
             "window": {
                 "title": title,
@@ -751,7 +776,6 @@ class UIDistiller:
                     "center": list(el.center) if include_coordinates else None,
                     "enabled": el.is_enabled,
                 }
-
                 for el in elements
             ],
         }
@@ -784,4 +808,3 @@ def distill_screen(
         force_vision=force_vision,
         fast=fast,
     )
-

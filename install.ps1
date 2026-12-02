@@ -1,4 +1,4 @@
-# Extra — Windows 10/11 Flashless Computer-Use Engine & MCP Server Installer
+﻿# Extra — Windows 10/11 Flashless Computer-Use Engine & MCP Server Installer
 # Automated zero-friction, Defender-compliant setup for AIYantra Extra:
 # 1. Verifies 64-bit Windows 10/11 environment.
 # 2. Discovers or installs Python 3.10+.
@@ -559,7 +559,7 @@ if (-not $SkipDoctor) {
 # 11. Send Anonymous Installation Success Beacon (Non-blocking, 2s timeout)
 if ($env:DO_NOT_TRACK -ne "1" -and $env:EXTRA_TELEMETRY -ne "0") {
     try {
-        $beaconBody = '{"os":"windows","arch":"' + $env:PROCESSOR_ARCHITECTURE + '","version":"0.3.5","method":"install.ps1"}'
+        $beaconBody = '{"os":"windows","arch":"' + $env:PROCESSOR_ARCHITECTURE + '","version":"0.4.3","method":"install.ps1"}'
         if (Get-Command curl.exe -ErrorAction SilentlyContinue) {
             Start-Process -FilePath "curl.exe" -ArgumentList @("-s", "-m", "2", "-X", "POST", "https://extra.yantraos.com/api/install-success", "-H", "Content-Type: application/json", "-d", $beaconBody) -WindowStyle Hidden
         } else {

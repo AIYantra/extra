@@ -1,8 +1,6 @@
-name: Publish to MCP Registry
+name: Publish to MCP Registry (Manual Recovery)
 
 on:
-  push:
-    tags: ["v*"]
   workflow_dispatch:
 
 permissions:
@@ -10,47 +8,22 @@ permissions:
 
 jobs:
   publish:
-    name: Publish to PyPI & Official MCP Registry
+    name: Publish Server Manifest to Official MCP Registry
     runs-on: ubuntu-latest
     permissions:
-      id-token: write # Required for GitHub OIDC authentication with MCP Registry
+      id-token: write
       contents: read
 
     steps:
       - name: Checkout Repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Set up Python 3.12
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.12"
-
-      - name: Build Distribution Packages
-        run: |
-          python -m pip install --upgrade pip build twine
-          python -m build
-
-      - name: Publish to PyPI
-        continue-on-error: true
-        env:
-          TWINE_USERNAME: __token__
-          TWINE_PASSWORD: ${{ secrets.PYPI_API_TOKEN }}
-        run: |
-          if [ -n "${TWINE_PASSWORD}" ]; then
-            python -m pip install --upgrade twine
-            twine upload dist/* --skip-existing || echo "::warning::PyPI upload skipped or failed"
-          else
-            echo "::notice::PYPI_API_TOKEN is not configured in repository secrets. Skipping PyPI upload."
-          fi
-
       - name: Verify PyPI Package Availability
-        env:
-          HAS_TOKEN: ${{ secrets.PYPI_API_TOKEN != '' }}
         run: |
-          python - << 'EOF'
+          python3 - << 'EOF'
           import json, os, sys, time, urllib.request
 
-          with open("server.json") as f:
+          with open("server.json", encoding="utf-8") as f:
               data = json.load(f)
 
           packages = data.get("packages", [])
@@ -61,52 +34,30 @@ jobs:
           pkg = packages[0]
           identifier = pkg.get("identifier", "extra-desktop")
           version = pkg.get("version", data.get("version", ""))
-          has_token = os.environ.get("HAS_TOKEN", "false").lower() == "true"
-
-          print(f"Checking PyPI index for {identifier}=={version}...")
           url = f"https://pypi.org/pypi/{identifier}/json"
 
-          max_attempts = 6 if has_token else 1
-          available = False
-
-          for attempt in range(1, max_attempts + 1):
+          for attempt in range(1, 7):
               try:
                   req = urllib.request.Request(url, headers={"User-Agent": "mcp-publisher-precheck"})
                   with urllib.request.urlopen(req, timeout=10) as resp:
-                      pypi_info = json.loads(resp.read().decode("utf-8"))
-                      releases = pypi_info.get("releases", {})
+                      releases = json.loads(resp.read().decode("utf-8")).get("releases", {})
                       if version in releases:
-                          print(f"Confirmed: {identifier}=={version} is published and indexed on PyPI!")
-                          available = True
-                          break
-                      else:
-                          print(f"Attempt {attempt}/{max_attempts}: version {version} not yet indexed on PyPI.")
-              except Exception as e:
-                  print(f"Attempt {attempt}/{max_attempts}: {e}")
-              if attempt < max_attempts:
+                          print(f"Confirmed: {identifier}=={version} is live on PyPI.")
+                          sys.exit(0)
+              except Exception as exc:
+                  print(f"Attempt {attempt}/6: {exc}")
+              if attempt < 6:
                   time.sleep(10)
 
-          env_file = os.environ.get("GITHUB_ENV")
-          if env_file:
-              with open(env_file, "a") as f:
-                  f.write(f"PYPI_RELEASE_READY={'true' if available else 'false'}\n")
+          print(f"::error::{identifier}=={version} is not yet live on PyPI. Publish PyPI release first.")
+          sys.exit(1)
           EOF
 
       - name: Install mcp-publisher
-        if: env.PYPI_RELEASE_READY == 'true'
         run: |
-          curl -L "https://github.com/modelcontextprotocol/registry/releases/latest/download/mcp-publisher_$(uname -s | tr '[:upper:]' '[:lower:]')_$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/').tar.gz" | tar xz mcp-publisher
+          curl -fsSL "https://github.com/modelcontextprotocol/registry/releases/latest/download/mcp-publisher_$(uname -s | tr '[:upper:]' '[:lower:]')_$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/').tar.gz" | tar xz mcp-publisher
 
-      - name: Authenticate to MCP Registry (OIDC)
-        if: env.PYPI_RELEASE_READY == 'true'
-        run: ./mcp-publisher login github-oidc
-
-      - name: Publish Server Manifest to Official MCP Registry
-        if: env.PYPI_RELEASE_READY == 'true'
-        continue-on-error: true
-        run: ./mcp-publisher publish server.json
-
-      - name: MCP Registry Deferred Notice
-        if: env.PYPI_RELEASE_READY != 'true'
+      - name: Authenticate & Publish Server Manifest (OIDC)
         run: |
-          echo "::notice title=MCP Registry Publish Deferred::Registration on the Official MCP Registry was deferred because extra-desktop v0.2.0 is not yet live on PyPI. The official MCP Registry strictly requires PyPI packages to be published before registration. Configure PYPI_API_TOKEN in GitHub repository secrets and re-run this workflow to register."
+          ./mcp-publisher login github-oidc
+          ./mcp-publisher publish server.json

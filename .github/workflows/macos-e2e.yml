@@ -1,6 +1,9 @@
 name: macOS E2E Installation Test
 
 on:
+  push:
+    tags:
+      - "v*"
   workflow_dispatch:
 
 permissions:

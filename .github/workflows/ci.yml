@@ -9,14 +9,118 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
+  static-and-ui:
+    name: Static Analysis, Secrets & Desktop UI Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Set up uv
+        uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
+        with:
+          enable-cache: true
+          python-version: "3.12"
+
+      - name: Install Dev Toolchain
+        run: uv sync --locked --extra dev
+
+      - name: Ruff Critical Error Check (Repo-Wide)
+        run: uv run --no-sync python -m ruff check src tests --select E9,F63,F7
+
+      - name: Ruff Lint & Format Check (PR Changed Python Files)
+        if: github.event_name == 'pull_request'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          mapfile -d '' -t CHANGED_PY < <(git diff -z --name-only --diff-filter=ACMRTUXB "$BASE_SHA" "$HEAD_SHA" -- '*.py')
+          if [ ${#CHANGED_PY[@]} -gt 0 ]; then
+            printf 'Checking changed Python files:\n'
+            printf ' - %s\n' "${CHANGED_PY[@]}"
+            uv run --no-sync python -m ruff check "${CHANGED_PY[@]}"
+            uv run --no-sync python -m ruff format --check "${CHANGED_PY[@]}"
+          else
+            echo "No Python files changed in this PR."
+          fi
+
+      - name: Mypy Type Check (Changed src/extra Files)
+        if: github.event_name == 'pull_request'
+        continue-on-error: true
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          mapfile -d '' -t CHANGED_SRC < <(git diff -z --name-only --diff-filter=ACMRTUXB "$BASE_SHA" "$HEAD_SHA" -- 'src/extra/*.py' 'src/extra/**/*.py')
+          if [ ${#CHANGED_SRC[@]} -gt 0 ]; then
+            uv run --no-sync python -m mypy --follow-imports=silent "${CHANGED_SRC[@]}"
+          else
+            echo "No src/extra Python files changed in this PR."
+          fi
+
+      - name: Mypy Baseline Report (Repo-Wide Advisory)
+        continue-on-error: true
+        run: uv run --no-sync python -m mypy src/extra
+
+      - name: Verify Manifest Version Parity & Syntax
+        run: uv run --no-sync python scripts/verify_manifests.py
+
+      - name: Gitleaks Secret Scan
+        run: |
+          curl -sSL "https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz" -o gitleaks.tar.gz
+          tar -xzf gitleaks.tar.gz gitleaks
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            ./gitleaks git --redact --no-banner --log-opts="${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }}"
+          else
+            ./gitleaks git --redact --no-banner --log-opts="-n 5"
+          fi
+          rm -f gitleaks gitleaks.tar.gz
+
+      - name: Python Dependency Audit (Advisory Summary)
+        continue-on-error: true
+        run: |
+          echo "### pip-audit Dependency Report" >> "$GITHUB_STEP_SUMMARY"
+          uv run --no-sync python -m pip_audit --progress-spinner off --format markdown >> "$GITHUB_STEP_SUMMARY" || true
+
+      - name: Dead Code Scan (vulture Advisory Summary)
+        continue-on-error: true
+        run: |
+          echo "### vulture Dead-Code Report (>=90% confidence)" >> "$GITHUB_STEP_SUMMARY"
+          echo '```text' >> "$GITHUB_STEP_SUMMARY"
+          uv run --no-sync python -m vulture src/extra --min-confidence 90 >> "$GITHUB_STEP_SUMMARY" || true
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Set up Node.js (Desktop Cockpit)
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: "app/package-lock.json"
+
+      - name: Typecheck, Test & Build Desktop Cockpit (app/)
+        working-directory: app
+        run: |
+          npm ci
+          npm run typecheck
+          npm test
+          npm run build
+
   test:
     name: Cross-Platform Tests (${{ matrix.os }} - Python ${{ matrix.python-version }})
+    timeout-minutes: 25
     strategy:
       fail-fast: false
-      max-parallel: 1
       matrix:
-        os: [macos-latest]
+        os: [ubuntu-latest, windows-latest, macos-latest]
         python-version: ["3.12", "3.13"]
 
     runs-on: ${{ matrix.os }}
@@ -25,11 +129,11 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Set up Python ${{ matrix.python-version }}
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      - name: Set up uv
+        uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
         with:
+          enable-cache: true
           python-version: ${{ matrix.python-version }}
-          cache: 'pip'
 
       - name: Install Linux System Dependencies
         if: runner.os == 'Linux'
@@ -39,21 +143,25 @@ jobs:
 
       - name: Install Dependencies
         shell: bash
-        run: |
-          python -m pip install --upgrade pip setuptools wheel build
-          python -m pip install -r requirements.txt pytest pytest-asyncio httpx kuzu fastembed playwright
-          python -m pip install -e .
+        run: uv sync --locked --all-extras
 
       - name: Run Extra System Doctor Diagnostics
         shell: bash
-        run: |
-          python -m extra.cli doctor || true
+        run: uv run --no-sync python -m extra.cli doctor || true
 
-      - name: Run Full Unit & Integration Test Suite
+      - name: Run Unit & Integration Test Suite
         shell: bash
         run: |
-          if [ "$RUNNER_OS" == "Linux" ]; then
-            xvfb-run python -m pytest tests -v -m "not benchmark"
+          if [ "$RUNNER_OS" = "Linux" ]; then
+            xvfb-run -a uv run --no-sync python -m pytest tests -v -m "not benchmark" --cov=extra --cov-report=term-missing:skip-covered --junitxml=test-results.xml
           else
-            python -m pytest tests -v -m "not benchmark"
+            uv run --no-sync python -m pytest tests -v -m "not benchmark" --cov=extra --cov-report=term-missing:skip-covered --junitxml=test-results.xml
           fi
+
+      - name: Upload Test Results
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: test-results-${{ matrix.os }}-py${{ matrix.python-version }}
+          path: test-results.xml
+          retention-days: 7

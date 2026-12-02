@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "extra-desktop"
-version = "0.4.2"
+version = "0.4.3"
 description = "Flashless Linux, Windows & macOS Computer-Use Engine & Model Context Protocol (MCP) Server"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -51,8 +51,12 @@ livebrowser = [
 dev = [
     "pytest>=8.0.0",
     "pytest-asyncio>=0.24.0",
+    "pytest-cov>=6.0.0",
+    "vulture>=2.14",
     "ruff>=0.6.0",
     "mypy>=1.11.0",
+    "pip-audit>=2.7.0",
+    "pre-commit>=4.0.0",
 ]
 benchmark = [
     "pytest-benchmark>=4.0.0",
@@ -82,4 +86,29 @@ markers = [
     "macos: Tests requiring macOS Quartz / Accessibility subsystems",
     "benchmark: Performance profiling and stress benchmark suites",
     "security: Security audit and vulnerability verification tests",
+    "e2e: End-to-end live desktop and installer verification tests",
 ]
+
+[tool.ruff]
+line-length = 110
+target-version = "py310"
+src = ["src", "tests", "scripts"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B"]
+ignore = [
+    "E501",  # Handled by formatter / legacy long prompt strings
+    "B008",
+    "B904",
+]
+
+[tool.ruff.lint.per-file-ignores]
+"tests/**/*.py" = ["B011", "B017"]
+"src/extra/mcp/server.py" = ["E402"]
+
+[tool.mypy]
+python_version = "3.10"
+files = ["src/extra"]
+ignore_missing_imports = true
+check_untyped_defs = false
+warn_unused_ignores = true

@@ -1,0 +1,17 @@
+{
+  "window": {
+    "hwnd": 1002,
+    "title": "yantra_workspace - Antigravity IDE",
+    "class_name": "Chrome_WidgetWin_1",
+    "process_id": 4300,
+    "process_name": "Antigravity.exe",
+    "rect": [0, 0, 1366, 768]
+  },
+  "work_surface": null,
+  "elements": [
+    {"element_id": 1, "name": "\uea60\ufffc", "automation_id": "editor-action-split", "control_type": "Button", "bounding_box": [1200, 45, 1230, 75], "center": [1215, 60]},
+    {"element_id": 2, "name": "\ueb38 Launch Profile", "automation_id": "terminal-launch-profile", "control_type": "Button", "bounding_box": [900, 520, 1020, 550], "center": [960, 535]},
+    {"element_id": 3, "name": "Terminal input", "automation_id": "xterm-input", "control_type": "Edit", "bounding_box": [420, 560, 1100, 700], "center": [760, 630]},
+    {"element_id": 4, "name": "\uea8b Terminal 2 \ufffd Ready", "automation_id": "terminal-status", "control_type": "Text", "bounding_box": [420, 520, 600, 545], "center": [510, 532]}
+  ]
+}

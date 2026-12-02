@@ -1,4 +1,4 @@
-name: Publish Extra to PyPI & GitHub Releases
+name: Publish Extra Release (PyPI, npm, MCP Registry & GitHub)
 
 on:
   push:
@@ -9,48 +9,63 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   build:
-    name: Build Universal Distribution Wheels
+    name: Verify Manifests & Build Python Distributions
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     permissions:
       contents: read
     steps:
       - name: Checkout Source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Set up Python 3.12
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      - name: Set up uv
+        uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
         with:
+          enable-cache: true
           python-version: "3.12"
 
-      - name: Install Build Tooling
+      - name: Verify Manifest & Tag Version Parity
         run: |
-          python -m pip install --upgrade pip build twine
+          if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
+            uv run --no-sync python scripts/verify_manifests.py --tag "${{ github.ref_name }}"
+          else
+            uv run --no-sync python scripts/verify_manifests.py
+          fi
 
       - name: Build sdist and universal wheel
-        run: |
-          python -m build
+        run: uv run --with build --with twine python -m build
 
       - name: Check Artifact Metadata with Twine
+        run: uv run --with twine python -m twine check dist/*
+
+      - name: Compute SHA-256 Checksums
         run: |
-          twine check dist/*
+          cd dist
+          sha256sum *.whl *.tar.gz > SHA256SUMS.txt
+          cat SHA256SUMS.txt
 
       - name: Upload Build Artifacts
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: python-package-distributions
           path: dist/
-          retention-days: 1
+          retention-days: 7
 
   test-matrix:
-    name: Cross-Platform Pre-Flight Verification
+    name: Cross-Platform Wheel Verification (${{ matrix.os }} - Py${{ matrix.python-version }})
     needs: build
+    timeout-minutes: 15
     strategy:
       fail-fast: false
       matrix:
         os: [macos-latest, windows-latest, ubuntu-latest]
-        python-version: ["3.11", "3.12"]
+        python-version: ["3.12", "3.13"]
     runs-on: ${{ matrix.os }}
     permissions:
       contents: read
@@ -58,9 +73,10 @@ jobs:
       - name: Checkout Source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Set up Python ${{ matrix.python-version }}
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+      - name: Set up uv
+        uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
         with:
+          enable-cache: true
           python-version: ${{ matrix.python-version }}
 
       - name: Download Build Artifacts
@@ -69,24 +85,21 @@ jobs:
           name: python-package-distributions
           path: dist/
 
-      - name: Install Built Wheel
+      - name: Install Built Wheel & Verify Imports
         shell: bash
         run: |
-          python -m pip install --upgrade pip
           WHEEL=$(ls dist/*.whl | head -n 1)
-          python -m pip install "${WHEEL}"
-
-      - name: Run CLI Sanity Check
-        shell: bash
-        run: |
-          extra doctor || true
+          uv venv .release-venv --python "${{ matrix.python-version }}"
+          uv pip install --python .release-venv "${WHEEL}"
+          uv run --python .release-venv python -c "import extra, extra.cli, extra.mcp.server; print('Imports OK:', extra.__version__)"
+          uv run --python .release-venv extra --version
+          uv run --python .release-venv extra doctor || true
 
   publish-pypi:
-    name: Upload to PyPI
+    name: Upload to PyPI (OIDC Trusted Publishing / Token)
     needs: [build, test-matrix]
     runs-on: ubuntu-latest
     if: startsWith(github.ref, 'refs/tags/v')
-    continue-on-error: true
     permissions:
       contents: read
       id-token: write
@@ -98,16 +111,11 @@ jobs:
           path: dist/
 
       - name: Publish to PyPI
-        env:
-          TWINE_USERNAME: __token__
-          TWINE_PASSWORD: ${{ secrets.PYPI_API_TOKEN }}
-        run: |
-          if [ -z "${TWINE_PASSWORD}" ]; then
-            echo "::warning::PYPI_API_TOKEN is not configured in repository secrets. Skipping PyPI upload."
-            exit 0
-          fi
-          python -m pip install --upgrade twine
-          twine upload dist/* --skip-existing || echo "::warning::Twine upload failed. Please verify PYPI_API_TOKEN permissions on pypi.org."
+        uses: pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086 # v1.14.3
+        with:
+          packages-dir: dist/
+          password: ${{ secrets.PYPI_API_TOKEN }}
+          skip-existing: true
 
   publish-npm:
     name: Publish to npm (Trusted Publishing)
@@ -127,10 +135,8 @@ jobs:
           node-version: "22"
           registry-url: "https://registry.npmjs.org"
 
-      - name: Upgrade npm to latest for OIDC Trusted Publishing
-        run: |
-          npm install -g npm@latest
-          npm --version
+      - name: Upgrade npm for OIDC Trusted Publishing
+        run: npm install -g npm@latest
 
       - name: Publish to npm
         run: |
@@ -141,9 +147,59 @@ jobs:
             npm publish --access public --provenance
           fi
 
+  publish-mcp:
+    name: Publish to Official MCP Registry
+    needs: [publish-pypi, publish-npm]
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/v')
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout Source
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Wait for PyPI Package Index
+        run: |
+          python3 - << 'EOF'
+          import json, sys, time, urllib.request
+
+          with open("server.json", encoding="utf-8") as f:
+              data = json.load(f)
+
+          pkg = (data.get("packages") or [{}])[0]
+          identifier = pkg.get("identifier", "extra-desktop")
+          version = pkg.get("version", data.get("version", ""))
+          url = f"https://pypi.org/pypi/{identifier}/json"
+
+          for attempt in range(1, 13):
+              try:
+                  req = urllib.request.Request(url, headers={"User-Agent": "extra-mcp-release"})
+                  with urllib.request.urlopen(req, timeout=10) as resp:
+                      releases = json.loads(resp.read().decode("utf-8")).get("releases", {})
+                      if version in releases:
+                          print(f"Confirmed {identifier}=={version} is live on PyPI.")
+                          sys.exit(0)
+              except Exception as exc:
+                  print(f"Attempt {attempt}/12: {exc}")
+              time.sleep(10)
+
+          print(f"::error::{identifier}=={version} did not appear on PyPI within 120s.")
+          sys.exit(1)
+          EOF
+
+      - name: Install mcp-publisher
+        run: |
+          curl -fsSL "https://github.com/modelcontextprotocol/registry/releases/latest/download/mcp-publisher_$(uname -s | tr '[:upper:]' '[:lower:]')_$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/').tar.gz" | tar xz mcp-publisher
+
+      - name: Authenticate & Publish to MCP Registry (OIDC)
+        run: |
+          ./mcp-publisher login github-oidc
+          ./mcp-publisher publish server.json
+
   release-github:
     name: Create GitHub Release
-    needs: [build, test-matrix]
+    needs: [build, publish-pypi, publish-npm]
     runs-on: ubuntu-latest
     if: startsWith(github.ref, 'refs/tags/v')
     permissions:
@@ -159,7 +215,7 @@ jobs:
           path: dist/
 
       - name: Create Release
-        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
+        uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:
           files: dist/*
           generate_release_notes: true
