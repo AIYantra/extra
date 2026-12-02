@@ -63,6 +63,7 @@ export const useAuthStore = create<AuthStoreState>()(
       },
 
       setLocalOffline: async (enabled: boolean) => {
+        const prevOffline = get().isLocalOfflineMode;
         const currentToken = get().token || authClient.getLocalToken() || "";
         const currentUser = get().user || authClient.getLocalCachedUser();
         const currentRelayToken = get().relayToken || currentUser?.relay_token || "";
@@ -75,14 +76,22 @@ export const useAuthStore = create<AuthStoreState>()(
         });
 
         if (enabled) {
-          // Sever outbound WebSocket tunnel immediately
-          await extraDataService.stopRelay().catch(() => {});
+          // Sever outbound WebSocket tunnel immediately and verify durable persistence
+          const stoppedOk = await extraDataService.stopRelay().catch(() => false);
+          if (!stoppedOk) {
+            set({ isLocalOfflineMode: prevOffline });
+            throw new Error("Could not verify clean relay shutdown and offline persistence.");
+          }
           if (currentUser) {
             authClient.syncToLocalDaemon(currentToken, currentUser, true).catch(() => {});
           }
         } else {
           // Reconnect outbound WebSocket tunnel
-          await extraDataService.startRelay(currentRelayToken || undefined).catch(() => {});
+          const startRes = await extraDataService.startRelay(currentRelayToken || undefined).catch(() => ({ success: false }));
+          if (!startRes.success) {
+            set({ isLocalOfflineMode: prevOffline });
+            throw new Error((startRes as { error?: string }).error || "Could not start Cloud Relay.");
+          }
           if (currentUser) {
             authClient.syncToLocalDaemon(currentToken, currentUser, false).catch(() => {});
           }

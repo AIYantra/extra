@@ -1,3 +1,48 @@
+# Extra Release Notes — v0.4.3
+
+**Release Date:** December 2, 2026  
+**Release Title:** Cloud Relay Lifecycle Hardening, Cockpit Persistence, CLI-Hub Safety & OAuth 2.1 Compatibility  
+**Target Systems:** Windows 10/11 (x64 / ARM64), macOS 12.3+ (Apple Silicon / Intel), Linux (KDE Plasma, GNOME, wlroots, X11)
+
+---
+
+## 1. Executive Summary & Major Milestones (v0.4.3)
+
+Version 0.4.3 strengthens the reliability, security, and state synchronization of the Extra desktop engine, companion cockpit, and remote relay client. It resolves race conditions during relay shutdown and token updates, ensures offline/air-gapped preferences persist accurately across restarts and UI controls, moves blocking tool execution and screenshot uploads off the relay event loop, locks CLI-Hub installations to canonical package names, and tightens OAuth 2.1 / PKCE S256 compatibility for remote ChatGPT and Claude connectors.
+
+---
+
+## 2. Key Highlights & Enhancements
+
+### 1. Relay Lifecycle & Non-Blocking Execution (`src/extra/relay/manager.py`, `src/extra/relay/client.py`)
+- **Clean Shutdown & Token Continuity:** Fixed `RelayManager.start()` so updated passkeys and device names are applied cleanly after waiting for an active `stopping` worker to exit, and removed unsafe `loop.stop()` calls during event-loop teardown.
+- **Non-Blocking Tool & Media Pipeline:** Offloaded synchronous tool calls, thumbnail generation, and screenshot uploads in `execute_local_tool()` via `asyncio.to_thread`, keeping the WebSocket heartbeat and cancellation listener responsive during long desktop actions.
+- **Socket Continuity & Atomic Config Saves:** Routed delayed task responses through the currently active WebSocket connection across reconnects, prevented concurrent temp-file collisions in `save_extra_config()`, and sanitized action IDs on media uploads.
+
+### 2. Sovereign Offline Persistence & Cockpit State Sync (`src/extra/mcp/server.py`, `app/`)
+- **Accurate Offline & Shutdown Telemetry:** `_config_sync_endpoint`, `/api/relay/start`, `/api/relay/stop`, and `app/run_app.py` now surface exact `session_stopped`, `persisted`, and transitional relay states (`stopping`, `connecting`, `reconnecting`, `disabled`) instead of masking failed shutdowns or disk write errors.
+- **Dashboard & Auth Store Alignment:** Updated `extraDataService.ts`, `useAuthStore.ts`, `DashboardTopBar.tsx`, `IntegrationsView.tsx`, and `SettingsView.tsx` to roll back optimistic offline switches if persistence fails and display accurate transitional relay badges.
+
+### 3. Supply-Chain Hardening in CLI-Hub Installer (`src/extra/fastpath/cli_hub.py`)
+- **Strict Package Allowlisting:** Replaced flag-prefix denylisting in `build_safe_install_cmd()` with strict canonical package validation (`^[A-Za-z0-9][A-Za-z0-9._-]*(?:==[A-Za-z0-9._-]+)?$`), blocking untrusted PEP 508 direct URL specs (`@ https://...`), local path injections, and arbitrary pip flags.
+
+### 4. Remote Connector & Installer Parity (`install.sh`, `install.ps1`, `.github/workflows/ci.yml`)
+- **OAuth 2.1 S256 & Connection Reliability:** Improved edge connector reliability with strict PKCE `S256` compatibility, duplicate in-flight action protection, and pre-execution cancellation support (`extra_cancel`).
+- **Automated Verification & Manifest Sync:** Expanded security, relay lifecycle, and cockpit test coverage (`tests/unit/test_sanitizers_security.py`, `tests/test_relay_and_autostart.py`) alongside automated manifest parity checks (`scripts/verify_manifests.py`) and safe CI diff linting.
+
+---
+
+## 3. Problem / Root-Cause / Solution Matrix
+
+| Component | Problem | Root Cause | Permanent Solution |
+| :--- | :--- | :--- | :--- |
+| **Relay Lifecycle (`manager.py`)** | Starting the relay with a new token while a prior worker was stopping dropped the new token; teardown could raise event-loop stop errors. | Token parsing lived inside the `else:` branch when `status == "stopping"`, and `_stop_locked()` called `loop.stop()` mid-await. | Awaited worker join cleanly before parsing tokens/config, eliminated `loop.stop()`, and shortened idle wait loops for sub-second shutdown. |
+| **Relay Client (`client.py`)** | Synchronous desktop actions or screenshot uploads stalled heartbeats and cancel frames; concurrent config saves shared a single `.tmp` path. | Sync executors and HTTP uploads ran directly on the async event loop, and `save_extra_config()` wrote to fixed `.tmp` filenames. | Wrapped sync execution and uploads in `asyncio.to_thread()`, tracked the active WebSocket across reconnects, and used unique per-PID atomic temp paths. |
+| **Offline Mode & UI (`server.py`, `run_app.py`, `app/`)** | Toggling offline mode could display disconnected UI even when config persistence or worker shutdown returned `202`/`500`. | Local HTTP wrappers and frontend helpers collapsed partial shutdowns and write failures into boolean `true`. | Propagated structured `session_stopped`/`persisted` responses and rolled back UI offline state whenever persistence fails. |
+| **CLI-Hub (`cli_hub.py`)** | Untrusted registry `install_cmd` metadata could slip PEP 508 `@ URL` specs or unhandled pip flags past prefix denylisting. | Denylist filtering stripped known flags rather than validating package identifiers. | Switched to a strict canonical package regex allowlist with safe fallback to `cli-anything-<name>`. |
+
+---
+
 # Extra Release Notes — v0.4.2
 
 **Release Date:** November 29, 2026  

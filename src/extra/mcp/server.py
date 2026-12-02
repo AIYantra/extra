@@ -149,7 +149,7 @@ logger = logging.getLogger("extra.mcp")
 try:
     from extra import __version__ as _EXTRA_VERSION
 except ImportError:
-    _EXTRA_VERSION = "0.4.2"
+    _EXTRA_VERSION = "0.4.3"
 
 
 
@@ -6123,15 +6123,16 @@ async def _config_sync_endpoint(request: Any) -> Any:
 
         # Reactive Relay Lifecycle Hook: Auto-start or stop relay based on credentials
         relay_token = data.get("relay_token")
-        is_local = data.get("is_local_mode", False)
+        is_local = bool(data.get("is_local_mode", False))
         relay_ok = True
         try:
             from extra.relay.manager import RelayManager
             mgr = RelayManager.get_instance()
-            if relay_token and not is_local:
+            if is_local:
+                outcome = mgr.set_offline_mode_detailed()
+                relay_ok = bool(outcome.get("session_stopped") and outcome.get("persisted"))
+            elif relay_token:
                 relay_ok = mgr.start(relay_token)
-            elif is_local:
-                relay_ok = mgr.stop()
         except Exception:
             relay_ok = False
 
@@ -6190,21 +6191,23 @@ async def _relay_start_endpoint(request: Any) -> Any:
                 pass
 
         try:
+            from extra.relay.client import save_extra_config
             cfg_path = Path.home() / ".extra" / "config.json"
             cfg_data = {}
             if cfg_path.exists():
                 with open(cfg_path, "r", encoding="utf-8") as f:
                     cfg_data = json.load(f)
             cfg_data["is_local_mode"] = False
-            cfg_path.parent.mkdir(parents=True, exist_ok=True)
-            with open(cfg_path, "w", encoding="utf-8") as f:
-                json.dump(cfg_data, f, indent=2)
-        except Exception:
-            pass
+            save_extra_config(cfg_path, cfg_data)
+        except Exception as cfg_err:
+            logger.warning("Failed persisting online mode in /api/relay/start: %s", cfg_err)
 
         from extra.relay.manager import RelayManager
-        success = RelayManager.get_instance().start(token=token, force=True)
-        return JSONResponse({"success": success, "status": RelayManager.get_instance().get_status()})
+        mgr = RelayManager.get_instance()
+        success = mgr.start(token=token, force=True)
+        status_snapshot = mgr.get_status()
+        status_code = 200 if success else (409 if status_snapshot.get("stopping") else 400)
+        return JSONResponse({"success": success, "status": status_snapshot, "error": status_snapshot.get("last_error")}, status_code=status_code)
     except Exception as e:
         return JSONResponse({"success": False, "error": str(e)}, status_code=500)
 

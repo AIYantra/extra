@@ -722,7 +722,7 @@ export class ExtraDataService {
     };
   }
 
-  async startRelay(relayToken?: string): Promise<{ success: boolean; status?: LiveRelayStatus }> {
+  async startRelay(relayToken?: string): Promise<{ success: boolean; status?: LiveRelayStatus; error?: string }> {
     try {
       const payloadObj = relayToken && typeof relayToken === "string" && relayToken.trim()
         ? { relay_token: relayToken.trim() }
@@ -744,36 +744,59 @@ export class ExtraDataService {
           headers,
           body: payload,
         });
-        if (!res || !res.ok) {
+        if (!res) {
           res = resLocal;
         }
       } catch {}
 
-      if (res && res.ok) {
+      if (res) {
         const cType = res.headers.get("content-type") || "";
         if (cType.includes("application/json") || cType.includes("json")) {
-          return await res.json();
+          const parsed = await res.json();
+          return {
+            success: res.ok && parsed?.success !== false,
+            status: parsed?.status,
+            error: parsed?.error,
+          };
         }
+        return { success: res.ok };
       }
-      return { success: true };
+      return { success: false, error: "Relay control plane unreachable" };
     } catch (e) {
       console.warn("[ExtraDataService] startRelay error:", e);
     }
-    return { success: false };
+    return { success: false, error: "Failed to start Cloud Relay" };
   }
 
   async stopRelay(): Promise<boolean> {
     try {
       const headers = await telemetryClient.authHeaders({ "Content-Type": "application/json", Accept: "application/json" });
-      let ok = false;
+      const checkStopResp = async (r: Response | null): Promise<{ ok: boolean; handled: boolean }> => {
+        if (!r) return { ok: false, handled: false };
+        const cType = r.headers.get("content-type") || "";
+        if (cType.includes("application/json") || cType.includes("json")) {
+          try {
+            const parsed = await r.json();
+            const isOk = r.status === 200 && parsed?.success !== false && parsed?.persisted !== false && parsed?.session_stopped !== false;
+            return { ok: isOk, handled: true };
+          } catch {}
+        }
+        return { ok: r.status === 200, handled: r.status === 200 };
+      };
+
+      let daemonResult = { ok: false, handled: false };
       try {
         const res = await fetch("http://127.0.0.1:8000/api/relay/stop", {
           method: "POST",
           headers,
           body: JSON.stringify({}),
         });
-        if (res.ok) ok = true;
+        daemonResult = await checkStopResp(res);
       } catch {}
+
+      if (daemonResult.handled) {
+        if (!daemonResult.ok) return false;
+      }
 
       try {
         const res2 = await fetch(`${API_BASE}/api/extra/relay/stop`, {
@@ -781,10 +804,11 @@ export class ExtraDataService {
           headers,
           body: JSON.stringify({}),
         });
-        if (res2.ok) ok = true;
+        const localResult = await checkStopResp(res2);
+        return daemonResult.handled ? daemonResult.ok && localResult.ok : localResult.ok;
       } catch {}
 
-      return ok;
+      return daemonResult.ok;
     } catch (e) {
       return false;
     }

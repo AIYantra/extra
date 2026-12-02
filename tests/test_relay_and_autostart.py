@@ -116,6 +116,22 @@ class TestRelayManager(unittest.TestCase):
             self.assertFalse(final_st["running"])
             self.assertEqual(final_st["status"], "stopped")
 
+            # Starting again with a new token after stop completes applies the new token cleanly
+            release_evt.clear()
+            started_evt.clear()
+            seen_tokens = []
+
+            async def _capture_loop(**kwargs):
+                seen_tokens.append(kwargs.get("token"))
+                release_evt.set()
+                await asyncio.sleep(0)
+
+            with patch("extra.relay.manager.run_relay_loop", side_effect=_capture_loop):
+                self.assertTrue(mgr.start(token="extra_rel_fresh_token_after_stop"))
+                self.assertTrue(release_evt.wait(timeout=2.0))
+                mgr.stop(timeout=1.0)
+            self.assertEqual(seen_tokens, ["extra_rel_fresh_token_after_stop"])
+
     def test_offline_persistence_failure_propagated_and_survives_restart_once_retried(self):
         """A03: Failed config save stops current session, returns HTTP 500 persisted=False, and stays offline after retry."""
         import json

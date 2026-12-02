@@ -132,11 +132,6 @@ class RelayManager:
             self._status = "disabled" if self._offline_requested else "stopped"
             self._running = False
         self._stop_event.set()
-        if self._loop and self._loop.is_running():
-            try:
-                self._loop.call_soon_threadsafe(self._loop.stop)
-            except Exception:
-                pass
 
     def start(
         self, token: Optional[str] = None, device_name: Optional[str] = None, force: bool = False
@@ -153,66 +148,79 @@ class RelayManager:
                 self._last_error = "No relay passkey configured. Please sign in to connect to Cloud Hub."
             return False
 
+        clean_token = token.strip() if (token and isinstance(token, str) and token.strip()) else None
         old_thread: Optional[threading.Thread] = None
         with self._lock:
+            self._offline_persisted = None
             if self._status == "stopping" and self._thread_is_alive(self._thread):
                 old_thread = self._thread
-            else:
-                clean_token = token.strip() if (token and isinstance(token, str) and token.strip()) else None
-                token_changed = (
-                    clean_token is not None and self._token is not None and clean_token != self._token
+
+        if (
+            old_thread is not None
+            and self._thread_is_alive(old_thread)
+            and threading.current_thread() != old_thread
+        ):
+            try:
+                old_thread.join(timeout=self._join_timeout)
+            except Exception:
+                pass
+
+        old_thread = None
+        with self._lock:
+            if self._thread_is_alive(self._thread) and self._status == "stopping":
+                self._status = "stopping"
+                self._running = True
+                self._last_error = "Previous relay worker is still stopping; cannot start overlapping worker."
+                logger.warning("Refusing RelayManager.start(): previous worker thread has not exited yet.")
+                return False
+
+            token_changed = clean_token is not None and self._token is not None and clean_token != self._token
+            if clean_token:
+                self._token = clean_token
+            elif not self._token or not self._token.strip():
+                # Try reading from config.json
+                try:
+                    cfg_path = Path.home() / ".extra" / "config.json"
+                    if cfg_path.exists():
+                        with open(cfg_path, "r", encoding="utf-8") as f:
+                            disk_data = json.load(f)
+                            if disk_data.get("is_local_mode", False) and not force:
+                                logger.info("Local air-gapped mode active; cloud relay start rejected.")
+                                self._status = "disabled"
+                                return False
+                            t_disk = disk_data.get("relay_token")
+                            if t_disk and isinstance(t_disk, str) and t_disk.strip():
+                                self._token = t_disk.strip()
+                except Exception:
+                    pass
+
+            if not self._token or self._token == "anonymous":
+                self._status = "stopped"
+                self._last_error = "No relay passkey configured. Please sign in to connect to Cloud Hub."
+                return False
+
+            if device_name:
+                self._device_name = device_name
+
+            is_active = bool(self._running and self._thread_is_alive(self._thread))
+
+            # Idempotency guard: Reuse healthy active tunnel with unchanged token
+            if is_active and not token_changed and not force and self._status in ("connecting", "connected"):
+                logger.info(
+                    "RelayManager already active and healthy (status=%s). Reusing connection.",
+                    self._status,
                 )
-                if clean_token:
-                    self._token = clean_token
-                elif not self._token or not self._token.strip():
-                    # Try reading from config.json
-                    try:
-                        cfg_path = Path.home() / ".extra" / "config.json"
-                        if cfg_path.exists():
-                            with open(cfg_path, "r", encoding="utf-8") as f:
-                                disk_data = json.load(f)
-                                if disk_data.get("is_local_mode", False) and not force:
-                                    logger.info("Local air-gapped mode active; cloud relay start rejected.")
-                                    self._status = "disabled"
-                                    return False
-                                t_disk = disk_data.get("relay_token")
-                                if t_disk and isinstance(t_disk, str) and t_disk.strip():
-                                    self._token = t_disk.strip()
-                    except Exception:
-                        pass
+                return True
 
-                if not self._token or self._token == "anonymous":
-                    self._status = "stopped"
-                    self._last_error = "No relay passkey configured. Please sign in to connect to Cloud Hub."
-                    return False
-
-                if device_name:
-                    self._device_name = device_name
-
-                is_active = bool(self._running and self._thread_is_alive(self._thread))
-
-                # Idempotency guard: Reuse healthy active tunnel with unchanged token
-                if (
-                    is_active
-                    and not token_changed
-                    and not force
-                    and self._status in ("connecting", "connected")
-                ):
-                    logger.info(
-                        "RelayManager already active and healthy (status=%s). Reusing connection.",
-                        self._status,
-                    )
-                    return True
-
-                if is_active:
-                    logger.info(
-                        "RelayManager restarting tunnel (token_changed=%s, status=%s)...",
-                        token_changed,
-                        self._status,
-                    )
-                    self._offline_requested = False
-                    self._stop_locked()
-                    old_thread = self._thread
+            if is_active:
+                logger.info(
+                    "RelayManager restarting tunnel (token_changed=%s, status=%s)...",
+                    token_changed,
+                    self._status,
+                )
+                self._offline_requested = False
+                self._stop_locked()
+                old_thread = self._thread
 
         if (
             old_thread is not None
@@ -431,7 +439,7 @@ class RelayManager:
             # Health probe against HTTPS endpoint
             req = urllib.request.Request(
                 "https://extra.yantraos.com/health",
-                headers={"User-Agent": "Extra-Desktop/0.4.2"},
+                headers={"User-Agent": "Extra-Desktop/0.4.3"},
             )
             with urllib.request.urlopen(req, timeout=4.0) as resp:
                 elapsed_ms = round((time.perf_counter() - start) * 1000, 1)

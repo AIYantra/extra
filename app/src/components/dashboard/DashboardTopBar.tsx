@@ -264,12 +264,14 @@ export function DashboardTopBar({
               </span>
               <span
                 className={`text-[10px] font-mono px-1.5 py-0.5 rounded border ${
-                  isLocalOfflineMode || (!relayStatus?.connected && relayStatus?.status === "stopped")
+                  isLocalOfflineMode ||
+                  relayStatus?.status === "disabled" ||
+                  (!relayStatus?.connected && relayStatus?.status === "stopped")
                     ? "bg-zinc-100 text-zinc-600 border-zinc-200"
                     : "bg-[#f8f9fb] text-[#525866] border-[#dfe4eb]"
                 }`}
               >
-                {isLocalOfflineMode ? "offline" : (user.plan || "Free")}
+                {isLocalOfflineMode || relayStatus?.status === "disabled" ? "offline" : (user.plan || "Free")}
               </span>
               <ChevronDown className="size-3 text-[#868c98]" />
             </button>
@@ -309,10 +311,10 @@ export function DashboardTopBar({
                         <span className="size-1.5 rounded-full bg-amber-500 animate-pulse" />
                         Stopping...
                       </span>
-                    ) : relayStatus?.status === "connecting" && !isLocalOfflineMode ? (
+                    ) : (relayStatus?.status === "connecting" || relayStatus?.status === "reconnecting") && !isLocalOfflineMode ? (
                       <span className="inline-flex items-center gap-1 font-medium text-amber-600">
                         <span className="size-1.5 rounded-full bg-amber-500 animate-pulse" />
-                        Connecting...
+                        {relayStatus?.status === "reconnecting" ? "Reconnecting..." : "Connecting..."}
                       </span>
                     ) : (
                       <span className="inline-flex items-center gap-1 font-medium text-[#525866]">
@@ -358,7 +360,7 @@ export function DashboardTopBar({
                       <span>Software Updates</span>
                     </span>
                     <span className="text-[10px] font-mono text-[#868c98]">
-                      {installedVersionLabel || "v0.4.2"}
+                      {installedVersionLabel || "v0.4.3"}
                     </span>
                   </button>
                   <button

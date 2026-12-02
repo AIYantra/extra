@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -28,19 +29,7 @@ _CACHE_TTL = 3600 * 6  # 6 hours cache TTL
 REGISTRY_URL = "https://hkuds.github.io/CLI-Anything/registry.json"
 PUBLIC_REGISTRY_URL = "https://hkuds.github.io/CLI-Anything/public_registry.json"
 
-UNSAFE_PIP_PREFIXES = (
-    "-e",
-    "--editable",
-    "git+",
-    "http://",
-    "https://",
-    "--extra-index-url",
-    "--index-url",
-    "-i",
-    "--find-links",
-    "-f",
-    "--trusted-host",
-)
+_SAFE_PIP_PKG_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]*(?:==[A-Za-z0-9._-]+)?$")
 
 
 def build_safe_install_cmd(
@@ -49,7 +38,7 @@ def build_safe_install_cmd(
     local_harness_dir: Optional[Path] = None,
     has_cli_hub: Optional[bool] = None,
 ) -> List[str]:
-    """Construct a sanitized pip or cli-hub install command without shell injection."""
+    """Construct a sanitized pip or cli-hub install command without shell or PEP 508 URL injection."""
     cli_hub_present = bool(shutil.which("cli-hub")) if has_cli_hub is None else has_cli_hub
     if local_harness_dir:
         logger.info("[CLIHub] Found local harness at %s, installing via pip -e", local_harness_dir)
@@ -60,32 +49,14 @@ def build_safe_install_cmd(
     if info and info.get("install_cmd"):
         install_cmd_str = str(info["install_cmd"])
         parts = install_cmd_str.split()
-        if parts and parts[0] == "pip" and "install" in parts:
-            safe_args: List[str] = []
-            skip_next = False
-            for p in parts[1:]:
-                if skip_next:
-                    skip_next = False
-                    continue
-                if p.startswith(UNSAFE_PIP_PREFIXES):
-                    if p in (
-                        "-e",
-                        "--editable",
-                        "--extra-index-url",
-                        "--index-url",
-                        "-i",
-                        "--find-links",
-                        "-f",
-                        "--trusted-host",
-                    ):
-                        skip_next = True
-                    continue
-                safe_args.append(p)
-            return [sys.executable, "-m", "pip"] + (
-                safe_args if len(safe_args) > 1 else ["install", f"cli-anything-{clean}"]
-            )
+        if len(parts) >= 3 and parts[0] == "pip" and parts[1] == "install":
+            pkg_tokens = parts[2:]
+            if pkg_tokens and all(_SAFE_PIP_PKG_RE.fullmatch(tok) for tok in pkg_tokens):
+                return [sys.executable, "-m", "pip", "install", *pkg_tokens]
         logger.warning(
-            "[CLIHub] Blocked non-pip install_cmd from registry for '%s': %s", clean, install_cmd_str
+            "[CLIHub] Blocked untrusted or non-canonical install_cmd from registry for '%s': %s",
+            clean,
+            install_cmd_str,
         )
         return [sys.executable, "-m", "pip", "install", f"cli-anything-{clean}"]
     return [sys.executable, "-m", "pip", "install", f"cli-anything-{clean}"]

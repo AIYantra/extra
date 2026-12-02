@@ -43,12 +43,12 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
-          CHANGED_PY=$(git diff --name-only --diff-filter=ACMRTUXB "$BASE_SHA" "$HEAD_SHA" -- '*.py')
-          if [ -n "$CHANGED_PY" ]; then
-            echo "Checking changed Python files:"
-            echo "$CHANGED_PY"
-            uv run --no-sync python -m ruff check $CHANGED_PY
-            uv run --no-sync python -m ruff format --check $CHANGED_PY
+          mapfile -d '' -t CHANGED_PY < <(git diff -z --name-only --diff-filter=ACMRTUXB "$BASE_SHA" "$HEAD_SHA" -- '*.py')
+          if [ ${#CHANGED_PY[@]} -gt 0 ]; then
+            printf 'Checking changed Python files:\n'
+            printf ' - %s\n' "${CHANGED_PY[@]}"
+            uv run --no-sync python -m ruff check "${CHANGED_PY[@]}"
+            uv run --no-sync python -m ruff format --check "${CHANGED_PY[@]}"
           else
             echo "No Python files changed in this PR."
           fi
@@ -59,9 +59,9 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
-          CHANGED_SRC=$(git diff --name-only --diff-filter=ACMRTUXB "$BASE_SHA" "$HEAD_SHA" -- 'src/extra/*.py' 'src/extra/**/*.py')
-          if [ -n "$CHANGED_SRC" ]; then
-            uv run --no-sync python -m mypy --follow-imports=silent $CHANGED_SRC
+          mapfile -d '' -t CHANGED_SRC < <(git diff -z --name-only --diff-filter=ACMRTUXB "$BASE_SHA" "$HEAD_SHA" -- 'src/extra/*.py' 'src/extra/**/*.py')
+          if [ ${#CHANGED_SRC[@]} -gt 0 ]; then
+            uv run --no-sync python -m mypy --follow-imports=silent "${CHANGED_SRC[@]}"
           else
             echo "No src/extra Python files changed in this PR."
           fi

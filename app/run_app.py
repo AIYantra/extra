@@ -2477,6 +2477,7 @@ def get_cloud_relay_info():
         "running": _RELAY_RUNNING,
         "status": "connected" if _RELAY_RUNNING else ("disabled" if is_local else "stopped"),
         "connected": _RELAY_RUNNING,
+        "stopping": False,
         "token_configured": bool(active_token),
         "device_name": f"{socket.gethostname()} (Windows)",
         "active_relay": _RELAY_RUNNING,
@@ -3096,43 +3097,72 @@ class SPAHandler(SimpleHTTPRequestHandler):
                             r_tok = json.load(f).get("relay_token")
                 except Exception:
                     pass
-            if r_tok:
-                start_background_relay(r_tok)
+            if not r_tok or not str(r_tok).strip():
+                return self._send_json({"success": False, "error": "No relay token found"}, 400)
+
+            try:
+                from extra.relay.client import save_extra_config
+                cfg_path = Path.home() / ".extra" / "config.json"
+                cfg_data = {}
+                if cfg_path.exists():
+                    with open(cfg_path, "r", encoding="utf-8") as f:
+                        cfg_data = json.load(f)
+                cfg_data["is_local_mode"] = False
+                save_extra_config(cfg_path, cfg_data)
+            except Exception as ce:
+                return self._send_json({"success": False, "error": f"Failed to persist online mode: {ce}"}, 500)
+
+            daemon_status = None
+            try:
+                start_req = urllib.request.Request(
+                    "http://127.0.0.1:8000/api/relay/start",
+                    data=json.dumps({"relay_token": r_tok}).encode("utf-8"),
+                    headers={"Content-Type": "application/json", "Authorization": f"Bearer {EXTRA_LOOPBACK_TOKEN}"},
+                )
+                with urllib.request.urlopen(start_req, timeout=2.5) as resp:
+                    daemon_body = json.loads(resp.read().decode("utf-8"))
+                    if not daemon_body.get("success", False):
+                        return self._send_json(daemon_body, 409)
+                    daemon_status = daemon_body
+            except urllib.error.HTTPError as he:
                 try:
-                    start_req = urllib.request.Request(
-                        "http://127.0.0.1:8000/api/relay/start",
-                        data=json.dumps({"relay_token": r_tok}).encode("utf-8"),
-                        headers={"Content-Type": "application/json", "Authorization": f"Bearer {EXTRA_LOOPBACK_TOKEN}"}
-                    )
-                    urllib.request.urlopen(start_req, timeout=1.5)
+                    err_body = json.loads(he.read().decode("utf-8"))
                 except Exception:
-                    pass
-                try:
-                    cfg_path = Path.home() / ".extra" / "config.json"
-                    cfg_data = {}
-                    if cfg_path.exists():
-                        with open(cfg_path, "r", encoding="utf-8") as f:
-                            cfg_data = json.load(f)
-                    cfg_data["is_local_mode"] = False
-                    cfg_path.parent.mkdir(parents=True, exist_ok=True)
-                    with open(cfg_path, "w", encoding="utf-8") as f:
-                        json.dump(cfg_data, f, indent=2)
-                except Exception:
-                    pass
-                return self._send_json({"success": True, "status": "connected" if _RELAY_RUNNING else "connecting"})
-            return self._send_json({"success": False, "error": "No relay token found"}, 400)
+                    err_body = {"success": False, "error": str(he)}
+                return self._send_json(err_body, he.code)
+            except Exception:
+                pass
+
+            start_background_relay(r_tok)
+            if daemon_status is not None:
+                return self._send_json(daemon_status)
+            return self._send_json({"success": True, "status": "connected" if _RELAY_RUNNING else "connecting"})
 
         elif clean_path in ("/api/extra/relay/stop", "/api/relay/stop"):
             stop_background_relay()
+            daemon_resp = None
+            daemon_code = None
             try:
                 stop_req = urllib.request.Request(
                     "http://127.0.0.1:8000/api/relay/stop",
                     data=b"{}",
-                    headers={"Content-Type": "application/json", "Authorization": f"Bearer {EXTRA_LOOPBACK_TOKEN}"}
+                    headers={"Content-Type": "application/json", "Authorization": f"Bearer {EXTRA_LOOPBACK_TOKEN}"},
                 )
-                urllib.request.urlopen(stop_req, timeout=1.5)
+                with urllib.request.urlopen(stop_req, timeout=3.0) as resp:
+                    daemon_code = resp.status
+                    daemon_resp = json.loads(resp.read().decode("utf-8"))
+            except urllib.error.HTTPError as he:
+                daemon_code = he.code
+                try:
+                    daemon_resp = json.loads(he.read().decode("utf-8"))
+                except Exception:
+                    daemon_resp = {"success": False, "session_stopped": False, "persisted": False, "error": str(he)}
             except Exception:
-                pass
+                daemon_resp = None
+
+            if daemon_resp is not None:
+                return self._send_json(daemon_resp, daemon_code or 200)
+
             persisted = False
             save_err = None
             try:

@@ -10,6 +10,7 @@ import json
 import logging
 import os
 import platform
+import re
 import secrets
 import socket
 import sys
@@ -22,6 +23,7 @@ logger = logging.getLogger("extra.relay")
 
 DEFAULT_RELAY_URL = "wss://rf4v1b6vul.execute-api.ap-south-1.amazonaws.com/prod"
 ACTION_DEDUP_TTL_SEC = 86400.0
+_SAFE_ACTION_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 
 
 def _account_scope_for_token(token: Optional[str]) -> str:
@@ -179,16 +181,24 @@ def save_extra_config(cfg_path, cfg_data: Dict[str, Any]) -> None:
         except Exception:
             pass
     payload = json.dumps(cfg_data, indent=2)
-    tmp_path = target.with_suffix(".tmp")
-    if is_posix:
-        fd = os.open(str(tmp_path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w", encoding="utf-8") as f:
-            f.write(payload)
-        os.chmod(tmp_path, 0o600)
-    else:
-        with open(tmp_path, "w", encoding="utf-8") as f:
-            f.write(payload)
-    os.replace(tmp_path, target)
+    tmp_path = target.with_name(f".{target.name}.{os.getpid()}.{secrets.token_hex(6)}.tmp")
+    try:
+        if is_posix:
+            fd = os.open(str(tmp_path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(payload)
+            os.chmod(tmp_path, 0o600)
+        else:
+            with open(tmp_path, "w", encoding="utf-8") as f:
+                f.write(payload)
+        os.replace(tmp_path, target)
+    except Exception:
+        if tmp_path.exists():
+            try:
+                tmp_path.unlink()
+            except Exception:
+                pass
+        raise
 
 
 def get_persistent_device_id() -> str:
@@ -327,7 +337,7 @@ async def execute_local_tool(
             if asyncio.iscoroutinefunction(_CUSTOM_TOOL_EXECUTOR):
                 res = await _CUSTOM_TOOL_EXECUTOR(tool_name, safe_args)
             else:
-                res = _CUSTOM_TOOL_EXECUTOR(tool_name, safe_args)
+                res = await asyncio.to_thread(_CUSTOM_TOOL_EXECUTOR, tool_name, safe_args)
             outcome = {"success": True, "result": res}
         else:
             # 2. Lazy fallback to extra.mcp.server
@@ -347,11 +357,11 @@ async def execute_local_tool(
                 valid_params = set(sig.parameters.keys())
                 safe_args = {k: v for k, v in safe_args.items() if k in valid_params}
 
-            # Handle async vs sync tool calls
+            # Handle async vs sync tool calls without blocking the relay event loop
             if asyncio.iscoroutinefunction(tool_func):
                 res = await tool_func(**safe_args)
             else:
-                res = tool_func(**safe_args)
+                res = await asyncio.to_thread(tool_func, **safe_args)
 
             outcome = {"success": True, "result": res}
 
@@ -362,9 +372,14 @@ async def execute_local_tool(
         if tool_name == "extra_screenshot" and isinstance(outcome.get("result"), dict):
             inner_res = outcome["result"]
             fp = inner_res.get("file_path")
-            act_id = action_id or f"act_{secrets.token_hex(16)}"
-            uploaded = False
-            if fp and os.path.exists(fp):
+            raw_act_id = str(action_id or "")
+            act_id = (
+                raw_act_id if _SAFE_ACTION_ID_RE.fullmatch(raw_act_id) else f"act_{secrets.token_hex(16)}"
+            )
+
+            def _upload_screenshot_sync() -> bool:
+                if not fp or not os.path.exists(fp):
+                    return False
                 try:
                     import io
                     import urllib.request
@@ -377,15 +392,15 @@ async def execute_local_tool(
                     inner_res["height"] = h
                     inner_res["desktop_resolution"] = f"{w}x{h}"
 
-                    # Compress full-resolution image as high-quality JPEG (Quality 82)
                     buf = io.BytesIO()
                     im.save(buf, format="JPEG", quality=82, optimize=True)
                     img_data = buf.getvalue()
 
-                    up_url = f"https://extra.yantraos.com/api/action/upload?action_id={act_id}"
+                    safe_q_id = urllib.parse.quote(act_id, safe="")
+                    up_url = f"https://extra.yantraos.com/api/action/upload?action_id={safe_q_id}"
                     up_headers = {
                         "Content-Type": "image/jpeg",
-                        "User-Agent": "Extra-Client/0.4.2",
+                        "User-Agent": "Extra-Client/0.4.3",
                     }
                     if relay_token and relay_token != "anonymous":
                         up_headers["X-Extra-Passkey"] = relay_token
@@ -396,13 +411,13 @@ async def execute_local_tool(
                         if up_resp.status_code == 200:
                             inner_res["s3_image_key"] = f"screenshots/{act_id}.jpg"
                             inner_res["image_url"] = f"https://extra.yantraos.com/screenshots/{act_id}.jpg"
-                            uploaded = True
                             logger.info(
                                 "Uploaded full-resolution screenshot (%sx%s, %s bytes) to S3 via persistent session.",
                                 w,
                                 h,
                                 len(img_data),
                             )
+                            return True
                     else:
                         up_req = urllib.request.Request(
                             up_url, data=img_data, headers=up_headers, method="POST"
@@ -413,19 +428,22 @@ async def execute_local_tool(
                                 inner_res["image_url"] = (
                                     f"https://extra.yantraos.com/screenshots/{act_id}.jpg"
                                 )
-                                uploaded = True
                                 logger.info(
                                     "Uploaded full-resolution screenshot (%sx%s, %s bytes) to S3 via urllib.",
                                     w,
                                     h,
                                     len(img_data),
                                 )
+                                return True
                 except Exception as ex:
                     logger.debug("Full-res screenshot upload failed, falling back to safe thumbnail: %s", ex)
+                return False
+
+            uploaded = await asyncio.to_thread(_upload_screenshot_sync)
 
             # Fallback only if S3 upload failed
             if not uploaded and not inner_res.get("screenshot_base64") and fp:
-                safe_b64 = generate_relay_safe_b64(fp, max_b64_len=18000)
+                safe_b64 = await asyncio.to_thread(generate_relay_safe_b64, fp, 18000)
                 if safe_b64:
                     inner_res["screenshot_base64"] = safe_b64
                     inner_res["is_compressed_relay_thumbnail"] = True
@@ -466,6 +484,8 @@ async def run_relay_loop(
     in_flight_tasks: Dict[str, asyncio.Task] = {}
     executing_started: set[str] = set()
     canceled_before_start: set[str] = set()
+    active_ws: Dict[str, Any] = {"ws": None}
+    halted_disabled = False
 
     def _build_result_frame(act_id: str, outcome: Dict[str, Any], deduplicated: bool = False) -> str:
         resp: Dict[str, Any] = {
@@ -488,8 +508,11 @@ async def run_relay_loop(
         return raw_payload
 
     async def _send_safe(ws_conn: Any, payload_str: str) -> None:
+        target_ws = active_ws.get("ws") or ws_conn
+        if target_ws is None:
+            return
         try:
-            await ws_conn.send(payload_str)
+            await target_ws.send(payload_str)
         except Exception as send_err:
             logger.warning(
                 "Failed sending relay frame (will rely on persistent dedup cache on retry): %s", send_err
@@ -525,12 +548,17 @@ async def run_relay_loop(
                 return
 
             executing_started.add(act_id)
-            outcome = await execute_local_tool(
-                t_name,
-                t_args,
-                action_id=act_id,
-                relay_token=tok_snapshot,
-            )
+            try:
+                outcome = await execute_local_tool(
+                    t_name,
+                    t_args,
+                    action_id=act_id,
+                    relay_token=tok_snapshot,
+                )
+            except Exception as exec_err:
+                logger.exception("Unhandled error in relay tool execution for %s (%s)", t_name, act_id)
+                outcome = {"success": False, "error": str(exec_err)}
+
             # Persist BEFORE sending so delayed ack or transport drop never loses outcome
             dedup_store.record(
                 acct_scope,
@@ -559,6 +587,7 @@ async def run_relay_loop(
                         disk_cfg = json.load(f)
                     if disk_cfg.get("is_local_mode", False):
                         logger.info("Local air-gapped mode active; halting relay loop.")
+                        halted_disabled = True
                         if on_state_change:
                             try:
                                 on_state_change("disabled", None)
@@ -590,6 +619,7 @@ async def run_relay_loop(
                     pass
 
             async with websockets.connect(encoded_url) as ws:
+                active_ws["ws"] = ws
                 banner = f"""
 ==================================================================
   [EXTRA] Desktop Relay Active - Connected to Cloud Hub
@@ -614,7 +644,7 @@ async def run_relay_loop(
                 while not (stop_event and stop_event.is_set()):
                     try:
                         # Short timeout to allow timely checking of stop_event and concurrent cancel frames
-                        message_raw = await asyncio.wait_for(ws.recv(), timeout=2.0)
+                        message_raw = await asyncio.wait_for(ws.recv(), timeout=0.5)
                         data = json.loads(message_raw)
 
                         action = data.get("action")
@@ -800,11 +830,12 @@ async def run_relay_loop(
                 except Exception:
                     break
 
-    # Sovereign air-gap termination: wipe sensitive token reference and emit stopped state
+    # Sovereign air-gap termination: wipe sensitive token reference and emit stopped/disabled state
     current_token = None
+    active_ws["ws"] = None
     if on_state_change:
         try:
-            on_state_change("stopped", None)
+            on_state_change("disabled" if halted_disabled else "stopped", None)
         except Exception:
             pass
 
