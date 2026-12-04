@@ -4,11 +4,40 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "extra-desktop"
-version = "0.4.3"
-description = "Flashless Linux, Windows & macOS Computer-Use Engine & Model Context Protocol (MCP) Server"
+version = "0.4.4"
+description = "Open-source Computer Use MCP server for Windows, macOS & Linux — connect ChatGPT, Claude & Cursor to your real desktop at 225x lower token cost"
 readme = "README.md"
 requires-python = ">=3.10"
 license = "MIT"
+keywords = [
+    "mcp",
+    "model-context-protocol",
+    "mcp-server",
+    "computer-use",
+    "claude-computer-use",
+    "chatgpt-operator",
+    "desktop-automation",
+    "ai-agents",
+    "accessibility-tree",
+    "windows-uia",
+    "wayland",
+    "macos-accessibility",
+    "yantraos",
+]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Operating System :: Microsoft :: Windows",
+    "Operating System :: MacOS",
+    "Operating System :: POSIX :: Linux",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.10",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: Software Development :: Libraries :: Python Modules",
+    "Topic :: System :: Emulators",
+]
 authors = [
     { name = "AIYantra Engineering Team", email = "engineering@yantraos.com" }
 ]
@@ -22,6 +51,8 @@ dependencies = [
     "beautifulsoup4>=4.12.0",
     "requests>=2.32.2",
     "starlette>=0.40.0",
+    "wakepy>=1.0.0",
+    "segno>=1.6.0",
     "pywin32>=306; sys_platform == 'win32'",
     "comtypes>=1.4.0; sys_platform == 'win32'",
     "mss>=9.0.1; sys_platform == 'win32'",
@@ -48,6 +79,10 @@ all = [
 livebrowser = [
     "playwright>=1.40",
 ]
+privacy = [
+    "rapidocr>=2.0.0",
+    "onnxruntime>=1.19.0",
+]
 dev = [
     "pytest>=8.0.0",
     "pytest-asyncio>=0.24.0",
@@ -67,9 +102,11 @@ extra = "extra.cli:main"
 extra-desktop = "extra.cli:main"
 
 [project.urls]
-Homepage = "https://extra.yantraos.com"
+Homepage = "https://extra.yantraos.com/"
 Repository = "https://github.com/AIYantra/extra"
-Documentation = "https://extra.yantraos.com/docs"
+Documentation = "https://extra.yantraos.com/docs/"
+Changelog = "https://extra.yantraos.com/changelog/"
+Issues = "https://github.com/AIYantra/extra/issues"
 
 [tool.setuptools.packages.find]
 where = ["src"]

@@ -11,7 +11,6 @@ import logging
 import os
 import shutil
 import subprocess
-import time
 from typing import Any, Dict, List, Optional, Set, Tuple, Union
 
 from PIL import Image, ImageDraw, ImageFont
@@ -27,6 +26,7 @@ logger = logging.getLogger("extra.atspi.linux")
 try:
     from jeepney import DBusAddress, new_method_call
     from jeepney.io.blocking import DBusConnection, open_dbus_connection
+
     _JEEPNEY_AVAILABLE = True
 except ImportError:
     DBusAddress = None
@@ -183,7 +183,7 @@ def get_atspi_bus_address() -> Optional[str]:
             for token in out.split():
                 if token.startswith('"unix:') and token.endswith('"'):
                     return token.strip('"')
-                elif token.startswith('unix:'):
+                elif token.startswith("unix:"):
                     return token.strip('"\n\r')
         except Exception:
             pass
@@ -225,6 +225,7 @@ def enable_accessibility_bus() -> bool:
 
 
 # ── LinuxAccessibilityPlane Implementation ─────────────────────────────────────
+
 
 class LinuxAccessibilityPlane(AbstractAccessibilityPlane):
     """
@@ -305,6 +306,7 @@ class LinuxAccessibilityPlane(AbstractAccessibilityPlane):
         target_pid: Optional[int] = None
         try:
             from extra.core.platform.linux.focus import get_foreground_window, get_window_info
+
             if hwnd:
                 win_info = get_window_info(hwnd)
                 if win_info and win_info.process_id > 0:
@@ -395,8 +397,16 @@ class LinuxAccessibilityPlane(AbstractAccessibilityPlane):
                         (),
                     )
                     role_rep = conn.send_and_get_reply(role_msg)
-                    raw_role = str(role_rep.body[0]).lower().replace("_", " ").strip() if role_rep.body else "unknown"
-                    ctrl_type = ATSPI_ROLE_MAP.get(raw_role) or ATSPI_ROLE_MAP.get(raw_role.replace("-", " ")) or "Custom"
+                    raw_role = (
+                        str(role_rep.body[0]).lower().replace("_", " ").strip()
+                        if role_rep.body
+                        else "unknown"
+                    )
+                    ctrl_type = (
+                        ATSPI_ROLE_MAP.get(raw_role)
+                        or ATSPI_ROLE_MAP.get(raw_role.replace("-", " "))
+                        or "Custom"
+                    )
 
                     # Check Component extents
                     has_valid_extents = False
@@ -421,7 +431,9 @@ class LinuxAccessibilityPlane(AbstractAccessibilityPlane):
                     name = ""
                     try:
                         name_msg = new_method_call(
-                            DBusAddress(curr_path, bus_name=curr_srv, interface="org.freedesktop.DBus.Properties"),
+                            DBusAddress(
+                                curr_path, bus_name=curr_srv, interface="org.freedesktop.DBus.Properties"
+                            ),
                             "Get",
                             "ss",
                             ("org.a11y.atspi.Accessible", "Name"),
@@ -429,7 +441,9 @@ class LinuxAccessibilityPlane(AbstractAccessibilityPlane):
                         name_rep = conn.send_and_get_reply(name_msg)
                         if name_rep.body and name_rep.body[0]:
                             val = name_rep.body[0]
-                            name = str(val[1] if isinstance(val, (tuple, list)) and len(val) >= 2 else val).strip()
+                            name = str(
+                                val[1] if isinstance(val, (tuple, list)) and len(val) >= 2 else val
+                            ).strip()
                     except Exception:
                         pass
 
@@ -467,15 +481,20 @@ class LinuxAccessibilityPlane(AbstractAccessibilityPlane):
                         pass
 
                     # Determine eligibility
+                    is_password = raw_role.lower().strip() in ("password text", "password-text")
                     is_candidate = has_valid_extents
                     if interactive_only:
-                        is_candidate = is_candidate and (ctrl_type in INTERACTIVE_TYPES)
+                        is_candidate = is_candidate and (ctrl_type in INTERACTIVE_TYPES or is_password)
 
-                    if is_candidate and (name or ctrl_type in ("Button", "Edit", "MenuItem", "TabItem", "CheckBox")):
+                    if is_candidate and (
+                        is_password
+                        or name
+                        or ctrl_type in ("Button", "Edit", "MenuItem", "TabItem", "CheckBox")
+                    ):
                         elem_id = self._next_element_id()
                         elem = UIElement(
                             element_id=elem_id,
-                            name=name or f"<{ctrl_type}>",
+                            name="[PASSWORD_FIELD]" if is_password else (name or f"<{ctrl_type}>"),
                             control_type=ctrl_type,
                             automation_id=f"{curr_srv}:{curr_path}",
                             class_name=raw_role,
@@ -483,6 +502,7 @@ class LinuxAccessibilityPlane(AbstractAccessibilityPlane):
                             center=center,
                             is_enabled=is_enabled,
                             is_offscreen=not is_showing,
+                            is_password=is_password,
                             raw_element={
                                 "srv": curr_srv,
                                 "path": curr_path,
@@ -569,6 +589,7 @@ class LinuxAccessibilityPlane(AbstractAccessibilityPlane):
 
 # ── Set-of-Mark (SoM) Visual Annotator ─────────────────────────────────────────
 
+
 class SetOfMarkAnnotator:
     """
     Set-of-Mark (SoM) visual annotator.
@@ -608,8 +629,8 @@ class SetOfMarkAnnotator:
 
         # Distinct high-contrast palette
         box_color = (0, 210, 255)  # Bright Cyan
-        badge_bg = (255, 230, 0)   # High-vis Yellow
-        badge_fg = (0, 0, 0)       # Deep Black
+        badge_bg = (255, 230, 0)  # High-vis Yellow
+        badge_fg = (0, 0, 0)  # Deep Black
 
         for elem in elements:
             x1, y1, x2, y2 = elem.bounding_box

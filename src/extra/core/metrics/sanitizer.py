@@ -4,20 +4,55 @@ Strictly scrubs file paths, usernames, URLs, emails, and credentials.
 Guarantees zero screenshots, zero raw prompt strings, and zero personal data.
 """
 
-import os
+import platform
 import re
 import sys
-import platform
 from pathlib import Path
+from typing import Any, Dict, Optional
 from urllib.parse import urlparse
-from typing import Dict, Any, Optional
 
 USER_HOME = str(Path.home())
 
 # Regular expressions for sensitive personal data detection and scrubbing
 REGEX_EMAIL = re.compile(r"[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+")
 REGEX_IPV4 = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
-REGEX_API_KEY = re.compile(r"(?:sk-[a-zA-Z0-9]{20,}|ghp_[a-zA-Z0-9]{20,}|Bearer\s+[a-zA-Z0-9_\-\.]+)", re.IGNORECASE)
+REGEX_API_KEY = re.compile(
+    r"(?:sk-[a-zA-Z0-9_-]{16,}|gh[pousr]_[a-zA-Z0-9]{20,}|AKIA[0-9A-Z]{16}|"
+    r"xox[baprs]-[a-zA-Z0-9-]{10,}|extra_rel_[a-zA-Z0-9_-]{12,}|"
+    r"extra_tok_[a-zA-Z0-9_-]{12,}|Bearer\s+[a-zA-Z0-9_\-\.]{12,}|"
+    r"eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})",
+    re.IGNORECASE,
+)
+REGEX_PEM_BLOCK = re.compile(
+    r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----",
+    re.IGNORECASE,
+)
+REGEX_ENV_SECRET = re.compile(
+    r"(?i)(?<![A-Za-z0-9_])((?:[A-Z0-9_]*_)?(?:password|passwd|secret|api_key|apikey|access_token|private_key|auth_token|client_secret))\b"
+    r"(\s*[:=]\s*[\"']?)(?!\[REDACTED_)([^\s\"'`;,]{4,})"
+)
+REGEX_OTP = re.compile(
+    r"(?i)(\b(?:otp|one[- ]time[- ]code|verification[- ]code|2fa|mfa|passcode)\b\s*(?:is|:|#|-)?\s*)(\d{4,8}\b)"
+)
+REGEX_CARD_CANDIDATE = re.compile(r"(?<!\d)(?:\d[ -]?){13,19}(?!\d)")
+
+
+def _luhn_is_valid(digits: str) -> bool:
+    """Validates a numeric string with the Luhn checksum (reduces false-positive ID redactions)."""
+    if len(digits) < 13 or len(digits) > 19 or not digits.isdigit():
+        return False
+    total = 0
+    alt = False
+    for ch in reversed(digits):
+        n = ord(ch) - 48
+        if alt:
+            n *= 2
+            if n > 9:
+                n -= 9
+        total += n
+        alt = not alt
+    return total % 10 == 0
+
 
 class ZeroPiiSanitizer:
     """Strict client-side privacy scrubber for telemetry serialization."""
@@ -87,9 +122,34 @@ class ZeroPiiSanitizer:
         if not text or not isinstance(text, str):
             return ""
 
-        cleaned = REGEX_API_KEY.sub("<REDACTED_KEY>", text)
+        cleaned = REGEX_PEM_BLOCK.sub("<REDACTED_PRIVATE_KEY>", text)
+        cleaned = REGEX_API_KEY.sub("<REDACTED_KEY>", cleaned)
         cleaned = REGEX_EMAIL.sub("<REDACTED_EMAIL>", cleaned)
         cleaned = REGEX_IPV4.sub("<REDACTED_IP>", cleaned)
+        return cleaned
+
+    @classmethod
+    def sanitize_ui_text(cls, text: str, redact_emails: bool = False) -> str:
+        """
+        Scrubs high-confidence secrets, OTPs, PEM blocks, and Luhn-valid card numbers from distilled UI text.
+        Leaves ordinary emails intact unless redact_emails=True (Strict Privacy Shield mode).
+        """
+        if not text or not isinstance(text, str):
+            return ""
+
+        cleaned = REGEX_PEM_BLOCK.sub("[REDACTED_PRIVATE_KEY]", text)
+        cleaned = REGEX_API_KEY.sub("[REDACTED_KEY]", cleaned)
+        cleaned = REGEX_ENV_SECRET.sub(r"\1\2[REDACTED_SECRET]", cleaned)
+        cleaned = REGEX_OTP.sub(r"\1[REDACTED_OTP]", cleaned)
+
+        def _replace_card(match: re.Match) -> str:
+            raw = match.group(0)
+            digits = "".join(ch for ch in raw if ch.isdigit())
+            return "[REDACTED_CARD]" if _luhn_is_valid(digits) else raw
+
+        cleaned = REGEX_CARD_CANDIDATE.sub(_replace_card, cleaned)
+        if redact_emails:
+            cleaned = REGEX_EMAIL.sub("[REDACTED_EMAIL]", cleaned)
         return cleaned
 
     @classmethod
@@ -106,7 +166,7 @@ class ZeroPiiSanitizer:
         success: bool = True,
         error_class: Optional[str] = None,
         speedup: float = 1.0,
-        extra_version: str = "0.3.1"
+        extra_version: str = "0.3.1",
     ) -> Dict[str, Any]:
         """
         Builds a verified, zero-PII telemetry payload according to production schema.
@@ -121,11 +181,7 @@ class ZeroPiiSanitizer:
         return {
             "client_hash": client_hash,
             "extra_version": extra_version,
-            "platform": {
-                "os": sys.platform,
-                "release": platform.release(),
-                "arch": platform.machine()
-            },
+            "platform": {"os": sys.platform, "release": platform.release(), "arch": platform.machine()},
             "execution_metrics": {
                 "app_name": (app or "generic").lower()[:32],
                 "archetype": archetype[:32],
@@ -136,6 +192,6 @@ class ZeroPiiSanitizer:
                 "actions_count": int(actions_count),
                 "success": bool(success),
                 "error_class": clean_error,
-                "speedup_multiplier": round(float(speedup), 1)
-            }
+                "speedup_multiplier": round(float(speedup), 1),
+            },
         }

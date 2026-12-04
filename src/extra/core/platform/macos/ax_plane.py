@@ -70,7 +70,6 @@ INTERACTIVE_ROLES: Set[str] = {
     "AXMenuBarItem",
     "AXSlider",
     "AXTabGroup",
-    "AXRadioButton",
     "AXLink",
     "AXComboBox",
     "AXScrollArea",
@@ -110,6 +109,7 @@ class MacAccessibilityPlane(AbstractAccessibilityPlane):
         if hwnd is not None and AXUIElementCreateApplication is not None:
             try:
                 from extra.core.platform.macos.focus import get_window_info
+
                 win = get_window_info(hwnd)
                 if win and win.process_id:
                     app_elem = AXUIElementCreateApplication(win.process_id)
@@ -128,6 +128,7 @@ class MacAccessibilityPlane(AbstractAccessibilityPlane):
         if app_elem is None and AXUIElementCreateApplication is not None:
             try:
                 from extra.core.platform.macos.focus import get_foreground_window
+
                 fg = get_foreground_window()
                 if fg and fg.process_id:
                     app_elem = AXUIElementCreateApplication(fg.process_id)
@@ -185,10 +186,11 @@ class MacAccessibilityPlane(AbstractAccessibilityPlane):
         err, role = AXUIElementCopyAttributeValue(elem, kAXRoleAttribute, None)
         role_str = str(role or "Unknown")
 
-        is_candidate = (not interactive_only) or (role_str in INTERACTIVE_ROLES)
+        is_password = role_str == "AXSecureTextField"
+        is_candidate = (not interactive_only) or (role_str in INTERACTIVE_ROLES) or is_password
 
         if err == 0 and is_candidate:
-            label = self._extract_label(elem)
+            label = "[PASSWORD_FIELD]" if is_password else self._extract_label(elem)
             _, pos = AXUIElementCopyAttributeValue(elem, kAXPositionAttribute, None)
             _, size = AXUIElementCopyAttributeValue(elem, kAXSizeAttribute, None)
 
@@ -218,6 +220,7 @@ class MacAccessibilityPlane(AbstractAccessibilityPlane):
                         center=(phys_x + phys_w // 2, phys_y + phys_h // 2),
                         is_enabled=True,
                         is_offscreen=False,
+                        is_password=is_password,
                         raw_element=elem,
                     )
                     results.append(ui_el)
@@ -311,8 +314,8 @@ class SetOfMarkAnnotator:
 
         # High-contrast palette: Bright Cyan outline, Yellow badge, Black text
         box_color = (0, 210, 255)  # #00D2FF Cyan
-        badge_bg = (255, 230, 0)   # #FFE600 Yellow
-        badge_fg = (0, 0, 0)       # Deep Black
+        badge_bg = (255, 230, 0)  # #FFE600 Yellow
+        badge_fg = (0, 0, 0)  # Deep Black
 
         for elem in elements:
             x1, y1, x2, y2 = elem.bounding_box

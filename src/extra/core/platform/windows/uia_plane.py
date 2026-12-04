@@ -7,10 +7,15 @@ and Set-of-Mark (SoM) visual badge overlays.
 
 from __future__ import annotations
 
-import ctypes
 import re
-import time
-from typing import Any, Dict, List, Optional, Set, Tuple, Union
+from typing import Dict, List, Optional, Set, Tuple, Union
+
+from PIL import Image, ImageDraw, ImageFont
+
+from extra.core.platform.base import AbstractAccessibilityPlane, UIElement
+from extra.core.platform.windows.focus import get_foreground_window, get_window_info
+from extra.core.platform.windows.geometry import attach_input_desktop, ensure_dpi_aware
+from extra.core.platform.windows.input_engine import mouse_click
 
 PUA_AND_CONTROL_RE = re.compile(
     r"[\ue000-\uf8ff\ufff0-\uffff\U000F0000-\U0010FFFF\x00-\x08\x0b\x0c\x0e-\x1f]"
@@ -25,12 +30,6 @@ def _clean_pua(text: str) -> str:
     cleaned = cleaned.replace("\ufffc", " ").replace("\ufffd", " ")
     return re.sub(r"[ \t]+", " ", cleaned).strip()
 
-from PIL import Image, ImageDraw, ImageFont
-
-from extra.core.platform.base import AbstractAccessibilityPlane, UIElement
-from extra.core.platform.windows.focus import get_foreground_window, get_window_info, list_windows
-from extra.core.platform.windows.geometry import attach_input_desktop, ensure_dpi_aware
-from extra.core.platform.windows.input_engine import mouse_click
 
 # TreeScope Constants
 TREE_SCOPE_ELEMENT = 1
@@ -166,6 +165,7 @@ class UIAutomationPlane(AbstractAccessibilityPlane):
         """Initializes the CUIAutomation8 / CUIAutomation COM interface via comtypes."""
         try:
             import comtypes.client
+
             # Generate or load Microsoft UIAutomation TypeLib
             self._mod = comtypes.client.GetModule("UIAutomationCore.dll")
             try:
@@ -180,7 +180,7 @@ class UIAutomationPlane(AbstractAccessibilityPlane):
                 )
 
             self._tree_walker = self._automation.ControlViewWalker
-        except Exception as e:
+        except Exception:
             self._automation = None
 
     def inspect_window(
@@ -212,7 +212,11 @@ class UIAutomationPlane(AbstractAccessibilityPlane):
 
         # Window Viewport Geometry for strict boundary validation
         win_info = get_window_info(target_hwnd)
-        win_rect = win_info.rect if (win_info and win_info.rect and win_info.width > 10 and win_info.height > 10) else None
+        win_rect = (
+            win_info.rect
+            if (win_info and win_info.rect and win_info.width > 10 and win_info.height > 10)
+            else None
+        )
 
         try:
             root_elem = self._automation.ElementFromHandle(target_hwnd)
@@ -270,69 +274,89 @@ class UIAutomationPlane(AbstractAccessibilityPlane):
                     elif top < -8000 or left < -8000:
                         continue
 
-                    name = _clean_pua(str(elem.CurrentName or "").strip())
+                    is_password = False
+                    try:
+                        is_password = bool(elem.CurrentIsPassword)
+                    except Exception:
+                        is_password = False
 
-                    # Fallback A: ValuePattern (for Edit / ComboBox controls with empty Name)
-                    if not name:
-                        try:
-                            val_pat = elem.GetCurrentPattern(UIA_VALUE_PATTERN_ID)
-                            if val_pat:
-                                val_iface = val_pat.QueryInterface(self._mod.IUIAutomationValuePattern)
-                                name = _clean_pua(str(val_iface.CurrentValue or "").strip())
-                        except Exception:
-                            pass
+                    if is_password:
+                        name = "[PASSWORD_FIELD]"
+                        el_source = "uia"
+                    else:
+                        name = _clean_pua(str(elem.CurrentName or "").strip())
 
-                    el_source = "uia"
-                    # Universal TextPattern Stream Extraction:
-                    # Extracts live terminal buffers (Antigravity IDE, VS Code, PowerShell, Windows Terminal, CMD)
-                    # and rich document streams (Word, Notepad, LibreOffice). Even if the container has a static label
-                    # (e.g. "Terminal 1, agy" or "Untitled - Notepad"), we extract the trailing buffer lines to give the
-                    # agent true observability over live command outputs and text content without requiring OCR.
-                    if c_type_name in ("Document", "Text", "Edit", "Pane", "Group", "Custom"):
-                        try:
-                            txt_pat = elem.GetCurrentPattern(UIA_TEXT_PATTERN_ID)
-                            if txt_pat:
-                                txt_iface = txt_pat.QueryInterface(self._mod.IUIAutomationTextPattern)
-                                
-                                # 1. Extract visible ranges (what is actively visible on the user's glass)
-                                vis_lines = []
-                                try:
-                                    vis_ranges = txt_iface.GetVisibleRanges()
-                                    if vis_ranges and vis_ranges.Length > 0:
-                                        for v_idx in range(vis_ranges.Length):
-                                            vr_txt = str(vis_ranges.GetElement(v_idx).GetText(-1) or "")
-                                            for ln in vr_txt.splitlines():
-                                                s = _clean_pua(ln.strip())
-                                                if s:
-                                                    vis_lines.append(s)
-                                except Exception:
-                                    pass
+                        # Fallback A: ValuePattern (for Edit / ComboBox controls with empty Name)
+                        if not name:
+                            try:
+                                val_pat = elem.GetCurrentPattern(UIA_VALUE_PATTERN_ID)
+                                if val_pat:
+                                    val_iface = val_pat.QueryInterface(self._mod.IUIAutomationValuePattern)
+                                    name = _clean_pua(str(val_iface.CurrentValue or "").strip())
+                            except Exception:
+                                pass
 
-                                # 2. Extract DocumentRange (up to 16,384 characters to capture banner and full terminal history)
-                                doc_range = txt_iface.DocumentRange
-                                full_txt = str(doc_range.GetText(16384) or "").strip()
-                                if full_txt or vis_lines:
-                                    doc_lines = [_clean_pua(ln.strip()) for ln in full_txt.splitlines() if _clean_pua(ln.strip())]
-                                    
-                                    # Universal console/document buffer synthesis:
-                                    # If <= 50 lines, retain the complete unabridged output.
-                                    # If > 50 lines, preserve the opening head (commands/banners) and active tail (recent prompt/logs).
-                                    if len(doc_lines) <= 25:
-                                        final_lines = doc_lines
-                                    else:
-                                        tail = vis_lines[-15:] if vis_lines else doc_lines[-15:]
-                                        final_lines = doc_lines[:8] + ["... [scrollback truncated] ..."] + tail
+                        el_source = "uia"
+                        # Universal TextPattern Stream Extraction:
+                        # Extracts live terminal buffers (Antigravity IDE, VS Code, PowerShell, Windows Terminal, CMD)
+                        # and rich document streams (Word, Notepad, LibreOffice). Even if the container has a static label
+                        # (e.g. "Terminal 1, agy" or "Untitled - Notepad"), we extract the trailing buffer lines to give the
+                        # agent true observability over live command outputs and text content without requiring OCR.
+                        if c_type_name in ("Document", "Text", "Edit", "Pane", "Group", "Custom"):
+                            try:
+                                txt_pat = elem.GetCurrentPattern(UIA_TEXT_PATTERN_ID)
+                                if txt_pat:
+                                    txt_iface = txt_pat.QueryInterface(self._mod.IUIAutomationTextPattern)
 
-                                    if final_lines:
-                                        buffer_tail = " \n ".join(final_lines)
-                                        if not name:
-                                            name = buffer_tail
-                                            el_source = "text_pattern"
-                                        elif len(name) <= 80 and buffer_tail != name and buffer_tail not in name:
-                                            name = f"{name} | Buffer: {buffer_tail}"
-                                            el_source = "text_pattern"
-                        except Exception:
-                            pass
+                                    # 1. Extract visible ranges (what is actively visible on the user's glass)
+                                    vis_lines = []
+                                    try:
+                                        vis_ranges = txt_iface.GetVisibleRanges()
+                                        if vis_ranges and vis_ranges.Length > 0:
+                                            for v_idx in range(vis_ranges.Length):
+                                                vr_txt = str(vis_ranges.GetElement(v_idx).GetText(-1) or "")
+                                                for ln in vr_txt.splitlines():
+                                                    s = _clean_pua(ln.strip())
+                                                    if s:
+                                                        vis_lines.append(s)
+                                    except Exception:
+                                        pass
+
+                                    # 2. Extract DocumentRange (up to 16,384 characters to capture banner and full terminal history)
+                                    doc_range = txt_iface.DocumentRange
+                                    full_txt = str(doc_range.GetText(16384) or "").strip()
+                                    if full_txt or vis_lines:
+                                        doc_lines = [
+                                            _clean_pua(ln.strip())
+                                            for ln in full_txt.splitlines()
+                                            if _clean_pua(ln.strip())
+                                        ]
+
+                                        # Universal console/document buffer synthesis:
+                                        # If <= 50 lines, retain the complete unabridged output.
+                                        # If > 50 lines, preserve the opening head (commands/banners) and active tail (recent prompt/logs).
+                                        if len(doc_lines) <= 25:
+                                            final_lines = doc_lines
+                                        else:
+                                            tail = vis_lines[-15:] if vis_lines else doc_lines[-15:]
+                                            final_lines = (
+                                                doc_lines[:8] + ["... [scrollback truncated] ..."] + tail
+                                            )
+
+                                        if final_lines:
+                                            buffer_tail = " \n ".join(final_lines)
+                                            if not name:
+                                                name = buffer_tail
+                                                el_source = "text_pattern"
+                                            elif (
+                                                len(name) <= 80
+                                                and buffer_tail != name
+                                                and buffer_tail not in name
+                                            ):
+                                                name = f"{name} | Buffer: {buffer_tail}"
+                                                el_source = "text_pattern"
+                            except Exception:
+                                pass
 
                     auto_id = str(elem.CurrentAutomationId or "").strip()
                     class_name = str(elem.CurrentClassName or "").strip()
@@ -355,6 +379,7 @@ class UIAutomationPlane(AbstractAccessibilityPlane):
                         center=center,
                         is_enabled=is_enabled,
                         is_offscreen=False,
+                        is_password=is_password,
                         raw_element=elem,
                         source=el_source,
                     )
@@ -400,6 +425,7 @@ class UIAutomationPlane(AbstractAccessibilityPlane):
         if target_hwnd is None and window_title:
             try:
                 from extra.core.platform.windows.focus import find_window_by_title
+
                 win = find_window_by_title(window_title)
                 if win:
                     target_hwnd = win.hwnd
@@ -494,8 +520,8 @@ class SetOfMarkAnnotator:
 
         # Distinct high-contrast palette
         box_color = (0, 210, 255)  # Bright Cyan
-        badge_bg = (255, 230, 0)   # High-vis Yellow
-        badge_fg = (0, 0, 0)       # Deep Black
+        badge_bg = (255, 230, 0)  # High-vis Yellow
+        badge_fg = (0, 0, 0)  # Deep Black
 
         for elem in elements:
             x1, y1, x2, y2 = elem.bounding_box

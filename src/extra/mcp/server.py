@@ -32,14 +32,17 @@ if "mcp" in sys.modules and "site-packages" not in getattr(sys.modules["mcp"], "
 
 
 try:
+    from mcp.server.fastmcp import Context
     from mcp.server.fastmcp import FastMCP as MCPServer
 
 except ImportError:
     try:
-        from mcp.server.mcpserver import MCPServer
+        from mcp.server.mcpserver import Context, MCPServer
 
     except ImportError:
         from mcp.server import Server as MCPServer
+
+        Context = Any  # type: ignore[assignment,misc]
 
 
 from extra.core.capture import capture_screen
@@ -117,6 +120,12 @@ from extra.fastpath.cli_harness import execute_harness
 from extra.fastpath.cli_hub import get_cli_hub
 from extra.fastpath.fs import execute_fs_batch
 from extra.fastpath.shell import launch_app
+from extra.mcp.tool_profiles import (
+    apply_tool_profile,
+    call_catalog_tool,
+    search_tool_catalog,
+    snapshot_tool_catalog,
+)
 
 # Configure logging to stderr so stdio JSON-RPC stream remains pure
 
@@ -131,7 +140,7 @@ logger = logging.getLogger("extra.mcp")
 try:
     from extra import __version__ as _EXTRA_VERSION
 except ImportError:
-    _EXTRA_VERSION = "0.4.3"
+    _EXTRA_VERSION = "0.4.4"
 
 
 # Initialize Server
@@ -253,34 +262,17 @@ def extra_screenshot(
     }
 
     fg = get_foreground_window()
+    fg_title = fg.title if fg else ""
+    fg_proc = fg.process_name if fg else ""
 
     if fg:
-        result["active_window_title"] = fg.title
+        result["active_window_title"] = fg_title
 
         result["active_window_hwnd"] = fg.hwnd
 
-    if annotate_ui:
-        # Inspect interactive UI elements
-
-        elements = _uia_plane.inspect_window(interactive_only=True, max_elements=50)
-
-        ann_img, mark_map = _som_annotator.annotate(cap.image, elements)
-
-        final_img = ann_img
-
-        result["annotated"] = True
-
-        result["elements"] = [el.to_dict() for el in elements]
-
-    else:
-        final_img = cap.image
-
-        result["annotated"] = False
-
     # Auto-Distillation: Zero-Hop Perception (< 10ms)
-
     # Injects compact UI layout directly in tool response to eliminate view_file roundtrips
-
+    d_res = None
     if auto_distill:
         try:
             d_res = distill_screen(format="compact", max_elements=80)
@@ -293,6 +285,73 @@ def extra_screenshot(
 
         except Exception as ex:
             logger.debug("Auto-distill in extra_screenshot failed: %s", ex)
+
+    elements: List[Any] = []
+    if annotate_ui:
+        elements = _uia_plane.inspect_window(interactive_only=True, max_elements=50)
+
+    shield_elements = elements or (d_res.elements if d_res else [])
+    try:
+        from extra.core.security.screen_shield import get_privacy_shield_config, redact_screenshot_image
+
+        shield_cfg = get_privacy_shield_config()
+        if not shield_elements and shield_cfg.mode != "off":
+            try:
+                shield_elements = _uia_plane.inspect_window(interactive_only=False, max_elements=80)
+            except Exception:
+                shield_elements = []
+
+        origin = (int(crop_tuple[0]), int(crop_tuple[1])) if crop_tuple else (0, 0)
+        if not crop_tuple:
+            try:
+                from extra.core.geometry import get_monitors_info
+
+                mons = get_monitors_info()
+                if 0 <= monitor_index < len(mons):
+                    origin = (int(mons[monitor_index].left), int(mons[monitor_index].top))
+            except Exception:
+                pass
+
+        shielded_img, shield_stats = redact_screenshot_image(
+            cap.image,
+            elements=shield_elements,
+            window_title=fg_title,
+            process_name=fg_proc,
+            origin=origin,
+            config=shield_cfg,
+        )
+        result["privacy_shield"] = shield_stats
+        if shield_stats.get("window_blocked"):
+            result["active_window_title"] = "<REDACTED_SENSITIVE_WINDOW>"
+    except Exception as ex:
+        logger.debug("Privacy shield redaction skipped: %s", ex)
+        shielded_img = cap.image
+        shield_stats = {"mode": "off", "window_blocked": False, "redacted_regions": 0}
+
+    if annotate_ui and not shield_stats.get("window_blocked"):
+        ann_img, mark_map = _som_annotator.annotate(shielded_img, elements)
+
+        final_img = ann_img
+
+        result["annotated"] = True
+
+        try:
+            from extra.core.metrics.sanitizer import ZeroPiiSanitizer
+
+            scrubbed_els = []
+            for el in elements:
+                d = el.to_dict()
+                if d.get("name"):
+                    d["name"] = ZeroPiiSanitizer.sanitize_ui_text(str(d["name"]), redact_emails=False)
+                scrubbed_els.append(d)
+            result["elements"] = scrubbed_els
+        except Exception:
+            result["elements"] = [el.to_dict() for el in elements]
+
+    else:
+        final_img = shielded_img
+
+        result["annotated"] = False
 
     # Save to file to prevent LLM tool payload truncation (Fixes #4, reported by @harshbuttru3)
 
@@ -413,6 +472,119 @@ def extra_mouse_move(
     }
 
 
+def _collect_action_targets(
+    actions: Optional[List[Any]],
+) -> List[tuple[str, List[str]]]:
+    """Recursively extracts target app/title strings and URL candidates from batch actions."""
+    from extra.core.security.firewall import extract_url_candidates
+
+    collected: List[tuple[str, List[str]]] = []
+    branch_keys = (
+        "on_true",
+        "on_false",
+        "if_true",
+        "if_false",
+        "then",
+        "else",
+        "retry_actions",
+        "steps",
+        "actions",
+    )
+    for act in actions or []:
+        if not isinstance(act, dict):
+            continue
+        act_app = str(
+            act.get("app") or act.get("app_name") or act.get("name") or act.get("window_title") or ""
+        ).strip()
+        urls: List[str] = []
+        for u_key in ("url", "url_match"):
+            if act.get(u_key):
+                urls.append(str(act[u_key]))
+        act_args = act.get("args")
+        if isinstance(act_args, list):
+            urls.extend(extract_url_candidates(act_args))
+        elif isinstance(act_args, str):
+            urls.extend(extract_url_candidates(act_args.split()))
+        if act_app or urls:
+            collected.append((act_app, urls))
+        for b_key in branch_keys:
+            nested = act.get(b_key)
+            if isinstance(nested, list):
+                collected.extend(_collect_action_targets(nested))
+            elif isinstance(nested, dict):
+                collected.extend(_collect_action_targets([nested]))
+    return collected
+
+
+def _firewall_block_response(
+    tool_name: str,
+    target_app: str = "",
+    target_url: str = "",
+    target_urls: Optional[List[str]] = None,
+    actions: Optional[List[Dict[str, Any]]] = None,
+    check_foreground: bool = False,
+) -> Optional[Dict[str, Any]]:
+    """Checks Local Action Firewall and returns a structured block dict when denied (fail-closed)."""
+    try:
+        from extra.core.security.firewall import check_action_allowed
+
+        fg = get_foreground_window() if check_foreground else None
+        urls_to_check: List[str] = []
+        if target_url:
+            urls_to_check.append(target_url)
+        if target_urls:
+            urls_to_check.extend(str(u) for u in target_urls if u)
+
+        # Evaluate target_app, foreground window, and primary URL
+        primary_url = urls_to_check[0] if urls_to_check else ""
+        decision = check_action_allowed(
+            tool_name=tool_name,
+            target_app=target_app,
+            target_url=primary_url,
+            fg_window=fg,
+        )
+        if decision.allowed and len(urls_to_check) > 1:
+            for extra_u in urls_to_check[1:]:
+                decision = check_action_allowed(tool_name=tool_name, target_url=extra_u)
+                if not decision.allowed:
+                    break
+        if decision.allowed and actions:
+            for act_app, act_urls in _collect_action_targets(actions):
+                if act_urls:
+                    for act_u in act_urls:
+                        decision = check_action_allowed(
+                            tool_name=tool_name,
+                            target_app=act_app,
+                            target_url=act_u,
+                        )
+                        if not decision.allowed:
+                            break
+                elif act_app:
+                    decision = check_action_allowed(
+                        tool_name=tool_name,
+                        target_app=act_app,
+                    )
+                if not decision.allowed:
+                    break
+        if not decision.allowed:
+            return {
+                "success": False,
+                "status": "blocked_by_firewall",
+                "firewall_blocked": True,
+                "matched_rule": decision.matched_rule,
+                "error": decision.reason,
+            }
+    except Exception as fw_err:
+        return {
+            "success": False,
+            "status": "blocked_by_firewall",
+            "firewall_blocked": True,
+            "matched_rule": "firewall_error",
+            "error": f"Firewall evaluation error (fail-closed): {fw_err}",
+        }
+    return None
+
+
 @server.tool()
 def extra_click(
     x: Optional[int] = None,
@@ -474,6 +646,9 @@ def extra_click(
     attach_input_desktop()
 
     _stall_breaker.check_safety_abort()
+
+    if fw_err := _firewall_block_response("extra_click", check_foreground=True):
+        return fw_err
 
     is_consequential_click = bool(
         target
@@ -792,6 +967,9 @@ def extra_type(
 
     _stall_breaker.check_safety_abort()
 
+    if fw_err := _firewall_block_response("extra_type", check_foreground=True):
+        return fw_err
+
     if press_enter:
         guard_advisory = _stall_breaker.check_duplicate_action_guard(
             action_name="type_enter",
@@ -947,6 +1125,9 @@ def extra_hotkey(keys: List[str], force: bool = False) -> Dict[str, Any]:
 
     _stall_breaker.check_safety_abort()
 
+    if fw_err := _firewall_block_response("extra_hotkey", check_foreground=True):
+        return fw_err
+
     is_enter = any(str(k).lower() in ("enter", "return") for k in keys)
 
     key_combo = "+".join(str(k).lower() for k in keys)
@@ -1098,6 +1279,28 @@ def extra_inspect_ui(
 
     t0 = time.perf_counter()
 
+    _ui_sanitizer = None
+    try:
+        from extra.core.metrics.sanitizer import ZeroPiiSanitizer
+        from extra.core.security.screen_shield import get_privacy_shield_config, is_sensitive_window
+
+        _ui_sanitizer = ZeroPiiSanitizer
+        fg_check_win = win or get_foreground_window()
+        fg_t = getattr(fg_check_win, "title", "") if fg_check_win else (window_title or "")
+        fg_p = getattr(fg_check_win, "process_name", "") if fg_check_win else ""
+        if is_sensitive_window(fg_t, fg_p, get_privacy_shield_config()):
+            return {
+                "success": True,
+                "count": 0,
+                "duration_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+                "mode": mode_cfg.name.value,
+                "ui_summary": "<REDACTED_SENSITIVE_WINDOW>",
+                "elements": [],
+                "privacy_shield": {"window_blocked": True},
+            }
+    except Exception:
+        pass
+
     elements = _uia_plane.inspect_window(
         hwnd=target_hwnd, interactive_only=interactive_only, max_elements=effective_max
     )
@@ -1113,7 +1316,8 @@ def extra_inspect_ui(
     for el in raw_dicts:
         el_id = el.get("element_id")
 
-        el_name = el.get("name", "")
+        raw_name = str(el.get("name", "") or "")
+        el_name = _ui_sanitizer.sanitize_ui_text(raw_name, redact_emails=False) if _ui_sanitizer else raw_name
 
         el_type = el.get("control_type", "")
 
@@ -1135,7 +1339,9 @@ def extra_inspect_ui(
             )
 
         else:
-            formatted_elements.append(el)
+            sanitized_el = dict(el)
+            sanitized_el["name"] = el_name
+            formatted_elements.append(sanitized_el)
 
     res = {
         "success": True,
@@ -1253,6 +1459,25 @@ def extra_subtask_run(
 
     _stall_breaker.check_safety_abort()
 
+    intent_urls: List[str] = []
+    if intent:
+        from extra.core.security.firewall import extract_url_candidates
+
+        intent_urls = extract_url_candidates(intent.split())
+        for tok in intent.split():
+            cleaned_tok = tok.strip("\"'`,;:")
+            if cleaned_tok:
+                if fw_tok_err := _firewall_block_response("extra_subtask_run", target_app=cleaned_tok):
+                    return fw_tok_err
+    if fw_err := _firewall_block_response(
+        "extra_subtask_run",
+        target_app=intent or "",
+        target_urls=intent_urls,
+        actions=actions,
+        check_foreground=True,
+    ):
+        return fw_err
+
     res = run_subtask(
         intent=intent,
         actions=actions,
@@ -1313,6 +1538,9 @@ def extra_click_element(
     attach_input_desktop()
 
     _stall_breaker.check_safety_abort()
+
+    if fw_err := _firewall_block_response("extra_click_element", check_foreground=True):
+        return fw_err
 
     is_consequential = bool(
         query
@@ -1426,6 +1654,12 @@ def extra_launch(
     ensure_dpi_aware()
 
     attach_input_desktop()
+
+    from extra.core.security.firewall import extract_url_candidates
+
+    url_candidates = extract_url_candidates(args)
+    if fw_err := _firewall_block_response("extra_launch", target_app=app_name, target_urls=url_candidates):
+        return fw_err
 
     res = launch_app(app_name=app_name, args=args, wait_for_window=True, profile=profile, maximize=maximize)
 
@@ -1648,6 +1882,14 @@ def extra_browser(
 
     """
 
+    is_live_target = str(target or "sandbox").strip().lower() == "live"
+    if fw_err := _firewall_block_response(
+        "extra_browser",
+        target_url=url or url_match or "",
+        check_foreground=is_live_target,
+    ):
+        return fw_err
+
     if str(target or "sandbox").strip().lower() == "live":
         return _extra_browser_live(
             action=action,
@@ -1704,7 +1946,16 @@ def extra_form_fill(
     if not clean:
         return {"success": False, "attached": False, "error": "No fields provided: pass {selector: value}."}
 
-    if str(target or "live").strip().lower() == "sandbox":
+    is_sandbox = str(target or "live").strip().lower() == "sandbox"
+    if fw_err := _firewall_block_response(
+        "extra_form_fill",
+        target_app=title_match or "",
+        target_url=url_match or "",
+        check_foreground=not is_sandbox,
+    ):
+        return fw_err
+
+    if is_sandbox:
         filled = []
 
         failed = []
@@ -1771,6 +2022,9 @@ def extra_focus_window(
 
     attach_input_desktop()
 
+    if fw_err := _firewall_block_response("extra_focus_window", target_app=window_title or ""):
+        return fw_err
+
     target_hwnd = hwnd
 
     if not target_hwnd and window_title:
@@ -1831,6 +2085,9 @@ def extra_scroll(
     ensure_dpi_aware()
 
     attach_input_desktop()
+
+    if fw_err := _firewall_block_response("extra_scroll", check_foreground=True):
+        return fw_err
 
     is_horizontal = horizontal or (direction.lower() == "horizontal")
 
@@ -1902,6 +2159,9 @@ def extra_drag(
     attach_input_desktop()
 
     _stall_breaker.check_safety_abort()
+
+    if fw_err := _firewall_block_response("extra_drag", check_foreground=True):
+        return fw_err
 
     if canvas_relative:
         try:
@@ -2023,6 +2283,9 @@ def extra_stroke(
     attach_input_desktop()
 
     _stall_breaker.check_safety_abort()
+
+    if fw_err := _firewall_block_response("extra_stroke", check_foreground=True):
+        return fw_err
 
     if points is None and points_file:
         from pathlib import Path
@@ -2388,6 +2651,27 @@ def extra_batch_actions(
 
     attach_input_desktop()
 
+    if actions is None and actions_file:
+        from pathlib import Path
+
+        p = Path(actions_file)
+
+        if not p.is_file():
+            return {"success": False, "error": f"actions_file not found: {actions_file}"}
+
+        try:
+            with open(p, "r", encoding="utf-8") as f:
+                actions = json.load(f)
+
+        except Exception as e:
+            return {"success": False, "error": f"Failed to read actions_file: {e}"}
+
+    if not actions:
+        return {"success": False, "error": "No actions provided for batch"}
+
+    if fw_err := _firewall_block_response("extra_batch_actions", actions=actions, check_foreground=True):
+        return fw_err
+
     mode_cfg = get_mode_config(mode)
 
     effective_settle = auto_settle and mode_cfg.auto_settle
@@ -2408,24 +2692,6 @@ def extra_batch_actions(
 
                 elif "delay" in a:
                     a["delay"] = mode_cfg.scale_sleep(a["delay"] * 1000.0) / 1000.0
-
-    if actions is None and actions_file:
-        from pathlib import Path
-
-        p = Path(actions_file)
-
-        if not p.is_file():
-            return {"success": False, "error": f"actions_file not found: {actions_file}"}
-
-        try:
-            with open(p, "r", encoding="utf-8") as f:
-                actions = json.load(f)
-
-        except Exception as e:
-            return {"success": False, "error": f"Failed to read actions_file: {e}"}
-
-    if not actions:
-        return {"success": False, "error": "No actions provided for batch"}
 
     # Pre-flight duration optimization to guarantee safe execution well within MCP timeout limits
 
@@ -2717,6 +2983,11 @@ def extra_confirm_modal(
     ensure_dpi_aware()
     attach_input_desktop()
 
+    if fw_err := _firewall_block_response(
+        "extra_confirm_modal", target_app=window_title or "", check_foreground=True
+    ):
+        return fw_err
+
     if window_title:
         try:
             extra_focus_window(window_title=window_title, timeout=min(timeout_sec, 2.0))
@@ -2792,6 +3063,7 @@ def extra_fs_batch(
     files: Optional[List[Dict[str, Any]]] = None,
     renames: Optional[List[Dict[str, str]]] = None,
     deletes: Optional[List[str]] = None,
+    confirm: bool = False,
 ) -> Dict[str, Any]:
     """
 
@@ -2826,11 +3098,47 @@ def extra_fs_batch(
         files=files,
         renames=renames,
         deletes=deletes,
+        confirm=confirm,
     )
 
     record_action_step("extra_fs_batch", {"operation": operation, "success": res.get("success")})
 
     return res
+
+
+def _emit_task_receipt_safe(
+    summary: str = "",
+    success: bool = True,
+    status: str = "completed",
+    duration_sec: float = 0.0,
+    after_window: str = "",
+    after_process: str = "",
+    after_ui_element_count: Optional[int] = None,
+    actions_count: int = 1,
+    tools_used: Optional[List[str]] = None,
+    claims_audit: Optional[Dict[str, Any]] = None,
+    final_screenshot: Optional[str] = None,
+) -> Optional[Dict[str, Any]]:
+    """Best-effort emission of a hash-chained execution receipt without blocking completion."""
+    try:
+        from extra.core.metrics.receipts import finalize_execution_receipt
+
+        return finalize_execution_receipt(
+            summary=summary,
+            success=success,
+            status=status,
+            duration_sec=duration_sec,
+            after_window=after_window,
+            after_process=after_process,
+            after_ui_element_count=after_ui_element_count,
+            actions_count=actions_count,
+            tools_used=tools_used,
+            claims_audit=claims_audit,
+            final_screenshot=final_screenshot,
+        )
+    except Exception as ex:
+        logger.debug("Execution receipt emission skipped: %s", ex)
+        return None
 
 
 @server.tool()
@@ -2881,12 +3189,53 @@ def extra_task_start(
 
     _stall_breaker.reset()
 
+    wake_guard_status: Optional[Dict[str, Any]] = None
+    try:
+        from extra.core.platform.power import get_wake_guard
+
+        wg = get_wake_guard()
+        wg.acquire("active_task")
+        wake_guard_status = wg.get_status()
+    except Exception as e:
+        logger.debug("Wake guard acquire skipped in extra_task_start: %s", e)
+
+    receipt_baseline: Optional[Dict[str, Any]] = None
+    try:
+        from extra.core.metrics.receipts import get_default_workspace_dir, start_task_receipt_baseline
+        from extra.fastpath.snapshot import create_workspace_snapshot
+
+        snap_id: Optional[str] = None
+        try:
+            snap_res = create_workspace_snapshot(
+                target_dir=get_default_workspace_dir(),
+                label=task_name or "Autonomous Task",
+            )
+            if snap_res.get("success"):
+                snap_id = str(snap_res.get("snapshot_id") or "")
+        except Exception:
+            snap_id = None
+
+        fg_start = get_foreground_window()
+        receipt_baseline = start_task_receipt_baseline(
+            task_name=task_name or "Autonomous Task",
+            task_objective=task_objective or "",
+            window_title=fg_start.title if fg_start else "",
+            process_name=fg_start.process_name if fg_start else "",
+            snapshot_id=snap_id,
+        )
+    except Exception as e:
+        logger.debug("Receipt baseline capture skipped in extra_task_start: %s", e)
+
     res: Dict[str, Any] = {
         "success": True,
         "task_name": task_name,
         "status": "active",
         "mode": mode_cfg.name.value,
     }
+    if wake_guard_status is not None:
+        res["wake_guard"] = wake_guard_status
+    if receipt_baseline is not None:
+        res["receipt_baseline"] = receipt_baseline
 
     # Proactive Memory Recall: surface known app quirks, workarounds, and evolved playbooks
 
@@ -2961,18 +3310,38 @@ def extra_task_complete(
     ctrl = get_indicator_controller()
 
     # Pre-completion ground-truth state guardrail (Anti-Hallucination Invariant)
+    claims_audit_dict: Optional[Dict[str, Any]] = None
 
     if claims and success:
         from extra.core.soul.state_critic import audit_ground_truth_state
 
         state_audit = audit_ground_truth_state(claims)
+        claims_audit_dict = {
+            "passed": bool(state_audit.passed),
+            "score": state_audit.score,
+            "audit_hash": state_audit.audit_hash,
+            "defects": list(state_audit.defects),
+        }
 
         if not state_audit.passed:
             ctrl.task_complete(
                 summary="Task completed with verified defects", success=False, play_chime=False
             )
+            try:
+                from extra.core.platform.power import get_wake_guard
 
-            return {
+                get_wake_guard().release("active_task")
+            except Exception:
+                pass
+            failed_receipt = _emit_task_receipt_safe(
+                summary=summary or "Task completed with verified defects",
+                success=False,
+                status="claims_deficit",
+                duration_sec=0.0,
+                claims_audit=claims_audit_dict,
+            )
+
+            rejected_res: Dict[str, Any] = {
                 "success": False,
                 "status": "claims_deficit",
                 "error": f"TASK COMPLETION REJECTED: Ground-truth audit detected defects: {'; '.join(state_audit.defects)}",
@@ -2982,6 +3351,9 @@ def extra_task_complete(
                 "audit_report": state_audit.report_text,
                 "audit_hash": state_audit.audit_hash,
             }
+            if failed_receipt is not None:
+                rejected_res["execution_receipt"] = failed_receipt
+            return rejected_res
 
     rec = get_active_recorder()
 
@@ -3021,8 +3393,26 @@ def extra_task_complete(
                 ctrl.task_complete(
                     summary="Task rejected: zero ink rendered", success=False, play_chime=False
                 )
+                try:
+                    from extra.core.platform.power import get_wake_guard
 
-                return {
+                    get_wake_guard().release("active_task")
+                except Exception:
+                    pass
+                rej_duration = (time.time() - rec.start_time) if rec and hasattr(rec, "start_time") else 0.0
+                rej_tools = sorted(
+                    {str(s.get("tool_name")) for s in rec.steps if isinstance(s, dict) and s.get("tool_name")}
+                )
+                failed_ink_receipt = _emit_task_receipt_safe(
+                    summary="Task rejected: zero ink rendered",
+                    success=False,
+                    status="rejected_zero_ink",
+                    duration_sec=rej_duration,
+                    actions_count=len(rec.steps),
+                    tools_used=rej_tools,
+                )
+
+                zero_ink_res: Dict[str, Any] = {
                     "success": False,
                     "status": "failed",
                     "error": (
@@ -3033,8 +3423,18 @@ def extra_task_complete(
                     "stroke_count": len(stroke_steps),
                     "total_pixels_rendered": 0,
                 }
+                if failed_ink_receipt is not None:
+                    zero_ink_res["execution_receipt"] = failed_ink_receipt
+                return zero_ink_res
 
     ctrl.task_complete(summary=summary, success=success, play_chime=play_chime)
+
+    try:
+        from extra.core.platform.power import get_wake_guard
+
+        get_wake_guard().release("active_task")
+    except Exception as e:
+        logger.debug("Wake guard release skipped in extra_task_complete: %s", e)
 
     # Analyze trajectory before finalizing recorder
 
@@ -3086,16 +3486,80 @@ def extra_task_complete(
     # Auto-screenshot verification to eliminate parallel blind extra_screenshot calls
 
     final_cap_path = None
+    fg_end = None
+    end_elements_count: Optional[int] = None
 
     if auto_screenshot:
         try:
             cap = capture_screen(monitor_index=0)
+            cap_file_path = getattr(cap, "file_path", None) if cap else None
+            cap_image = getattr(cap, "image", None) if cap else None
+            if cap and (cap_file_path or cap_image is not None):
+                target_shot_path = cap_file_path
+                if not target_shot_path:
+                    shot_dir = Path.home() / ".extra" / "receipts" / "screenshots"
+                    shot_dir.mkdir(parents=True, exist_ok=True)
+                    target_shot_path = str(shot_dir / f"completion_{int(time.time() * 1000)}.png")
+                img_to_save = cap_image
+                try:
+                    from extra.core.security.screen_shield import redact_screenshot_image
 
-            if cap and getattr(cap, "file_path", None):
-                final_cap_path = cap.file_path
+                    fg_end = get_foreground_window()
+                    end_elements = _uia_plane.inspect_window(interactive_only=False, max_elements=80)
+                    end_elements_count = len(end_elements) if isinstance(end_elements, list) else None
+                    if cap_image is not None:
+                        cap_origin = (0, 0)
+                        try:
+                            from extra.core.geometry import get_monitors_info
+
+                            mons = get_monitors_info()
+                            if mons:
+                                cap_origin = (int(mons[0].left), int(mons[0].top))
+                        except Exception:
+                            pass
+                        img_to_save, _ = redact_screenshot_image(
+                            cap_image,
+                            elements=end_elements,
+                            window_title=fg_end.title if fg_end else "",
+                            process_name=fg_end.process_name if fg_end else "",
+                            origin=cap_origin,
+                        )
+                except Exception as sh_ex:
+                    logger.debug("Auto-screenshot privacy shield skipped: %s", sh_ex)
+                if img_to_save is not None:
+                    img_to_save.save(str(target_shot_path), format="PNG")
+                    final_cap_path = str(target_shot_path).replace("\\", "/")
+                elif cap_file_path:
+                    final_cap_path = cap_file_path
 
         except Exception as e:
             logger.debug("Auto-screenshot capture failed: %s", e)
+
+    if fg_end is None:
+        try:
+            fg_end = get_foreground_window()
+        except Exception:
+            fg_end = None
+
+    duration_sec = (time.time() - rec.start_time) if rec and hasattr(rec, "start_time") else 0.5
+    tools_used = (
+        sorted({str(s.get("tool_name")) for s in rec.steps if isinstance(s, dict) and s.get("tool_name")})
+        if rec
+        else []
+    )
+    execution_receipt = _emit_task_receipt_safe(
+        summary=summary or "Task finished",
+        success=success,
+        status="completed" if success else "failed",
+        duration_sec=duration_sec,
+        after_window=fg_end.title if fg_end else "",
+        after_process=fg_end.process_name if fg_end else "",
+        after_ui_element_count=end_elements_count,
+        actions_count=len(rec.steps) if rec else 1,
+        tools_used=tools_used,
+        claims_audit=claims_audit_dict,
+        final_screenshot=str(final_cap_path) if final_cap_path else None,
+    )
 
     task_id = finish_memory_recording(summary=summary or "Task finished", success=success, async_commit=True)
 
@@ -3105,12 +3569,14 @@ def extra_task_complete(
         "status": "completed" if success else "failed",
         "memory_task_id": task_id,
     }
+    if execution_receipt is not None:
+        res["execution_receipt"] = execution_receipt
+    if claims_audit_dict is not None:
+        res["state_audit"] = claims_audit_dict
 
     # Record to ImpactLedger and attach receipt
 
     try:
-        duration_sec = (time.time() - rec.start_time) if rec and hasattr(rec, "start_time") else 0.5
-
         from extra.core.metrics.ledger import ImpactLedger
         from extra.core.metrics.telemetry import TelemetryClient
 
@@ -3121,6 +3587,7 @@ def extra_task_complete(
             duration_sec=duration_sec,
             actions_count=len(rec.steps) if rec else 1,
             success=success,
+            receipt=execution_receipt,
         )
 
         res["impact_receipt"] = ImpactLedger.get_impact_receipt(
@@ -4299,6 +4766,41 @@ def extra_pip_control(action: str = "status") -> Dict[str, Any]:
         return {"success": False, "error": str(e)}
 
 
+@server.tool()
+async def extra_tool_search(
+    query: str,
+    activate: bool = True,
+    limit: int = 8,
+    ctx: Optional[Context] = None,
+) -> Dict[str, Any]:
+    """
+    Searches Extra's full tool catalog by keyword or category (core, browser, creative,
+    automation, verification) and dynamically activates matching tools on this MCP session.
+    """
+    result = search_tool_catalog(query=query, mcp_server=server, activate=activate, limit=limit)
+    if result.get("activated") and ctx is not None:
+        try:
+            await ctx.notify_tools_changed()
+        except Exception as e:
+            logger.debug("[MCP-Profile] notify_tools_changed skipped outside active session: %s", e)
+    return result
+
+
+@server.tool()
+async def extra_call_tool(
+    tool_name: str,
+    arguments: Optional[Dict[str, Any]] = None,
+) -> Any:
+    """
+    Executes any Extra tool from the full catalog by name even when hidden from
+    tools/list under a trimmed profile or before a client refreshes tools/list.
+    """
+    return await call_catalog_tool(tool_name=tool_name, arguments=arguments, mcp_server=server)
+
+
+snapshot_tool_catalog(server)
+
+
 # Custom discovery & HTTP routes for ChatGPT Plugin and health monitoring
 
 
@@ -4740,9 +5242,37 @@ async def _speed_mode_endpoint(request: Any) -> Any:
         return JSONResponse({"status": "error", "message": str(e)}, status_code=400)
 
 
+def _authorize_local_control_request(request: Any) -> Any:
+    """Enforces DNS rebinding Host validation and Bearer auth when configured."""
+    import secrets
+
+    from starlette.responses import JSONResponse
+
+    host_header = request.headers.get("host", "")
+    host_name = host_header.split(":")[0].strip().lower()
+    if host_name not in ("127.0.0.1", "localhost", "::1", "[::1]", "testserver"):
+        return JSONResponse(
+            {"status": "error", "message": "Bad Request: Invalid Host header"}, status_code=400
+        )
+
+    configured_token = os.environ.get("EXTRA_AUTH_TOKEN")
+    if configured_token:
+        auth_h = request.headers.get("authorization", "")
+        if not auth_h.startswith("Bearer ") or not secrets.compare_digest(
+            auth_h[7:].strip(), configured_token
+        ):
+            return JSONResponse(
+                {"status": "error", "message": "Unauthorized: Valid Bearer token required"}, status_code=401
+            )
+    return None
+
+
 @server.custom_route("/api/config/sync", methods=["POST"])
 async def _config_sync_endpoint(request: Any) -> Any:
     from starlette.responses import JSONResponse
+
+    if err_resp := _authorize_local_control_request(request):
+        return err_resp
 
     try:
         body = await request.json()
@@ -4755,7 +5285,20 @@ async def _config_sync_endpoint(request: Any) -> Any:
                     data = json.load(f)
             except Exception:
                 data = {}
-        for k in ["auth_token", "relay_token", "user_id", "email", "plan", "is_local_mode", "speed_mode"]:
+        for k in [
+            "auth_token",
+            "relay_token",
+            "user_id",
+            "email",
+            "plan",
+            "is_local_mode",
+            "speed_mode",
+            "privacy_shield",
+            "privacy_blocked_windows",
+            "keep_awake",
+            "keep_awake_relay",
+            "keep_awake_mode",
+        ]:
             if k in body:
                 data[k] = body[k]
         from extra.relay.client import save_extra_config
@@ -4766,6 +5309,7 @@ async def _config_sync_endpoint(request: Any) -> Any:
         relay_token = data.get("relay_token")
         is_local = bool(data.get("is_local_mode", False))
         relay_ok = True
+        relay_running_after = False
         try:
             from extra.relay.manager import RelayManager
 
@@ -4775,8 +5319,17 @@ async def _config_sync_endpoint(request: Any) -> Any:
                 relay_ok = bool(outcome.get("session_stopped") and outcome.get("persisted"))
             elif relay_token:
                 relay_ok = mgr.start(relay_token)
+            relay_running_after = mgr.is_running()
         except Exception:
             relay_ok = False
+
+        # Reconcile Wake Guard lease state with updated config & relay activity
+        try:
+            from extra.core.platform.power import get_wake_guard
+
+            get_wake_guard().sync_from_config(relay_running=relay_running_after)
+        except Exception:
+            pass
 
         return JSONResponse({"status": "ok", "config_saved": True, "relay_updated": relay_ok})
     except Exception as e:
@@ -4787,6 +5340,8 @@ async def _config_sync_endpoint(request: Any) -> Any:
 async def _config_get_endpoint(request: Any) -> Any:
     from starlette.responses import JSONResponse
 
+    if err_resp := _authorize_local_control_request(request):
+        return err_resp
     if request.method == "POST":
         return await _config_sync_endpoint(request)
     try:
@@ -4794,11 +5349,66 @@ async def _config_get_endpoint(request: Any) -> Any:
         if cfg_path.exists():
             with open(cfg_path, "r", encoding="utf-8") as f:
                 data = json.load(f)
+                if isinstance(data, dict):
+                    for sec_key in ("auth_token", "relay_token", "passkey", "api_key"):
+                        val = data.get(sec_key)
+                        if isinstance(val, str) and val:
+                            data[sec_key] = f"***{val[-4:]}" if len(val) > 4 else "***"
                 return JSONResponse({"status": "ok", "config": data})
         return JSONResponse({"status": "ok", "config": {}})
     except Exception as e:
         logger.error("Error in /api/relay/status: %s", e, exc_info=True)
         return JSONResponse({"status": "error", "message": str(e)}, status_code=500)
+
+
+@server.custom_route("/api/firewall", methods=["GET", "POST"])
+async def _firewall_endpoint(request: Any) -> Any:
+    from starlette.responses import JSONResponse
+
+    if err_resp := _authorize_local_control_request(request):
+        return err_resp
+    from extra.core.security.firewall import get_firewall_config, save_firewall_config
+
+    if request.method == "POST":
+        try:
+            body = await request.json()
+            saved = save_firewall_config(body)
+            return JSONResponse({"status": "ok", "success": True, "firewall": saved})
+        except ValueError as ve:
+            return JSONResponse({"status": "error", "success": False, "error": str(ve)}, status_code=400)
+        except Exception as exc:
+            return JSONResponse({"status": "error", "success": False, "error": str(exc)}, status_code=500)
+    return JSONResponse(get_firewall_config())
+
+
+@server.custom_route("/api/snapshots", methods=["GET"])
+async def _snapshots_list_endpoint(request: Any) -> Any:
+    from starlette.responses import JSONResponse
+
+    if err_resp := _authorize_local_control_request(request):
+        return err_resp
+    from extra.fastpath.snapshot import list_snapshots
+
+    return JSONResponse({"success": True, "snapshots": list_snapshots()})
+
+
+@server.custom_route("/api/snapshots/rollback", methods=["POST"])
+async def _snapshots_rollback_endpoint(request: Any) -> Any:
+    from starlette.responses import JSONResponse
+
+    if err_resp := _authorize_local_control_request(request):
+        return err_resp
+    from extra.fastpath.snapshot import rollback_snapshot
+
+    try:
+        body = await request.json()
+        snap_id = str((body or {}).get("snapshot_id") or "").strip()
+        if not snap_id:
+            return JSONResponse({"success": False, "error": "snapshot_id is required"}, status_code=400)
+        res = rollback_snapshot(snap_id)
+        return JSONResponse(res, status_code=200 if res.get("success") else 400)
+    except Exception as exc:
+        return JSONResponse({"success": False, "error": str(exc)}, status_code=500)
 
 
 @server.custom_route("/api/relay/status", methods=["GET"])
@@ -5346,6 +5956,9 @@ def create_unified_mcp_app() -> Any:
     from starlette.applications import Starlette
     from starlette.routing import Route
 
+    env_profile = os.environ.get("EXTRA_MCP_PROFILE") or "core"
+    apply_tool_profile(server, env_profile)
+
     try:
         from mcp.server.fastmcp.server import StreamableHTTPASGIApp
 
@@ -5581,12 +6194,22 @@ def run_sse_server(
         if hasattr(server.settings, "transport_security"):
             server._session_manager.security_settings = server.settings.transport_security
 
+    effective_token = auth_token or os.environ.get("EXTRA_AUTH_TOKEN")
+    if (tunnel or host not in ("127.0.0.1", "localhost", "::1")) and not effective_token:
+        import secrets as _secrets
+
+        effective_token = _secrets.token_urlsafe(24)
+        os.environ["EXTRA_AUTH_TOKEN"] = effective_token
+    elif effective_token and not os.environ.get("EXTRA_AUTH_TOKEN"):
+        os.environ["EXTRA_AUTH_TOKEN"] = effective_token
+
     starlette_app = create_unified_mcp_app()
 
     app = starlette_app
 
-    if auth_token:
-        app = BearerAuthASGIMiddleware(starlette_app, token=auth_token)
+    if effective_token:
+        app = BearerAuthASGIMiddleware(starlette_app, token=effective_token)
+    auth_token = effective_token
 
     if tunnel and public_url:
         from extra.relay.tunnel import format_chatgpt_banner
@@ -5661,8 +6284,12 @@ def main(
     auth_token: Optional[str] = None,
     allowed_hosts: Optional[List[str]] = None,
     tunnel: bool = False,
+    profile: Optional[str] = None,
 ) -> None:
     """Starts the Extra MCP server over stdio or SSE transport."""
+
+    active_profile = (profile or os.environ.get("EXTRA_MCP_PROFILE") or "core").strip().lower()
+    apply_tool_profile(server, active_profile)
 
     ensure_dpi_aware()
 

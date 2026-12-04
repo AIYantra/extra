@@ -360,7 +360,7 @@ export function DashboardTopBar({
                       <span>Software Updates</span>
                     </span>
                     <span className="text-[10px] font-mono text-[#868c98]">
-                      {installedVersionLabel || "v0.4.3"}
+                      {installedVersionLabel || "v0.4.4"}
                     </span>
                   </button>
                   <button

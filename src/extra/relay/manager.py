@@ -261,6 +261,12 @@ class RelayManager:
                 asyncio.set_event_loop(self._loop)
                 try:
                     logger.info("Relay worker loop active for device %s", self._device_name)
+                    try:
+                        from extra.core.platform.power import get_wake_guard
+
+                        get_wake_guard().acquire("relay_tunnel", is_relay=True)
+                    except Exception:
+                        pass
                     self._loop.run_until_complete(
                         run_relay_loop(
                             hub_url=self._hub_url,
@@ -278,6 +284,12 @@ class RelayManager:
                         if self._thread is None or self._thread is worker_thread:
                             self._last_error = str(ex)
                 finally:
+                    try:
+                        from extra.core.platform.power import get_wake_guard
+
+                        get_wake_guard().release("relay_tunnel")
+                    except Exception:
+                        pass
                     with self._lock:
                         # Only clear/transition if this worker has not been superseded
                         if self._thread is None or self._thread is worker_thread:
@@ -439,7 +451,7 @@ class RelayManager:
             # Health probe against HTTPS endpoint
             req = urllib.request.Request(
                 "https://extra.yantraos.com/health",
-                headers={"User-Agent": "Extra-Desktop/0.4.3"},
+                headers={"User-Agent": "Extra-Desktop/0.4.4"},
             )
             with urllib.request.urlopen(req, timeout=4.0) as resp:
                 elapsed_ms = round((time.perf_counter() - start) * 1000, 1)

@@ -245,3 +245,58 @@ def test_a08_dedup_store_prunes_expired_entries(tmp_path: Path) -> None:
     assert store.get("acct1", "dev1", "act_ttl") is not None
     time.sleep(0.08)
     assert store.get("acct1", "dev1", "act_ttl") is None
+
+
+def test_p01_screenshot_upload_consumes_dynamic_ephemeral_s3_key(tmp_path: Path) -> None:
+    from PIL import Image
+
+    img_path = tmp_path / "shot.png"
+    Image.new("RGB", (64, 48), color=(12, 34, 56)).save(img_path)
+
+    class _FakeResp:
+        status_code = 200
+
+        def json(self):
+            return {
+                "success": True,
+                "action_id": "act_p01",
+                "s3_key": "ephemeral-screenshots/usr_abc/act_p01.jpg",
+                "image_url": "https://s3.ap-south-1.amazonaws.com/presigned?X-Amz-Signature=deadbeef",
+                "expires_in": 180,
+            }
+
+    class _FakeSession:
+        def __init__(self):
+            self.calls = []
+
+        def post(self, url, data=None, headers=None, timeout=6):
+            self.calls.append((url, len(data or b""), headers))
+            return _FakeResp()
+
+    fake_session = _FakeSession()
+
+    async def _fake_exec(tool_name, args):
+        return {"file_path": str(img_path), "distilled_ui": "[WIN: Test]"}
+
+    with (
+        patch.object(relay_client, "_CUSTOM_TOOL_EXECUTOR", _fake_exec),
+        patch.object(relay_client, "get_upload_session", return_value=fake_session),
+    ):
+        outcome = asyncio.run(
+            relay_client.execute_local_tool(
+                "extra_screenshot",
+                {},
+                action_id="act_p01",
+                relay_token="extra_rel_p01",
+            )
+        )
+
+    assert outcome["success"] is True
+    res = outcome["result"]
+    assert res["s3_image_key"] == "ephemeral-screenshots/usr_abc/act_p01.jpg"
+    assert "X-Amz-Signature=deadbeef" in res["image_url"]
+    assert "/screenshots/" not in res["image_url"]
+    assert len(fake_session.calls) == 1
+    sent_headers = fake_session.calls[0][2]
+    assert sent_headers["Authorization"] == "Bearer extra_rel_p01"
+    assert sent_headers["X-Extra-Passkey"] == "extra_rel_p01"

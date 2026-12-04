@@ -1,8 +1,8 @@
 {
   "$schema": "https://glama.ai/mcp/schemas/server.json",
   "name": "extra",
-  "version": "0.4.3",
-  "description": "Flashless Linux, Windows & macOS Computer-Use Engine & MCP Server",
+  "version": "0.4.4",
+  "description": "Open-source Computer Use MCP server for Windows, macOS & Linux with 225x lower token cost than screenshot loops",
   "maintainers": [
     "OSYantra",
     "AIYantra"

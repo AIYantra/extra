@@ -46,7 +46,7 @@ export function DashboardSidebar({
 
   const navItems: NavItem[] = [
     { id: "overview", label: "Dashboard", icon: LayoutDashboard },
-    { id: "tools", label: "Tools & Skills", icon: Wrench, badge: "40" },
+    { id: "tools", label: "Tools & Skills", icon: Wrench, badge: "43" },
     { id: "memory", label: "Memory Graph", icon: Network, badge: "Kùzu" },
     { id: "sessions", label: "History", icon: FileCheck2 },
     { id: "integrations", label: "Integrations", icon: Cable },

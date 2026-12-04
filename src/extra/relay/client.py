@@ -135,6 +135,7 @@ DEFAULT_ALLOWED_RELAY_TOOLS = frozenset(
         "extra_task_complete",
         "extra_launch",
         "extra_confirm_modal",
+        "extra_verify_state",
     }
 )
 
@@ -400,41 +401,52 @@ async def execute_local_tool(
                     up_url = f"https://extra.yantraos.com/api/action/upload?action_id={safe_q_id}"
                     up_headers = {
                         "Content-Type": "image/jpeg",
-                        "User-Agent": "Extra-Client/0.4.3",
+                        "User-Agent": "Extra-Client/0.4.4",
                     }
                     if relay_token and relay_token != "anonymous":
+                        up_headers["Authorization"] = f"Bearer {relay_token}"
                         up_headers["X-Extra-Passkey"] = relay_token
+
+                    def _apply_upload_payload(raw_json: Any, via: str) -> bool:
+                        if not isinstance(raw_json, dict) or not raw_json.get("success", True):
+                            return False
+                        s3_key = str(raw_json.get("s3_key") or "").strip()
+                        if s3_key:
+                            inner_res["s3_image_key"] = s3_key
+                        img_url = str(raw_json.get("image_url") or "").strip()
+                        if img_url:
+                            inner_res["image_url"] = img_url
+                        if not s3_key and not img_url:
+                            return False
+                        logger.info(
+                            "Uploaded full-resolution screenshot (%sx%s, %s bytes) via %s.",
+                            w,
+                            h,
+                            len(img_data),
+                            via,
+                        )
+                        return True
 
                     session = get_upload_session()
                     if session is not None:
                         up_resp = session.post(up_url, data=img_data, headers=up_headers, timeout=6)
                         if up_resp.status_code == 200:
-                            inner_res["s3_image_key"] = f"screenshots/{act_id}.jpg"
-                            inner_res["image_url"] = f"https://extra.yantraos.com/screenshots/{act_id}.jpg"
-                            logger.info(
-                                "Uploaded full-resolution screenshot (%sx%s, %s bytes) to S3 via persistent session.",
-                                w,
-                                h,
-                                len(img_data),
-                            )
-                            return True
+                            try:
+                                resp_json = up_resp.json()
+                            except Exception:
+                                resp_json = {}
+                            return _apply_upload_payload(resp_json, "persistent session")
                     else:
                         up_req = urllib.request.Request(
                             up_url, data=img_data, headers=up_headers, method="POST"
                         )
                         with urllib.request.urlopen(up_req, timeout=6) as up_resp:
                             if up_resp.status == 200:
-                                inner_res["s3_image_key"] = f"screenshots/{act_id}.jpg"
-                                inner_res["image_url"] = (
-                                    f"https://extra.yantraos.com/screenshots/{act_id}.jpg"
-                                )
-                                logger.info(
-                                    "Uploaded full-resolution screenshot (%sx%s, %s bytes) to S3 via urllib.",
-                                    w,
-                                    h,
-                                    len(img_data),
-                                )
-                                return True
+                                try:
+                                    resp_json = json.loads(up_resp.read().decode("utf-8"))
+                                except Exception:
+                                    resp_json = {}
+                                return _apply_upload_payload(resp_json, "urllib")
                 except Exception as ex:
                     logger.debug("Full-res screenshot upload failed, falling back to safe thumbnail: %s", ex)
                 return False
@@ -454,7 +466,7 @@ async def execute_local_tool(
         return {"success": False, "error": str(e)}
 
 
-async def run_relay_loop(
+async def _run_relay_loop_inner(
     hub_url: str = DEFAULT_RELAY_URL,
     token: str = "anonymous",
     device_id: Optional[str] = None,
@@ -836,6 +848,45 @@ async def run_relay_loop(
     if on_state_change:
         try:
             on_state_change("disabled" if halted_disabled else "stopped", None)
+        except Exception:
+            pass
+
+
+async def run_relay_loop(
+    hub_url: str = DEFAULT_RELAY_URL,
+    token: str = "anonymous",
+    device_id: Optional[str] = None,
+    device_name: Optional[str] = None,
+    reconnect_delay: float = 3.0,
+    on_state_change: Optional[Any] = None,
+    stop_event: Optional[Any] = None,
+    dedup_cache_path: Optional[Any] = None,
+    dedup_ttl_sec: float = ACTION_DEDUP_TTL_SEC,
+) -> None:
+    """Runs the outbound WebSocket relay while managing an opt-in relay Wake Guard lease."""
+    try:
+        from extra.core.platform.power import get_wake_guard
+
+        get_wake_guard().acquire("relay_tunnel", is_relay=True)
+    except Exception:
+        pass
+    try:
+        await _run_relay_loop_inner(
+            hub_url=hub_url,
+            token=token,
+            device_id=device_id,
+            device_name=device_name,
+            reconnect_delay=reconnect_delay,
+            on_state_change=on_state_change,
+            stop_event=stop_event,
+            dedup_cache_path=dedup_cache_path,
+            dedup_ttl_sec=dedup_ttl_sec,
+        )
+    finally:
+        try:
+            from extra.core.platform.power import get_wake_guard
+
+            get_wake_guard().release("relay_tunnel")
         except Exception:
             pass
 

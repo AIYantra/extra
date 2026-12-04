@@ -16,12 +16,12 @@ describe("appMeta", () => {
     expect(PRODUCT_NAME).toBe("Extra");
     expect(RELAY_HOST).toBe("extra.yantraos.com");
 
-    setAppVersion("v0.4.3");
-    expect(getAppVersion()).toBe("0.4.3");
-    expect(getAppVersionLabel()).toBe("v0.4.3");
+    setAppVersion("v0.4.4");
+    expect(getAppVersion()).toBe("0.4.4");
+    expect(getAppVersionLabel()).toBe("v0.4.4");
 
     setAppVersion("");
-    expect(getAppVersion()).toBe("0.4.3");
+    expect(getAppVersion()).toBe("0.4.4");
 
     setAppVersion(DEFAULT_APP_VERSION);
     expect(getAppVersion()).toBe(DEFAULT_APP_VERSION);

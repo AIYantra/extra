@@ -1,6 +1,6 @@
 {
   "name": "extra-app",
-  "version": "0.4.3",
+  "version": "0.4.4",
   "description": "ExtraApp — Sovereign desktop companion & mission control cockpit for Extra computer-use engine",
   "private": true,
   "type": "module",
@@ -23,6 +23,7 @@
     "cn": "^0.5.0",
     "lucide-react": "^1.45.0",
     "next-themes": "^0.4.6",
+    "qrcode.react": "^4.2.0",
     "radix-ui": "^1.8.1",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",

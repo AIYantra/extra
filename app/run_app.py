@@ -1698,6 +1698,23 @@ def get_operator_info():
     }
 
 
+def get_receipt_chain_status() -> dict:
+    """Verifies the local execution_receipts.jsonl hash chain for Cockpit UI display."""
+    receipts_file = EXTRA_DIR / "metrics" / "execution_receipts.jsonl"
+    try:
+        from extra.core.metrics.receipts import verify_receipt_chain
+
+        return verify_receipt_chain(receipts_path=receipts_file)
+    except Exception as exc:
+        return {
+            "valid": False,
+            "count": 0,
+            "head_hash": "GENESIS",
+            "broken_index": 0,
+            "reason": str(exc),
+        }
+
+
 def get_real_sessions():
     impact_file = EXTRA_DIR / "metrics" / "impact_ledger.json"
     rows = []
@@ -1714,19 +1731,29 @@ def get_real_sessions():
                 app_name = ev.get("app") or mapped[0]
                 plane = mapped[1]
                 intent = mapped[2]
-                rows.append(
-                    {
-                        "id": f"sess-{i}",
-                        "title": f"Mission: {intent}",
-                        "app": app_name,
-                        "location": plane,
-                        "status": "Success" if ev.get("success", True) else "Failed",
-                        "duration": f"{ev.get('duration_sec', 0.5):.2f}s",
-                        "date": ev.get("timestamp", "2026-11-01T18:00:00")[:16].replace("T", " "),
-                        "tokens_saved": ev.get("tokens_saved", 0),
-                        "cost_saved": ev.get("cost_saved_usd", 0),
-                    }
-                )
+                row = {
+                    "id": f"sess-{i}",
+                    "title": f"Mission: {intent}",
+                    "app": app_name,
+                    "location": plane,
+                    "status": "Success" if ev.get("success", True) else "Failed",
+                    "duration": f"{ev.get('duration_sec', 0.5):.2f}s",
+                    "date": ev.get("timestamp", "2026-11-01T18:00:00")[:16].replace("T", " "),
+                    "tokens_saved": ev.get("tokens_saved", 0),
+                    "cost_saved": ev.get("cost_saved_usd", 0),
+                }
+                if ev.get("receipt_hash"):
+                    row["receipt_hash"] = ev["receipt_hash"]
+                    row["snapshot_id"] = ev.get("snapshot_id")
+                    row["before_window"] = ev.get("before_window", "")
+                    row["after_window"] = ev.get("after_window", "")
+                    row["files_changed_count"] = ev.get("files_changed_count", 0)
+                    row["files_created"] = ev.get("files_created", [])
+                    row["files_modified"] = ev.get("files_modified", [])
+                    row["files_deleted"] = ev.get("files_deleted", [])
+                    if "claims_passed" in ev:
+                        row["claims_passed"] = bool(ev["claims_passed"])
+                rows.append(row)
         except Exception:
             pass
     return rows
@@ -3041,6 +3068,24 @@ class SPAHandler(SimpleHTTPRequestHandler):
             return self._send_json({"status": "ok", "clients": get_connected_clients()})
         elif clean_path in ("/api/extra/sessions", "/api/sessions", "/api/extra/runs", "/api/runs"):
             return self._send_json(get_real_sessions())
+        elif clean_path in ("/api/extra/receipts/verify", "/api/receipts/verify"):
+            return self._send_json(get_receipt_chain_status())
+        elif clean_path in ("/api/extra/firewall", "/api/firewall"):
+            if not self._is_authorized_client():
+                return self._send_json(
+                    {"error": "Unauthorized: Access requires loopback origin or Bearer token"}, 401
+                )
+            from extra.core.security.firewall import get_firewall_config
+
+            return self._send_json(get_firewall_config())
+        elif clean_path in ("/api/extra/snapshots", "/api/snapshots"):
+            if not self._is_authorized_client():
+                return self._send_json(
+                    {"error": "Unauthorized: Access requires loopback origin or Bearer token"}, 401
+                )
+            from extra.fastpath.snapshot import list_snapshots
+
+            return self._send_json({"success": True, "snapshots": list_snapshots()})
         elif clean_path in ("/api/extra/lineage", "/api/lineage"):
             return self._send_json(get_real_lineage())
         elif clean_path in ("/api/extra/doctor", "/api/doctor"):
@@ -3183,7 +3228,40 @@ class SPAHandler(SimpleHTTPRequestHandler):
             curr = json.loads(cfg_file.read_text(encoding="utf-8")) if cfg_file.exists() else {}
             curr.update(req_data)
             curr["updated_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ")
-            cfg_file.write_text(json.dumps(curr, indent=2), encoding="utf-8")
+            try:
+                from extra.relay.client import save_extra_config
+
+                save_extra_config(cfg_file, curr)
+            except Exception:
+                cfg_file.write_text(json.dumps(curr, indent=2), encoding="utf-8")
+            try:
+                from extra.core.platform.power import get_wake_guard
+
+                get_wake_guard().sync_from_config(config_path=cfg_file, relay_running=bool(_RELAY_RUNNING))
+            except Exception:
+                pass
+            if any(
+                k in req_data for k in ("keep_awake", "keep_awake_relay", "keep_awake_mode", "privacy_shield")
+            ):
+                sync_payload = {
+                    k: curr[k]
+                    for k in ("keep_awake", "keep_awake_relay", "keep_awake_mode", "privacy_shield")
+                    if k in curr
+                }
+
+                def _forward_config_sync(payload_dict: dict) -> None:
+                    try:
+                        sync_req = urllib.request.Request(
+                            "http://127.0.0.1:8000/api/config/sync",
+                            data=json.dumps(payload_dict).encode("utf-8"),
+                            headers={"Content-Type": "application/json"},
+                            method="POST",
+                        )
+                        urllib.request.urlopen(sync_req, timeout=0.5)
+                    except Exception:
+                        pass
+
+                threading.Thread(target=_forward_config_sync, args=(sync_payload,), daemon=True).start()
             return self._send_json({"success": True, "config": curr})
 
         elif clean_path in ("/api/clients/configure", "/api/extra/clients/configure"):
@@ -3271,6 +3349,95 @@ class SPAHandler(SimpleHTTPRequestHandler):
                     )
             ok = reveal_file_in_explorer(target_path)
             return self._send_json({"success": ok})
+
+        elif clean_path in ("/api/extra/pairing/start", "/api/pairing/start"):
+            if not self._is_authorized_client():
+                return self._send_json(
+                    {"error": "Unauthorized: Access requires loopback origin or Bearer token"}, 401
+                )
+            try:
+                from extra.relay.pairing import request_pairing_code
+
+                data = request_pairing_code(
+                    device_name=req_data.get("device_name"),
+                    platform_name=req_data.get("platform"),
+                )
+                return self._send_json(data)
+            except Exception as ex:
+                return self._send_json({"success": False, "error": str(ex)}, 502)
+
+        elif clean_path in ("/api/extra/pairing/poll", "/api/pairing/poll"):
+            if not self._is_authorized_client():
+                return self._send_json(
+                    {"error": "Unauthorized: Access requires loopback origin or Bearer token"}, 401
+                )
+            u_code = str(req_data.get("user_code") or "").strip()
+            d_code = str(req_data.get("device_code") or "").strip()
+            if not u_code or not d_code:
+                return self._send_json(
+                    {"success": False, "error": "user_code and device_code are required"}, 400
+                )
+            try:
+                from extra.relay.pairing import persist_paired_credentials, poll_pairing_exchange
+
+                status_code, payload = poll_pairing_exchange(u_code, d_code)
+                if status_code == 200 and payload.get("status") == "approved":
+                    r_tok = persist_paired_credentials(payload)
+                    creds_payload = {
+                        "relay_token": r_tok,
+                        "user": {
+                            "id": payload.get("user_id") or "",
+                            "email": payload.get("email") or "",
+                            "plan": payload.get("plan") or "free",
+                            "relay_token": r_tok,
+                        },
+                    }
+                    save_stored_credentials(creds_payload)
+                    try:
+                        from extra.core.platform.power import get_wake_guard
+                        from extra.relay.manager import RelayManager
+
+                        relay_running = bool(RelayManager.get_instance().status().get("running"))
+                        get_wake_guard().sync_from_config(relay_running=relay_running)
+                    except Exception:
+                        pass
+                    return self._send_json(payload, 200)
+                return self._send_json(payload, status_code if 200 <= status_code < 500 else 502)
+            except Exception as ex:
+                return self._send_json({"success": False, "error": str(ex)}, 502)
+
+        elif clean_path in ("/api/extra/firewall", "/api/firewall"):
+            if not self._is_authorized_client():
+                return self._send_json(
+                    {"error": "Unauthorized: Access requires loopback origin or Bearer token"}, 401
+                )
+            if not isinstance(req_data, dict):
+                return self._send_json({"success": False, "error": "Invalid JSON object"}, 400)
+            try:
+                from extra.core.security.firewall import save_firewall_config
+
+                saved = save_firewall_config(req_data)
+                return self._send_json({"success": True, "firewall": saved})
+            except ValueError as ve:
+                return self._send_json({"success": False, "error": str(ve)}, 400)
+            except Exception as ex:
+                return self._send_json({"success": False, "error": str(ex)}, 500)
+
+        elif clean_path in ("/api/extra/snapshots/rollback", "/api/snapshots/rollback"):
+            if not self._is_authorized_client():
+                return self._send_json(
+                    {"error": "Unauthorized: Access requires loopback origin or Bearer token"}, 401
+                )
+            snap_id = str(req_data.get("snapshot_id") or "").strip() if isinstance(req_data, dict) else ""
+            if not snap_id:
+                return self._send_json({"success": False, "error": "snapshot_id is required"}, 400)
+            try:
+                from extra.fastpath.snapshot import rollback_snapshot
+
+                res = rollback_snapshot(snap_id)
+                return self._send_json(res, 200 if res.get("success") else 400)
+            except Exception as ex:
+                return self._send_json({"success": False, "error": str(ex)}, 500)
 
         elif clean_path == "/api/extra/doctor/run":
             if not self._is_authorized_client():
