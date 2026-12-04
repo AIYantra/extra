@@ -3,7 +3,9 @@
 > EXTRA is a high-speed, token-efficient, open-source Computer Use AI protocol and Cloud MCP server created by yantraOS. It bridges LLMs (including ChatGPT, Claude, Google Gemini, and Cursor) to physical desktop operating systems across Linux, macOS, and Windows with sub-3ms latency, zero coordinate drift, and up to 225× lower token costs compared to traditional screenshot loops.
 
 ## Core Capabilities & Architecture
-- **Official Cloud MCP Relay**: Connects web-based AI assistants (ChatGPT Web `chatgpt.com`, Claude on web, Google Gemini) to physical workstations via encrypted WebSockets (`extra connect --key <setup_key>`) with RFC 8414 & OpenID Connect auto-discovery (`/.well-known/oauth-authorization-server`).
+- **Official Cloud MCP Relay**: Connects web-based AI assistants (ChatGPT Web `chatgpt.com`, Claude on web, Google Gemini) to physical workstations via encrypted WebSockets (`extra connect --qr` 10-second QR pairing or `extra connect --key <setup_key>`) with RFC 8414 & OpenID Connect auto-discovery (`/.well-known/oauth-authorization-server`).
+- **43 Native MCP Tools + 13-Tool Progressive Core (`--profile core`)**: Default MCP startup exposes 13 essentials (~70% lower Turn-1 schema cost) while dynamically discovering and calling all 43 tools across browser, creative, automation, and verification profiles via `extra_tool_search` and `extra_call_tool`.
+- **On-Device Privacy Shield, Action Firewall & Verified Receipts**: Automatically masks `IsPassword`/`AXSecureTextField` fields, sensitive windows, secrets/cards/OTPs, enforces process/domain/foreground guardrails with 1-click snapshot rollback (`extra rollback`), holds OS sleep lock cleanly (`wakepy`), and emits SHA-256 chained execution receipts.
 - **Tri-Platform Native Engines**:
   - **Linux (Wayland & X11)**: Pure-Python Session D-Bus AT-SPI2 accessibility introspection (`org.a11y.Bus`) with `/dev/uinput` kernel-level hardware keystroke and mouse dispatch.
   - **macOS (Apple Silicon & Intel)**: Metal GPU desktop capture and Quartz Accessibility (`AXUIElement`) automation.
@@ -30,9 +32,9 @@ In an audited 7-stage adversarial Windows 11 market evaluation (live Edge resear
   ```
 
 ### Option 2: Pair with ChatGPT Web (`chatgpt.com`) via Cloud MCP
-1. On your physical computer, run:
+1. On your physical computer, run QR connect (or `--key`):
    ```bash
-   extra connect
+   extra connect --qr
    ```
 2. In ChatGPT, add the Custom Action pointing to:
    ```text
@@ -66,16 +68,17 @@ In an audited 7-stage adversarial Windows 11 market evaluation (live Edge resear
 - `extra_fs_batch(operation)`: High-speed batch filesystem operations avoiding shell loops.
 
 ## Research, Architecture & Technical Guides
-- [How to Operate Your Computer Using ChatGPT.com (The 2026 Cloud MCP Guide)](https://extra.yantraos.com/blog/how-to-operate-computer-using-chatgpt): Connect ChatGPT Web to physical workstations via encrypted WebSocket tunnels and Cloud MCP.
-- [What is Extra MCP? The Open-Source Protocol Giving AI Hands and Eyes](https://extra.yantraos.com/blog/what-is-extra-mcp-desktop-automation): Deep technical architecture of the 4-layer Extra stack bridging LLMs to Windows, Mac, and Linux.
-- [Computer Use MCP vs. Claude API Benchmark (2026)](https://extra.yantraos.com/blog/computer-use-mcp-vs-claude-api-benchmark): Empirical evaluation across latency, token costs, coordinate accuracy, and completion rates.
-- [ChatGPT Desktop Automation Without Operator (100% Free & Open-Source)](https://extra.yantraos.com/blog/chatgpt-desktop-automation-without-operator): Why paying $200/month for cloud virtual machines is obsolete when local MCP relays exist.
-- [Browser-Use vs Extra: Why Web Automation Breaks on Desktop Apps](https://extra.yantraos.com/blog/browser-use-vs-extra-desktop-automation): DOM boundaries vs universal desktop computer use across native applications.
-- [Native Computer Use on Windows & Linux (Without Docker or Cloud Sandboxes)](https://extra.yantraos.com/blog/native-computer-use-windows-linux): Operating system kernel actuation architectures (Win32 SendInput/UIAutomation vs Wayland uinput/AT-SPI2).
+- [How to Operate Your Computer Using ChatGPT.com (The 2026 Cloud MCP Guide)](https://extra.yantraos.com/blog/how-to-operate-computer-using-chatgpt/): Connect ChatGPT Web to physical workstations via encrypted WebSocket tunnels and Cloud MCP.
+- [What is Extra MCP? The Open-Source Protocol Giving AI Hands and Eyes](https://extra.yantraos.com/blog/what-is-extra-mcp-desktop-automation/): Deep technical architecture of the 4-layer Extra stack bridging LLMs to Windows, Mac, and Linux.
+- [Computer Use MCP vs. Claude API Benchmark (2026)](https://extra.yantraos.com/blog/computer-use-mcp-vs-claude-api-benchmark/): Empirical evaluation across latency, token costs, coordinate accuracy, and completion rates.
+- [ChatGPT Desktop Automation Without Operator (100% Free & Open-Source)](https://extra.yantraos.com/blog/chatgpt-desktop-automation-without-operator/): Why paying $200/month for cloud virtual machines is obsolete when local MCP relays exist.
+- [Browser-Use vs Extra: Why Web Automation Breaks on Desktop Apps](https://extra.yantraos.com/blog/browser-use-vs-extra-desktop-automation/): DOM boundaries vs universal desktop computer use across native applications.
+- [Native Computer Use on Windows & Linux (Without Docker or Cloud Sandboxes)](https://extra.yantraos.com/blog/native-computer-use-windows-linux/): Operating system kernel actuation architectures (Win32 SendInput/UIAutomation vs Wayland uinput/AT-SPI2).
 
 ## Authoritative Documentation & Links
-- [Official Website](https://extra.yantraos.com)
+- [Official Website](https://extra.yantraos.com/)
+- [Documentation](https://extra.yantraos.com/docs/)
 - [GitHub Repository](https://github.com/AIYantra/extra)
-- [v0.3.5 Release Notes](https://github.com/AIYantra/extra/blob/main/RELEASE_NOTES.md)
+- [v0.4.4 Release Notes](https://github.com/AIYantra/extra/blob/main/RELEASE_NOTES.md)
 - [Comprehensive LLM Reference](https://extra.yantraos.com/llms-full.txt)
 - [yantraOS Sovereign Operating System](https://yantraos.com)

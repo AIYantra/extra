@@ -15,8 +15,10 @@ from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional, Set, Tuple
 
 from extra.core.focus import find_window_by_title, get_foreground_window, get_window_info
+from extra.core.metrics.sanitizer import ZeroPiiSanitizer
 from extra.core.platform import get_accessibility_plane
 from extra.core.platform.base import AbstractAccessibilityPlane, UIElement
+from extra.core.security.screen_shield import get_privacy_shield_config, is_sensitive_window
 
 logger = logging.getLogger("Extra-UIDistiller")
 
@@ -204,6 +206,25 @@ class UIDistiller:
         proc_name = win_info.process_name if win_info else "unknown"
         is_fg = bool(fg_win and fg_win.hwnd == target_hwnd)
 
+        shield_cfg = get_privacy_shield_config()
+        if is_sensitive_window(title, proc_name, config=shield_cfg):
+            duration_ms = (time.perf_counter() - t0) * 1000.0
+            shield_msg = "[WIN: <REDACTED_SENSITIVE_WINDOW> | Protected by Extra Privacy Shield]"
+            return DistillationResult(
+                window_title="<REDACTED_SENSITIVE_WINDOW>",
+                process_name=proc_name,
+                hwnd=target_hwnd,
+                is_foreground=is_fg,
+                content=shield_msg,
+                format=format,
+                element_count=0,
+                interactive_count=0,
+                approx_tokens=len(shield_msg.split()),
+                token_savings_pct=99.0,
+                elements=[],
+                duration_ms=duration_ms,
+            )
+
         if not target_hwnd:
             duration_ms = (time.perf_counter() - t0) * 1000.0
             empty_msg = f"No active window found matching query '{window_title}'."
@@ -328,6 +349,15 @@ class UIDistiller:
             filtered_elements, win_rect=win_rect, max_elements=max_elements
         )
 
+        # 4.6 On-Device Privacy Shield scrubbing on element labels & buffers
+        if shield_cfg.mode != "off":
+            redact_emails = shield_cfg.mode == "strict"
+            for el in sorted_elements:
+                if getattr(el, "is_password", False):
+                    el.name = "[PASSWORD_FIELD]"
+                elif el.name:
+                    el.name = ZeroPiiSanitizer.sanitize_ui_text(el.name, redact_emails=redact_emails)
+
         # Count interactives
         interactive_count = sum(
             1
@@ -368,6 +398,8 @@ class UIDistiller:
             )
 
         # 6. Metrics & Token Economics
+        if shield_cfg.mode != "off":
+            content = ZeroPiiSanitizer.sanitize_ui_text(content, redact_emails=(shield_cfg.mode == "strict"))
         duration_ms = (time.perf_counter() - t0) * 1000.0
         approx_tokens = max(1, int(len(content.split()) * 1.35))
         # Standard screenshot on 1080p/4K is ~1600 tokens

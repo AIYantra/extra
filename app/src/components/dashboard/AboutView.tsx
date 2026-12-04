@@ -70,6 +70,35 @@ function UpdatesTab() {
         <div className="space-y-4">
           <div>
             <div className="flex items-center justify-between gap-3">
+              <p className="font-medium text-[#1a1a1c]">v0.4.4</p>
+              <p className="font-mono text-[11px] tabular-nums text-[#868c98]">
+                2026-12-04
+              </p>
+            </div>
+            <p className="mt-1">
+              On-Device 3-Tier Privacy Shield, 13-Tool MCP Progressive Disclosure (43 tools total), Private Ephemeral S3 Frames, SHA-256 Chained Execution Receipts, Unattended Wake Guard, 10s RFC 8628 QR Connect, Action Firewall &amp; 1-Click Workspace Snapshot Rollback.
+            </p>
+            <div className="mt-2 flex flex-wrap items-center gap-4">
+              <WebsiteLink
+                href="https://github.com/AIYantra/extra/compare/v0.4.3...v0.4.4"
+                label="Full changelog"
+              />
+              <WebsiteLink href={UPDATE_RELEASES_URL} label="All releases" />
+            </div>
+          </div>
+          <div className="border-t border-[#dfe4eb] pt-3">
+            <div className="flex items-center justify-between gap-3">
+              <p className="font-medium text-[#1a1a1c]">v0.4.3</p>
+              <p className="font-mono text-[11px] tabular-nums text-[#868c98]">
+                2026-12-02
+              </p>
+            </div>
+            <p className="mt-1">
+              Relay Lifecycle Hardening, Cockpit Sovereign Offline Persistence, Canonical CLI-Hub Package Allowlisting &amp; PKCE S256 OAuth 2.1 Connectors.
+            </p>
+          </div>
+          <div className="border-t border-[#dfe4eb] pt-3">
+            <div className="flex items-center justify-between gap-3">
               <p className="font-medium text-[#1a1a1c]">v0.3.7</p>
               <p className="font-mono text-[11px] tabular-nums text-[#868c98]">
                 2026-11-20

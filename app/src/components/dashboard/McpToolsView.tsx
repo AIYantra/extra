@@ -378,6 +378,15 @@ const NATIVE_TOOLS: ToolItem[] = [
     example: '{"action": "show"}',
   },
   {
+    id: "extra_form_fill",
+    name: "extra_form_fill",
+    category: "Actuation",
+    latency: "< 18ms",
+    description: "One-turn live-browser form fill via Chrome/Edge CDP with native React/Vue events.",
+    icon: Code2,
+    example: '{"fields": {"#email": "ops@company.com"}, "submit": false}',
+  },
+  {
     id: "extra_set_mode",
     name: "extra_set_mode",
     category: "System",
@@ -394,6 +403,24 @@ const NATIVE_TOOLS: ToolItem[] = [
     description: "Queries real-time impact ledger, tokens saved, and hardware dispatch counters.",
     icon: Sparkles,
     example: '{}',
+  },
+  {
+    id: "extra_tool_search",
+    name: "extra_tool_search",
+    category: "Reasoning",
+    latency: "< 2ms",
+    description: "Searches hidden MCP profiles (browser, creative, automation, verification) and activates tools on demand.",
+    icon: Search,
+    example: '{"query": "snapshot", "activate": true}',
+  },
+  {
+    id: "extra_call_tool",
+    name: "extra_call_tool",
+    category: "System",
+    latency: "< 5ms",
+    description: "Directly invokes any hidden Extra MCP tool without bloating initial Turn-1 tool schemas.",
+    icon: Terminal,
+    example: '{"tool_name": "extra_stats", "arguments": {}}',
   },
 ];
 
@@ -508,7 +535,7 @@ export function McpToolsView() {
             </span>
           </div>
           <p className="text-xs text-[#525866] mt-0.5">
-            Zero-schema sub-millisecond desktop primitives for connected AI agents
+            43 native desktop primitives · default <code className="font-mono text-[#1677ff]">--profile core</code> loads 13 essentials + dynamic discovery via <code className="font-mono text-[#1677ff]">extra_tool_search</code>
           </p>
         </div>
 

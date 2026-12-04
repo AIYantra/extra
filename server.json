@@ -2,9 +2,9 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.AIYantra/extra",
   "title": "EXTRA - Native Computer Use",
-  "description": "Flashless Linux, Windows & macOS computer-use engine for AI vision, mouse & keyboard automation",
-  "version": "0.4.3",
-  "websiteUrl": "https://extra.yantraos.com",
+  "description": "Open-source Computer Use MCP server for Windows, macOS & Linux—225x cheaper than screenshot loops",
+  "version": "0.4.4",
+  "websiteUrl": "https://extra.yantraos.com/",
   "repository": {
     "url": "https://github.com/AIYantra/extra",
     "source": "github"
@@ -13,7 +13,7 @@
     {
       "registryType": "pypi",
       "identifier": "extra-desktop",
-      "version": "0.4.3",
+      "version": "0.4.4",
       "transport": {
         "type": "stdio"
       }
@@ -21,7 +21,7 @@
     {
       "registryType": "npm",
       "identifier": "@yantraos/extra-desktop",
-      "version": "0.4.3",
+      "version": "0.4.4",
       "transport": {
         "type": "stdio"
       }

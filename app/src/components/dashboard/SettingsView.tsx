@@ -77,6 +77,16 @@ export function SettingsView({ onNavigateTab }: SettingsViewProps = {}) {
   const [testingCloudPing, setTestingCloudPing] = useState(false);
   const [cloudPingResult, setCloudPingResult] = useState<string | null>(null);
   const [copiedCloudMcpUrl, setCopiedCloudMcpUrl] = useState(false);
+  const [privacyShield, setPrivacyShield] = useState<"standard" | "strict" | "off">("standard");
+  const [keepAwake, setKeepAwake] = useState<boolean>(true);
+  const [keepAwakeMode, setKeepAwakeMode] = useState<"running" | "presenting">("running");
+  const [keepAwakeRelay, setKeepAwakeRelay] = useState<boolean>(false);
+  const [fwMode, setFwMode] = useState<"enforce" | "audit" | "off">("enforce");
+  const [fwProcesses, setFwProcesses] = useState<string>("");
+  const [fwTitles, setFwTitles] = useState<string>("");
+  const [fwDomains, setFwDomains] = useState<string>("");
+  const [fwDeleteThreshold, setFwDeleteThreshold] = useState<number>(5);
+  const [savingFirewall, setSavingFirewall] = useState<boolean>(false);
 
   useEffect(() => {
     extraDataService.fetchDoctor().then((doc) => {
@@ -96,6 +106,31 @@ export function SettingsView({ onNavigateTab }: SettingsViewProps = {}) {
     }).catch(() => {});
     extraDataService.fetchRelayStatus().then((rStat) => {
       setRelayStatus(rStat);
+    }).catch(() => {});
+    extraDataService.fetchConfig().then((cfg) => {
+      const mode = String(cfg?.privacy_shield || "standard").toLowerCase();
+      if (mode === "standard" || mode === "strict" || mode === "off") {
+        setPrivacyShield(mode);
+      }
+      if (typeof cfg?.keep_awake === "boolean") {
+        setKeepAwake(cfg.keep_awake);
+      }
+      const wMode = String(cfg?.keep_awake_mode || "running").toLowerCase();
+      if (wMode === "running" || wMode === "presenting") {
+        setKeepAwakeMode(wMode);
+      }
+      if (typeof cfg?.keep_awake_relay === "boolean") {
+        setKeepAwakeRelay(cfg.keep_awake_relay);
+      }
+    }).catch(() => {});
+    extraDataService.fetchFirewallConfig().then((fw) => {
+      if (fw) {
+        setFwMode(fw.mode || "enforce");
+        setFwProcesses((fw.blocked_processes || []).join(", "));
+        setFwTitles((fw.blocked_title_patterns || []).join(", "));
+        setFwDomains((fw.blocked_domains || []).join(", "));
+        setFwDeleteThreshold(fw.confirm_delete_threshold || 5);
+      }
     }).catch(() => {});
   }, []);
 
@@ -127,6 +162,80 @@ export function SettingsView({ onNavigateTab }: SettingsViewProps = {}) {
     setSpeedMode(mode);
     await extraDataService.updateConfig({ speed_mode: mode });
     toast.success(`Speed mode set to ${mode.toUpperCase()}`);
+  };
+
+  const handlePrivacyShieldChange = async (mode: "standard" | "strict" | "off") => {
+    soundEngine.playTick();
+    const prev = privacyShield;
+    setPrivacyShield(mode);
+    const ok = await extraDataService.updateConfig({ privacy_shield: mode });
+    if (ok) {
+      toast.success(`On-Device Privacy Shield set to ${mode.toUpperCase()}`);
+    } else {
+      setPrivacyShield(prev);
+      toast.error("Failed to save Privacy Shield setting");
+    }
+  };
+
+  const handleWakeGuardSave = async (
+    nextEnabled: boolean,
+    nextMode: "running" | "presenting",
+    nextRelay: boolean
+  ) => {
+    soundEngine.playTick();
+    const prev = { keepAwake, keepAwakeMode, keepAwakeRelay };
+    setKeepAwake(nextEnabled);
+    setKeepAwakeMode(nextMode);
+    setKeepAwakeRelay(nextRelay);
+    const ok = await extraDataService.updateConfig({
+      keep_awake: nextEnabled,
+      keep_awake_mode: nextMode,
+      keep_awake_relay: nextRelay,
+    });
+    if (ok) {
+      toast.success(
+        nextEnabled
+          ? `Wake Guard active (${nextMode === "presenting" ? "CPU + Screen" : "CPU Awake"})`
+          : "Wake Guard disabled (normal OS sleep policy)"
+      );
+    } else {
+      setKeepAwake(prev.keepAwake);
+      setKeepAwakeMode(prev.keepAwakeMode);
+      setKeepAwakeRelay(prev.keepAwakeRelay);
+      toast.error("Failed to save Wake Guard setting");
+    }
+  };
+
+  const handleSaveFirewall = async (nextMode?: "enforce" | "audit" | "off") => {
+    soundEngine.playTick();
+    const targetMode = nextMode || fwMode;
+    const prevMode = fwMode;
+    if (nextMode) setFwMode(nextMode);
+    setSavingFirewall(true);
+    const parseCsv = (raw: string) =>
+      raw
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
+    const res = await extraDataService.saveFirewallConfig({
+      mode: targetMode,
+      blocked_processes: parseCsv(fwProcesses),
+      blocked_title_patterns: parseCsv(fwTitles),
+      blocked_domains: parseCsv(fwDomains),
+      confirm_delete_threshold: Math.max(1, Number(fwDeleteThreshold) || 5),
+    });
+    setSavingFirewall(false);
+    if (res.ok && res.firewall) {
+      setFwMode(res.firewall.mode);
+      setFwProcesses((res.firewall.blocked_processes || []).join(", "));
+      setFwTitles((res.firewall.blocked_title_patterns || []).join(", "));
+      setFwDomains((res.firewall.blocked_domains || []).join(", "));
+      setFwDeleteThreshold(res.firewall.confirm_delete_threshold || 5);
+      toast.success(`App Firewall saved (${res.firewall.mode.toUpperCase()})`);
+    } else {
+      setFwMode(prevMode);
+      toast.error(res.error || "Failed to save App Firewall policy");
+    }
   };
 
   const handleTestChimes = async () => {
@@ -461,6 +570,308 @@ export function SettingsView({ onNavigateTab }: SettingsViewProps = {}) {
                 </div>
               );
             })}
+          </div>
+        </section>
+
+        {/* Section 1B: On-Device Privacy Shield */}
+        <section className="bg-white rounded-xl border border-[#dfe4eb] overflow-hidden">
+          <div className="px-5 py-4 border-b border-[#dfe4eb]">
+            <h3 className="text-xs font-semibold text-[#1a1a1c] tracking-tight">
+              On-Device Privacy &amp; Secret Shield
+            </h3>
+            <p className="text-[11px] text-[#525866] mt-0.5">
+              Masks password fields, API keys, cards, and protected apps locally before frames or UI text reach any AI model
+            </p>
+          </div>
+
+          <div className="divide-y divide-[#dfe4eb]">
+            {[
+              {
+                mode: "standard" as const,
+                icon: Shield,
+                title: "Standard Shield",
+                desc: "Blacks out OS password controls, masks API keys/OTPs/cards, and shields password managers.",
+                badge: "< 2ms",
+                recommended: true,
+              },
+              {
+                mode: "strict" as const,
+                icon: Lock,
+                title: "Strict Shield",
+                desc: "Also shields private chat/authenticator windows, redacts emails, and runs local OCR pixel masking if installed.",
+                badge: "Maximum",
+                recommended: false,
+              },
+              {
+                mode: "off" as const,
+                icon: Eye,
+                title: "Disabled (Unredacted)",
+                desc: "Passes raw local frames and accessibility text without on-device secret masking.",
+                badge: "Opt-Out",
+                recommended: false,
+              },
+            ].map((item) => {
+              const isSelected = privacyShield === item.mode;
+              const Icon = item.icon;
+              return (
+                <div
+                  key={item.mode}
+                  onClick={() => handlePrivacyShieldChange(item.mode)}
+                  className={`px-5 py-3.5 flex items-center justify-between gap-4 cursor-pointer transition-colors ${
+                    isSelected ? "bg-[#f8f9fb]" : "hover:bg-[#fafbfc]"
+                  }`}
+                >
+                  <div className="flex items-start gap-3.5 min-w-0">
+                    <div
+                      className={`size-8 rounded-lg flex items-center justify-center shrink-0 border ${
+                        isSelected
+                          ? "bg-white border-[#1677ff]/30 text-[#1677ff]"
+                          : "bg-[#f0f2f6] border-[#dfe4eb] text-[#525866]"
+                      }`}
+                    >
+                      <Icon className="size-4" />
+                    </div>
+
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <span className="text-xs font-semibold text-[#1a1a1c]">
+                          {item.title}
+                        </span>
+                        {item.recommended && (
+                          <span className="text-[10px] font-medium text-[#1677ff] bg-[#eff6ff] border border-[#bfdbfe] px-1.5 py-0.2 rounded">
+                            Recommended
+                          </span>
+                        )}
+                        <span className="text-[10px] font-mono text-[#525866] bg-white border border-[#dfe4eb] px-1.5 py-0.2 rounded">
+                          {item.badge}
+                        </span>
+                      </div>
+                      <p className="text-[11px] text-[#525866] mt-0.5 line-clamp-1">
+                        {item.desc}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center shrink-0">
+                    <div
+                      className={`size-4 rounded-full border flex items-center justify-center transition-colors ${
+                        isSelected
+                          ? "border-[#1677ff] bg-[#1677ff]"
+                          : "border-[#ccd2dc] bg-white"
+                      }`}
+                    >
+                      {isSelected && <span className="size-1.5 rounded-full bg-white" />}
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </section>
+
+        {/* Section 1C: Unattended Wake Guard (P1.2) */}
+        <section className="bg-white rounded-xl border border-[#dfe4eb] overflow-hidden">
+          <div className="px-5 py-4 border-b border-[#dfe4eb] flex items-center justify-between gap-4">
+            <div>
+              <h3 className="text-xs font-semibold text-[#1a1a1c] tracking-tight">
+                Unattended Wake Guard
+              </h3>
+              <p className="text-[11px] text-[#525866] mt-0.5">
+                Prevents OS sleep while autonomous runs execute, restoring normal sleep immediately on completion or Ctrl+Alt+Esc
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => handleWakeGuardSave(!keepAwake, keepAwakeMode, keepAwakeRelay)}
+              className={`px-3 py-1 rounded-lg border text-xs font-medium transition-colors cursor-pointer ${
+                keepAwake
+                  ? "bg-[#1677ff] border-[#1677ff] text-white hover:bg-[#0958d9]"
+                  : "bg-white border-[#dfe4eb] text-[#525866] hover:bg-[#f0f2f6]"
+              }`}
+            >
+              {keepAwake ? "Enabled" : "Disabled"}
+            </button>
+          </div>
+
+          <div className="divide-y divide-[#dfe4eb]">
+            {[
+              {
+                mode: "running" as const,
+                icon: Power,
+                title: "Keep System Awake (Allow Screen Lock)",
+                desc: "Keeps CPU and active tasks running while permitting screen dimming/lock.",
+                recommended: true,
+              },
+              {
+                mode: "presenting" as const,
+                icon: Zap,
+                title: "Keep System & Display Awake",
+                desc: "Also prevents screen blanking/lock during live visual captures and demos.",
+                recommended: false,
+              },
+            ].map((opt) => {
+              const isSelected = keepAwake && keepAwakeMode === opt.mode;
+              const Icon = opt.icon;
+              return (
+                <div
+                  key={opt.mode}
+                  onClick={() => handleWakeGuardSave(true, opt.mode, keepAwakeRelay)}
+                  className={`px-5 py-3.5 flex items-center justify-between gap-4 cursor-pointer transition-colors ${
+                    isSelected ? "bg-[#f8f9fb]" : "hover:bg-[#fafbfc]"
+                  }`}
+                >
+                  <div className="flex items-start gap-3.5 min-w-0">
+                    <div
+                      className={`size-8 rounded-lg flex items-center justify-center shrink-0 border ${
+                        isSelected
+                          ? "bg-white border-[#1677ff]/30 text-[#1677ff]"
+                          : "bg-[#f0f2f6] border-[#dfe4eb] text-[#525866]"
+                      }`}
+                    >
+                      <Icon className="size-4" />
+                    </div>
+                    <div className="min-w-0">
+                      <div className="flex items-center gap-2">
+                        <span className="text-xs font-semibold text-[#1a1a1c]">{opt.title}</span>
+                        {opt.recommended && (
+                          <span className="text-[10px] font-medium text-[#1677ff] bg-[#eff6ff] border border-[#bfdbfe] px-1.5 py-0.2 rounded">
+                            Recommended
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-[11px] text-[#525866] mt-0.5 line-clamp-1">{opt.desc}</p>
+                    </div>
+                  </div>
+                  <div className="flex items-center shrink-0">
+                    <div
+                      className={`size-4 rounded-full border flex items-center justify-center transition-colors ${
+                        isSelected ? "border-[#1677ff] bg-[#1677ff]" : "border-[#ccd2dc] bg-white"
+                      }`}
+                    >
+                      {isSelected && <span className="size-1.5 rounded-full bg-white" />}
+                    </div>
+                  </div>
+                </div>
+              );
+            })}
+
+            <div className="px-5 py-3 flex items-center justify-between gap-4 bg-[#fafbfc]">
+              <div>
+                <div className="text-xs font-medium text-[#1a1a1c]">Keep Awake While Cloud Relay Idles</div>
+                <div className="text-[11px] text-[#525866]">
+                  Stay awake whenever Cloud Relay is connected, even between active tasks
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                checked={keepAwakeRelay}
+                disabled={!keepAwake}
+                onChange={(e) => handleWakeGuardSave(keepAwake, keepAwakeMode, e.target.checked)}
+                className="size-4 accent-[#1677ff] cursor-pointer"
+              />
+            </div>
+          </div>
+        </section>
+
+        {/* Section 1D: Local Action Firewall & Guardrails (P1.4) */}
+        <section className="bg-white rounded-xl border border-[#dfe4eb] overflow-hidden">
+          <div className="px-5 py-4 border-b border-[#dfe4eb] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="flex items-center gap-2.5">
+              <div className="size-8 rounded-lg bg-[#f8f9fb] border border-[#dfe4eb] text-[#1a1a1c] flex items-center justify-center shrink-0">
+                <Shield className="size-4" />
+              </div>
+              <div>
+                <h3 className="text-xs font-semibold text-[#1a1a1c] tracking-tight">
+                  App Firewall &amp; Guardrails
+                </h3>
+                <p className="text-[11px] text-[#525866] mt-0.5">
+                  Blocks automation inside password managers, system tools, or restricted domains and gates bulk deletes
+                </p>
+              </div>
+            </div>
+
+            <div className="inline-flex rounded-lg border border-[#dfe4eb] bg-[#f8f9fb] p-0.5 text-[11px]">
+              {(["enforce", "audit", "off"] as const).map((m) => (
+                <button
+                  key={m}
+                  type="button"
+                  onClick={() => handleSaveFirewall(m)}
+                  className={`px-2.5 py-1 rounded-md font-medium capitalize transition-colors cursor-pointer ${
+                    fwMode === m
+                      ? "bg-white text-[#1677ff] shadow-2xs border border-[#dfe4eb]"
+                      : "text-[#525866] hover:text-[#1a1a1c]"
+                  }`}
+                >
+                  {m}
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <div className="p-5 space-y-3.5 text-xs">
+            <div>
+              <label className="block text-[11px] font-medium text-[#1a1a1c] mb-1">
+                Blocked Processes (comma-separated)
+              </label>
+              <input
+                type="text"
+                value={fwProcesses}
+                onChange={(e) => setFwProcesses(e.target.value)}
+                placeholder="1password.exe, bitwarden.exe, keepass.exe, regedit.exe"
+                className="w-full rounded-lg border border-[#dfe4eb] bg-[#fafbfc] px-3 py-2 font-mono text-[11px] text-[#1a1a1c] focus:bg-white focus:border-[#1677ff] focus:outline-none"
+              />
+            </div>
+
+            <div>
+              <label className="block text-[11px] font-medium text-[#1a1a1c] mb-1">
+                Blocked Window Title Patterns (comma-separated)
+              </label>
+              <input
+                type="text"
+                value={fwTitles}
+                onChange={(e) => setFwTitles(e.target.value)}
+                placeholder="1password, bitwarden, keepass, credential manager, windows security"
+                className="w-full rounded-lg border border-[#dfe4eb] bg-[#fafbfc] px-3 py-2 font-mono text-[11px] text-[#1a1a1c] focus:bg-white focus:border-[#1677ff] focus:outline-none"
+              />
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
+              <div className="sm:col-span-2">
+                <label className="block text-[11px] font-medium text-[#1a1a1c] mb-1">
+                  Blocked Domains (IDN-normalized, comma-separated)
+                </label>
+                <input
+                  type="text"
+                  value={fwDomains}
+                  onChange={(e) => setFwDomains(e.target.value)}
+                  placeholder="chase.com, internal.corp"
+                  className="w-full rounded-lg border border-[#dfe4eb] bg-[#fafbfc] px-3 py-2 font-mono text-[11px] text-[#1a1a1c] focus:bg-white focus:border-[#1677ff] focus:outline-none"
+                />
+              </div>
+              <div>
+                <label className="block text-[11px] font-medium text-[#1a1a1c] mb-1">
+                  Bulk Delete Gate (&ge; items)
+                </label>
+                <input
+                  type="number"
+                  min={1}
+                  value={fwDeleteThreshold}
+                  onChange={(e) => setFwDeleteThreshold(Number(e.target.value) || 5)}
+                  className="w-full rounded-lg border border-[#dfe4eb] bg-[#fafbfc] px-3 py-2 font-mono text-[11px] text-[#1a1a1c] tabular-nums focus:bg-white focus:border-[#1677ff] focus:outline-none"
+                />
+              </div>
+            </div>
+
+            <div className="flex justify-end pt-1">
+              <button
+                type="button"
+                onClick={() => handleSaveFirewall()}
+                disabled={savingFirewall}
+                className="px-3.5 py-1.5 rounded-lg bg-[#1677ff] hover:bg-[#0958d9] text-white text-xs font-medium transition-colors cursor-pointer disabled:opacity-60"
+              >
+                {savingFirewall ? "Saving..." : "Save Guardrails"}
+              </button>
+            </div>
           </div>
         </section>
 

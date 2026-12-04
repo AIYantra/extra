@@ -10,7 +10,9 @@ import {
   Cloud,
   ChevronRight,
   Radio,
+  QrCode,
 } from "lucide-react";
+import { QRCodeSVG } from "qrcode.react";
 import { clientConfigService, type AIClient } from "../../services/clientConfigService";
 import { extraDataService, type LiveRelayStatus } from "../../services/extraDataService";
 import { useAuthStore } from "../../store/useAuthStore";
@@ -23,7 +25,7 @@ interface IntegrationsViewProps {
 }
 
 export function IntegrationsView({ onNavigateTab: _onNavigateTab }: IntegrationsViewProps) {
-  const { user, relayToken, isAuthenticated, isLocalOfflineMode, setLocalOffline, openAuthModal } = useAuthStore();
+  const { token, user, relayToken, isAuthenticated, isLocalOfflineMode, setLocalOffline, openAuthModal, updatePasskey, initFromSecureStorage } = useAuthStore();
   const [activeTab, setActiveTab] = useState<"desktop" | "cloud">("desktop");
 
   // Local clients state
@@ -43,6 +45,87 @@ export function IntegrationsView({ onNavigateTab: _onNavigateTab }: Integrations
   // Bridge latency test state
   const [isTestingBridge, setIsTestingBridge] = useState(false);
   const [testResult, setTestResult] = useState<{ success: boolean; latency_ms?: number } | null>(null);
+
+  // Phone-to-Desktop QR pairing state
+  const [qrMode, setQrMode] = useState<"pair" | "mcp">("pair");
+  const [qrSession, setQrSession] = useState<{
+    user_code: string;
+    device_code: string;
+    confirm_code: string;
+    verification_uri_complete: string;
+    interval: number;
+  } | null>(null);
+  const [qrLoading, setQrLoading] = useState(false);
+  const [qrStatusMsg, setQrStatusMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!qrSession) return;
+    let cancelled = false;
+    let timerId: ReturnType<typeof setTimeout> | null = null;
+    let delayMs = Math.max(2000, (qrSession.interval || 3) * 1000);
+
+    const tick = async () => {
+      if (cancelled) return;
+      const { httpStatus, data } = await extraDataService.pollQrPairing(
+        qrSession.user_code,
+        qrSession.device_code
+      );
+      if (cancelled) return;
+      const st = String(data?.status || "");
+      if (httpStatus === 200 && st === "approved" && data?.relay_token) {
+        const pairedToken = String(data.relay_token);
+        updatePasskey(pairedToken);
+        await extraDataService.startRelay(pairedToken).catch(() => {});
+        await initFromSecureStorage();
+        extraDataService.fetchRelayStatus().then(setRelayStatus).catch(() => {});
+        setQrSession(null);
+        setQrStatusMsg("Workstation paired & Cloud Relay connected!");
+        soundEngine.playSuccessChime();
+        toast.success("Phone QR pairing complete — workstation connected!");
+        return;
+      }
+      if (httpStatus === 410 || st === "expired_token") {
+        setQrSession(null);
+        setQrStatusMsg("QR code expired. Generate a fresh one to pair.");
+        return;
+      }
+      if (httpStatus === 403 || httpStatus === 404 || httpStatus === 409) {
+        setQrSession(null);
+        setQrStatusMsg(data?.error || "Pairing canceled or rejected.");
+        return;
+      }
+      if (st === "slow_down" && typeof data?.interval === "number") {
+        delayMs = Math.max(delayMs + 2000, data.interval * 1000);
+      }
+      timerId = setTimeout(tick, delayMs);
+    };
+
+    timerId = setTimeout(tick, delayMs);
+    return () => {
+      cancelled = true;
+      if (timerId) clearTimeout(timerId);
+    };
+  }, [qrSession, initFromSecureStorage, updatePasskey]);
+
+  const handleStartQrPairing = async () => {
+    soundEngine.playTick();
+    setQrLoading(true);
+    setQrStatusMsg(null);
+    const res = await extraDataService.startQrPairing();
+    setQrLoading(false);
+    if (res?.success && res.user_code && res.device_code) {
+      setQrMode("pair");
+      setQrSession({
+        user_code: res.user_code,
+        device_code: res.device_code,
+        confirm_code: res.confirm_code,
+        verification_uri_complete: res.verification_uri_complete,
+        interval: res.interval || 3,
+      });
+    } else {
+      toast.error(res?.error || "Could not start QR pairing session");
+    }
+  };
 
   // Cloud key sync state — single source is useAuthStore.relayToken
   const [isSyncingKeys, setIsSyncingKeys] = useState(false);
@@ -682,10 +765,14 @@ export function IntegrationsView({ onNavigateTab: _onNavigateTab }: Integrations
                   <button
                     type="button"
                     onClick={handleRotateKey}
-                    disabled={isSyncingKeys || isRotatingKey}
+                    disabled={isSyncingKeys || isRotatingKey || !token}
                     aria-label="Rotate computer link key in app"
-                    title="Generate a new key here and push it to cloud"
-                    className="px-2.5 py-1 rounded-md text-xs font-medium bg-[#1a1a1c] hover:bg-[#2a2a2e] text-white transition-colors duration-150 cursor-pointer disabled:opacity-60 motion-reduce:transition-none"
+                    title={
+                      token
+                        ? "Generate a new key here and push it to cloud"
+                        : "Sign in with email or Google (or rotate on extra.yantraos.com/dashboard) to rotate keys"
+                    }
+                    className="px-2.5 py-1 rounded-md text-xs font-medium bg-[#1a1a1c] hover:bg-[#2a2a2e] text-white transition-colors duration-150 cursor-pointer disabled:opacity-60 disabled:cursor-not-allowed motion-reduce:transition-none"
                   >
                     {isRotatingKey ? "Rotating…" : "Rotate Key"}
                   </button>
@@ -823,6 +910,101 @@ export function IntegrationsView({ onNavigateTab: _onNavigateTab }: Integrations
                 </div>
               </details>
             </div>
+          </div>
+
+          {/* Phone-to-Desktop QR Pairing & Quick-Scan */}
+          <div className="rounded-xl border border-[#dfe4eb] bg-white p-5 shadow-2xs space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-[#eceff4] pb-3">
+              <div className="flex items-center gap-2.5">
+                <div className="size-8 rounded-lg bg-[#eff6ff] border border-[#bfdbfe] text-[#1677ff] flex items-center justify-center shrink-0">
+                  <QrCode className="size-4" />
+                </div>
+                <div>
+                  <h4 className="text-xs font-semibold text-[#1a1a1c]">Phone-to-Desktop QR Connect</h4>
+                  <p className="text-[11px] text-[#525866] mt-0.5">
+                    Pair this workstation in 10 seconds by scanning with your phone camera, or run{" "}
+                    <code className="font-mono text-[#1677ff]">extra connect --qr</code>
+                  </p>
+                </div>
+              </div>
+
+              <div className="flex items-center gap-2">
+                {hasCloudKey && (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      soundEngine.playTick();
+                      setQrSession(null);
+                      setQrMode((m) => (m === "mcp" ? "pair" : "mcp"));
+                    }}
+                    className="px-2.5 py-1 rounded-md border border-[#dfe4eb] bg-white hover:bg-[#f8f9fb] text-xs font-medium text-[#1a1a1c] cursor-pointer"
+                  >
+                    {qrMode === "mcp" ? "Pair Workstation QR" : "Show MCP URL QR"}
+                  </button>
+                )}
+                {qrSession ? (
+                  <button
+                    type="button"
+                    onClick={() => setQrSession(null)}
+                    className="px-2.5 py-1 rounded-md border border-[#dfe4eb] bg-white hover:bg-[#f8f9fb] text-xs font-medium text-[#525866] cursor-pointer"
+                  >
+                    Cancel QR
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={handleStartQrPairing}
+                    disabled={qrLoading}
+                    className="px-3 py-1 rounded-md bg-[#1677ff] hover:bg-[#0958d9] text-white text-xs font-medium cursor-pointer disabled:opacity-60"
+                  >
+                    {qrLoading ? "Generating..." : "Generate Pairing QR"}
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {qrSession && qrMode === "pair" && (
+              <div className="flex flex-col sm:flex-row items-center gap-5 p-3 rounded-lg bg-[#f8f9fb] border border-[#dfe4eb]">
+                <div className="p-2.5 rounded-lg bg-white border border-[#dfe4eb] shrink-0">
+                  <QRCodeSVG value={qrSession.verification_uri_complete} size={132} level="M" />
+                </div>
+                <div className="space-y-1.5 text-xs min-w-0">
+                  <div className="flex items-center gap-2">
+                    <span className="text-[#868c98]">Pairing Code:</span>
+                    <span className="font-mono font-semibold text-[#1a1a1c] tracking-wider">
+                      {qrSession.user_code}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    <span className="text-[#868c98]">Match Digits:</span>
+                    <span className="font-mono font-bold text-[#1677ff] tabular-nums text-sm">
+                      {qrSession.confirm_code}
+                    </span>
+                  </div>
+                  <p className="text-[11px] text-[#525866]">
+                    Scan with your phone, verify the 4 match digits, and tap Approve &amp; Connect PC. Waiting automatically...
+                  </p>
+                </div>
+              </div>
+            )}
+
+            {qrMode === "mcp" && hasCloudKey && !qrSession && (
+              <div className="flex flex-col sm:flex-row items-center gap-5 p-3 rounded-lg bg-[#f8f9fb] border border-[#dfe4eb]">
+                <div className="p-2.5 rounded-lg bg-white border border-[#dfe4eb] shrink-0">
+                  <QRCodeSVG value={chatGptMcpUrl} size={132} level="M" />
+                </div>
+                <div className="space-y-1 text-xs">
+                  <div className="font-semibold text-[#1a1a1c]">Cloud MCP Quick-Scan</div>
+                  <p className="text-[11px] text-[#525866]">
+                    Scan on your phone to copy your authenticated MCP connector URL without typing your passkey.
+                  </p>
+                </div>
+              </div>
+            )}
+
+            {qrStatusMsg && (
+              <div className="text-xs font-medium text-[#1677ff]">{qrStatusMsg}</div>
+            )}
           </div>
         </div>
       )}

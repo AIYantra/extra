@@ -59,6 +59,22 @@ export interface ConnectedClient {
   is_configured: boolean;
 }
 
+export interface FirewallPolicy {
+  mode: "enforce" | "audit" | "off";
+  blocked_processes: string[];
+  blocked_title_patterns: string[];
+  blocked_domains: string[];
+  confirm_delete_threshold: number;
+}
+
+export interface ReceiptChainStatus {
+  valid: boolean;
+  count: number;
+  head_hash: string;
+  broken_index: number | null;
+  reason: string | null;
+}
+
 export interface RealSessionRow {
   id: string;
   title: string;
@@ -69,6 +85,15 @@ export interface RealSessionRow {
   date: string;
   tokens_saved: number;
   cost_saved: number;
+  receipt_hash?: string;
+  snapshot_id?: string;
+  before_window?: string;
+  after_window?: string;
+  files_changed_count?: number;
+  files_created?: string[];
+  files_modified?: string[];
+  files_deleted?: string[];
+  claims_passed?: boolean;
 }
 
 export interface DoctorDiagnostic {
@@ -379,6 +404,108 @@ export class ExtraDataService {
     return [];
   }
 
+  async fetchReceiptChainStatus(): Promise<ReceiptChainStatus | null> {
+    try {
+      const res = await fetch(`${API_BASE}/api/extra/receipts/verify`);
+      if (res.ok) {
+        return await res.json();
+      }
+    } catch (e) {
+      console.warn("[ExtraDataService] Receipt chain status fallback:", e);
+    }
+
+    return null;
+  }
+
+  async startQrPairing(): Promise<{
+    success: boolean;
+    user_code: string;
+    device_code: string;
+    confirm_code: string;
+    verification_uri: string;
+    verification_uri_complete: string;
+    expires_in: number;
+    interval: number;
+    error?: string;
+  } | null> {
+    try {
+      const res = await fetch(`${API_BASE}/api/extra/pairing/start`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({}),
+      });
+      return await res.json();
+    } catch (e) {
+      console.warn("[ExtraDataService] QR pairing start error:", e);
+      return null;
+    }
+  }
+
+  async pollQrPairing(
+    user_code: string,
+    device_code: string
+  ): Promise<{ httpStatus: number; data: Record<string, any> }> {
+    try {
+      const res = await fetch(`${API_BASE}/api/extra/pairing/poll`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ user_code, device_code }),
+      });
+      const data = await res.json();
+      return { httpStatus: res.status, data };
+    } catch (e) {
+      return { httpStatus: 500, data: { success: false, status: "network_error", error: String(e) } };
+    }
+  }
+
+  async fetchFirewallConfig(): Promise<FirewallPolicy | null> {
+    try {
+      const res = await fetch(`${API_BASE}/api/extra/firewall`);
+      if (res.ok) {
+        return await res.json();
+      }
+    } catch (e) {
+      console.warn("[ExtraDataService] Firewall fetch fallback:", e);
+    }
+    return null;
+  }
+
+  async saveFirewallConfig(policy: Partial<FirewallPolicy>): Promise<{
+    ok: boolean;
+    firewall?: FirewallPolicy;
+    error?: string;
+  }> {
+    try {
+      const res = await fetch(`${API_BASE}/api/extra/firewall`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(policy),
+      });
+      const data = await res.json();
+      return { ok: res.ok && !!data.success, firewall: data.firewall, error: data.error };
+    } catch (e) {
+      return { ok: false, error: String(e) };
+    }
+  }
+
+  async rollbackSnapshot(snapshotId: string): Promise<{
+    success: boolean;
+    restored_count?: number;
+    removed_count?: number;
+    error?: string;
+  }> {
+    try {
+      const res = await fetch(`${API_BASE}/api/extra/snapshots/rollback`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ snapshot_id: snapshotId }),
+      });
+      return await res.json();
+    } catch (e) {
+      return { success: false, error: String(e) };
+    }
+  }
+
   async fetchDoctor(): Promise<DoctorDiagnostic> {
     try {
       const res = await fetch(`${API_BASE}/api/extra/doctor`);
@@ -418,6 +545,18 @@ export class ExtraDataService {
       avatar_initials: "OP",
       is_elevated: false,
     };
+  }
+
+  async fetchConfig(): Promise<Record<string, any>> {
+    try {
+      const res = await fetch(`${API_BASE}/api/extra/config`);
+      if (res.ok) {
+        return await res.json();
+      }
+    } catch (e) {
+      console.warn("[ExtraDataService] Config fetch fallback:", e);
+    }
+    return {};
   }
 
   async updateConfig(newConfig: Record<string, any>): Promise<boolean> {

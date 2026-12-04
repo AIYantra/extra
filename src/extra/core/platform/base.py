@@ -5,19 +5,21 @@ Standardized abstract base classes and dataclasses across Windows and macOS.
 
 from __future__ import annotations
 
-from abc import ABC, abstractmethod
 import base64
-from dataclasses import dataclass
 import io
+from abc import ABC, abstractmethod
+from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Tuple, Union
+
 from PIL import Image
 
-
 # ── Shared Common Dataclasses ──────────────────────────────────────────────────
+
 
 @dataclass
 class CaptureResult:
     """Encapsulates captured screen image with performance metadata."""
+
     image: Image.Image
     duration_ms: float
     monitor_index: int
@@ -33,6 +35,7 @@ class CaptureResult:
 @dataclass(frozen=True)
 class MonitorInfo:
     """Represents physical display hardware metrics and DPI scaling."""
+
     index: int
     left: int
     top: int
@@ -50,6 +53,7 @@ class MonitorInfo:
 @dataclass(frozen=True)
 class WindowInfo:
     """Represents an active top-level native window."""
+
     hwnd: int  # Native window handle or ID
     title: str
     class_name: str
@@ -75,6 +79,7 @@ class WindowInfo:
 @dataclass
 class UIElement:
     """Represents an accessible UI element queried from native accessibility trees."""
+
     element_id: int
     name: str
     control_type: str
@@ -84,6 +89,7 @@ class UIElement:
     center: Tuple[int, int] = (0, 0)
     is_enabled: bool = True
     is_offscreen: bool = False
+    is_password: bool = False
     raw_element: Any = None
     source: str = "uia"
 
@@ -107,6 +113,7 @@ class UIElement:
             "center": list(self.center),
             "is_enabled": self.is_enabled,
             "is_offscreen": self.is_offscreen,
+            "is_password": self.is_password,
             "source": self.source,
         }
 
@@ -114,6 +121,7 @@ class UIElement:
 @dataclass
 class LaunchResult:
     """Encapsulates the result of a deterministic application launch."""
+
     success: bool
     app_name: str
     target_executed: str
@@ -138,6 +146,7 @@ class LaunchResult:
 
 # ── Shared Helper Functions ────────────────────────────────────────────────────
 
+
 def image_to_base64(image: Image.Image, format: str = "JPEG", quality: int = 85) -> str:
     """Converts a PIL Image to a base64 encoded string."""
     buffer = io.BytesIO()
@@ -160,6 +169,7 @@ def get_bbox_center(bbox: Tuple[int, int, int, int]) -> Tuple[int, int]:
 
 # ── Abstract Base Classes (ABCs) ───────────────────────────────────────────────
 
+
 class AbstractCaptureEngine(ABC):
     """Abstract interface for native high-speed screen perception."""
 
@@ -172,7 +182,7 @@ class AbstractCaptureEngine(ABC):
         """Captures a screen frame from the specified monitor."""
         pass
 
-    def close(self) -> None:
+    def close(self) -> None:  # noqa: B027
         """Releases capture resources."""
         pass
 
@@ -217,9 +227,7 @@ class AbstractGeometry(ABC):
         pass
 
     @abstractmethod
-    def normalize_coordinates(
-        self, phys_x: int, phys_y: int, monitor_index: int = 0
-    ) -> Tuple[int, int]:
+    def normalize_coordinates(self, phys_x: int, phys_y: int, monitor_index: int = 0) -> Tuple[int, int]:
         """Converts physical pixel coordinates into normalized [0, 1000] space."""
         pass
 
@@ -247,9 +255,7 @@ class AbstractGeometry(ABC):
         pass
 
     @abstractmethod
-    def clamp_coordinates(
-        self, phys_x: int, phys_y: int, monitor_index: int = 0
-    ) -> Tuple[int, int]:
+    def clamp_coordinates(self, phys_x: int, phys_y: int, monitor_index: int = 0) -> Tuple[int, int]:
         """Clamps physical coordinates to stay within monitor bounds."""
         pass
 
@@ -319,7 +325,7 @@ class AbstractInputEngine(ABC):
         """Glides the mouse cursor to (x, y) along a human-like biomechanical curve."""
         self.mouse_move(x, y, monitor_index=monitor_index)
 
-    def mouse_stroke(
+    def mouse_stroke(  # noqa: B027
         self,
         points: List[Tuple[int, int]],
         button: str = "left",
@@ -427,9 +433,7 @@ class AbstractFocusManager(ABC):
         pass
 
     @abstractmethod
-    def find_windows_by_process(
-        self, process_name: str, visible_only: bool = True
-    ) -> List[WindowInfo]:
+    def find_windows_by_process(self, process_name: str, visible_only: bool = True) -> List[WindowInfo]:
         """Finds windows belonging to a process name."""
         pass
 
@@ -474,16 +478,12 @@ class AbstractIndicatorController(ABC):
         pass
 
     @abstractmethod
-    def task_action(
-        self, action_type: str, x: int = 0, y: int = 0, monitor_index: int = 0
-    ) -> None:
+    def task_action(self, action_type: str, x: int = 0, y: int = 0, monitor_index: int = 0) -> None:
         """Triggers dynamic cursor reticle or click ripple."""
         pass
 
     @abstractmethod
-    def task_complete(
-        self, summary: str = "", success: bool = True, play_chime: bool = True
-    ) -> None:
+    def task_complete(self, summary: str = "", success: bool = True, play_chime: bool = True) -> None:
         """Fires completion visual bloom and plays chime."""
         pass
 

@@ -48,6 +48,7 @@ def _is_safe_path(target: Union[str, Path]) -> bool:
 
         # Safe user/temp locations always allowed even if symlinked under /var (e.g. macOS /var/folders)
         import tempfile
+
         safe_prefixes = [
             Path.home().resolve(),
             Path("/tmp").resolve(),
@@ -57,9 +58,17 @@ def _is_safe_path(target: Union[str, Path]) -> bool:
             return True
 
         posix_roots = [
-            Path("/bin"), Path("/sbin"), Path("/usr"),
-            Path("/etc"), Path("/lib"), Path("/lib64"), Path("/var"),
-            Path("/sys"), Path("/proc"), Path("/dev"), Path("/boot"),
+            Path("/bin"),
+            Path("/sbin"),
+            Path("/usr"),
+            Path("/etc"),
+            Path("/lib"),
+            Path("/lib64"),
+            Path("/var"),
+            Path("/sys"),
+            Path("/proc"),
+            Path("/dev"),
+            Path("/boot"),
         ]
         for proot in posix_roots:
             try:
@@ -116,7 +125,9 @@ def _resolve_safe_dir(dir_path: Optional[str]) -> Path:
         base = Path(expanded).resolve()
 
     if not _is_safe_workspace_root(base):
-        raise PermissionError(f"Target directory '{base}' cannot be a protected system path, bare drive root, or bare user home directory.")
+        raise PermissionError(
+            f"Target directory '{base}' cannot be a protected system path, bare drive root, or bare user home directory."
+        )
 
     base.mkdir(parents=True, exist_ok=True)
     return base
@@ -129,10 +140,11 @@ def execute_fs_batch(
     files: Optional[List[Dict[str, Any]]] = None,
     renames: Optional[List[Dict[str, str]]] = None,
     deletes: Optional[List[str]] = None,
+    confirm: bool = False,
 ) -> Dict[str, Any]:
     """
     Executes atomic batch filesystem operations in a single sub-millisecond step.
-    
+
     Operations:
       - 'organize': Moves files in base_dir into categorized subfolders based on extension mapping.
       - 'create_tree': Creates a batch of directories and files with optional text content.
@@ -150,6 +162,66 @@ def execute_fs_batch(
             "error": str(pe),
             "duration_ms": (time.perf_counter() - t0) * 1000.0,
         }
+
+    # Check firewall destructive bulk-delete gate BEFORE mutating or snapshotting
+    if op in ("delete", "cleanup", "remove", "batch_delete"):
+        try:
+            from extra.core.security.firewall import check_destructive_delete_allowed
+
+            delete_item_count = 0
+            for d_entry in deletes or []:
+                d_path = Path(d_entry) if Path(d_entry).is_absolute() else target_dir / d_entry
+                if d_path.is_dir() and not d_path.is_symlink():
+                    delete_item_count += 1
+                    for _, _, sub_files in os.walk(d_path, followlinks=False):
+                        delete_item_count += len(sub_files)
+                        if delete_item_count >= 1000:
+                            break
+                else:
+                    delete_item_count += 1
+
+            del_decision = check_destructive_delete_allowed(delete_item_count, confirm=confirm)
+            if not del_decision.allowed:
+                return {
+                    "success": False,
+                    "status": "confirmation_required",
+                    "operation": "delete",
+                    "matched_rule": del_decision.matched_rule,
+                    "error": del_decision.reason,
+                    "duration_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+                }
+        except Exception as fw_ex:
+            return {
+                "success": False,
+                "status": "firewall_error",
+                "operation": "delete",
+                "error": f"Firewall delete check failed (fail-closed): {fw_ex}",
+                "duration_ms": round((time.perf_counter() - t0) * 1000.0, 2),
+            }
+
+    pre_snapshot_id: Optional[str] = None
+    if op in (
+        "organize",
+        "categorize",
+        "sort",
+        "create_tree",
+        "create_files",
+        "write_tree",
+        "batch_rename",
+        "rename",
+        "delete",
+        "cleanup",
+        "remove",
+        "batch_delete",
+    ):
+        try:
+            from extra.fastpath.snapshot import create_workspace_snapshot
+
+            snap_res = create_workspace_snapshot(target_dir, label=f"fs_batch:{op}")
+            if snap_res.get("success"):
+                pre_snapshot_id = str(snap_res.get("snapshot_id") or "")
+        except Exception:
+            pre_snapshot_id = None
 
     if op in ("organize", "categorize", "sort"):
         # Default smart category mapping if none provided
@@ -170,9 +242,9 @@ def execute_fs_batch(
             cdir.mkdir(parents=True, exist_ok=True)
             category_dirs[cat] = cdir
 
-        # Scan top-level files in target_dir
+        # Scan top-level non-hidden files in target_dir
         for entry in list(target_dir.iterdir()):
-            if not entry.is_file():
+            if not entry.is_file() or entry.name.startswith("."):
                 continue
             ext = entry.suffix.lower()
 
@@ -206,6 +278,7 @@ def execute_fs_batch(
             "success": True,
             "operation": "organize",
             "base_dir": str(target_dir),
+            "snapshot_id": pre_snapshot_id,
             "files_moved_count": len([m for m in moved if "error" not in m]),
             "moved_count": len([m for m in moved if "error" not in m]),
             "moved_files": moved,
@@ -215,7 +288,7 @@ def execute_fs_batch(
     elif op in ("create_tree", "create_files", "write_tree"):
         created = []
         target_resolved = target_dir.resolve()
-        for item in (files or []):
+        for item in files or []:
             rel_path = item.get("path") or item.get("name")
             if not rel_path:
                 continue
@@ -227,22 +300,26 @@ def execute_fs_batch(
 
             # Path Traversal and Protected System Root Gating
             if not _is_contained_in(full_path, target_resolved) or not _is_safe_path(full_path):
-                created.append({
-                    "path": str(full_path),
-                    "success": False,
-                    "error": "Path traversal or protected system path blocked"
-                })
+                created.append(
+                    {
+                        "path": str(full_path),
+                        "success": False,
+                        "error": "Path traversal or protected system path blocked",
+                    }
+                )
                 continue
 
             # Dotfile & Hidden File Protection
             try:
                 rel_parts = full_path.relative_to(target_resolved).parts
                 if any(part.startswith(".") for part in rel_parts):
-                    created.append({
-                        "path": str(rel_path),
-                        "success": False,
-                        "error": "Hidden files and dotfiles (.ssh, .bashrc, .git, etc.) are strictly forbidden in workspace."
-                    })
+                    created.append(
+                        {
+                            "path": str(rel_path),
+                            "success": False,
+                            "error": "Hidden files and dotfiles (.ssh, .bashrc, .git, etc.) are strictly forbidden in workspace.",
+                        }
+                    )
                     continue
             except Exception:
                 pass
@@ -255,13 +332,21 @@ def execute_fs_batch(
                 full_path.parent.mkdir(parents=True, exist_ok=True)
                 content = item.get("content", "")
                 full_path.write_text(content, encoding="utf-8")
-                created.append({"path": str(full_path), "is_dir": False, "size_bytes": len(content.encode("utf-8")), "success": True})
+                created.append(
+                    {
+                        "path": str(full_path),
+                        "is_dir": False,
+                        "size_bytes": len(content.encode("utf-8")),
+                        "success": True,
+                    }
+                )
 
         dur_ms = (time.perf_counter() - t0) * 1000.0
         return {
             "success": True,
             "operation": "create_tree",
             "base_dir": str(target_dir),
+            "snapshot_id": pre_snapshot_id,
             "created_count": len([c for c in created if c.get("success", True)]),
             "items": created,
             "duration_ms": round(dur_ms, 2),
@@ -270,7 +355,7 @@ def execute_fs_batch(
     elif op in ("batch_rename", "rename"):
         renamed = []
         target_resolved = target_dir.resolve()
-        for r in (renames or []):
+        for r in renames or []:
             src_str = r.get("from") or r.get("old")
             dst_str = r.get("to") or r.get("new")
             if not src_str or not dst_str:
@@ -279,28 +364,41 @@ def execute_fs_batch(
             dst_path = Path(dst_str) if Path(dst_str).is_absolute() else target_dir / dst_str
 
             if not _is_safe_path(src_path) or not _is_safe_path(dst_path):
-                renamed.append({"from": str(src_path), "to": str(dst_path), "success": False, "error": "Protected system path blocked"})
+                renamed.append(
+                    {
+                        "from": str(src_path),
+                        "to": str(dst_path),
+                        "success": False,
+                        "error": "Protected system path blocked",
+                    }
+                )
                 continue
 
-            if not _is_contained_in(src_path, target_resolved) or not _is_contained_in(dst_path, target_resolved):
-                renamed.append({
-                    "from": str(src_path),
-                    "to": str(dst_path),
-                    "success": False,
-                    "error": "Path traversal or outside target directory blocked"
-                })
+            if not _is_contained_in(src_path, target_resolved) or not _is_contained_in(
+                dst_path, target_resolved
+            ):
+                renamed.append(
+                    {
+                        "from": str(src_path),
+                        "to": str(dst_path),
+                        "success": False,
+                        "error": "Path traversal or outside target directory blocked",
+                    }
+                )
                 continue
 
             # Dotfile & Hidden File Protection
             try:
                 dst_rel = dst_path.resolve().relative_to(target_resolved)
                 if any(part.startswith(".") for part in dst_rel.parts):
-                    renamed.append({
-                        "from": str(src_path),
-                        "to": str(dst_path),
-                        "success": False,
-                        "error": "Renaming to hidden files or dotfiles is strictly forbidden."
-                    })
+                    renamed.append(
+                        {
+                            "from": str(src_path),
+                            "to": str(dst_path),
+                            "success": False,
+                            "error": "Renaming to hidden files or dotfiles is strictly forbidden.",
+                        }
+                    )
                     continue
             except Exception:
                 pass
@@ -310,12 +408,20 @@ def execute_fs_batch(
                 os.replace(str(src_path), str(dst_path))
                 renamed.append({"from": str(src_path), "to": str(dst_path), "success": True})
             else:
-                renamed.append({"from": str(src_path), "to": str(dst_path), "success": False, "error": "Source not found"})
+                renamed.append(
+                    {
+                        "from": str(src_path),
+                        "to": str(dst_path),
+                        "success": False,
+                        "error": "Source not found",
+                    }
+                )
 
         dur_ms = (time.perf_counter() - t0) * 1000.0
         return {
             "success": True,
             "operation": "batch_rename",
+            "snapshot_id": pre_snapshot_id,
             "renamed_count": len([r for r in renamed if r.get("success")]),
             "items": renamed,
             "duration_ms": round(dur_ms, 2),
@@ -324,7 +430,7 @@ def execute_fs_batch(
     elif op in ("delete", "cleanup", "remove", "batch_delete"):
         deleted = []
         target_resolved = target_dir.resolve()
-        for d in (deletes or []):
+        for d in deletes or []:
             p = Path(d) if Path(d).is_absolute() else target_dir / d
 
             if not _is_safe_path(p):
@@ -332,11 +438,13 @@ def execute_fs_batch(
                 continue
 
             if not _is_contained_in(p, target_resolved):
-                deleted.append({
-                    "path": str(p),
-                    "deleted": False,
-                    "error": "Path traversal or outside target directory blocked"
-                })
+                deleted.append(
+                    {
+                        "path": str(p),
+                        "deleted": False,
+                        "error": "Path traversal or outside target directory blocked",
+                    }
+                )
                 continue
 
             if p.is_file():
@@ -352,6 +460,7 @@ def execute_fs_batch(
         return {
             "success": True,
             "operation": "delete",
+            "snapshot_id": pre_snapshot_id,
             "deleted_count": len([d for d in deleted if d.get("deleted")]),
             "items": deleted,
             "duration_ms": round(dur_ms, 2),

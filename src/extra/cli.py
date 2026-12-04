@@ -23,7 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 try:
     from extra import __version__
 except Exception:
-    __version__ = "0.4.3"
+    __version__ = "0.4.4"
 
 from extra.core.capture import capture_screen
 from extra.core.focus import (
@@ -688,6 +688,7 @@ def cmd_run(args: argparse.Namespace) -> int:
     auth_token = getattr(args, "auth_token", None)
     allowed_hosts = getattr(args, "allowed_hosts", None)
     tunnel = getattr(args, "tunnel", False)
+    profile = getattr(args, "profile", None)
     if allowed_hosts and isinstance(allowed_hosts, str):
         allowed_hosts = [h.strip() for h in allowed_hosts.split(",") if h.strip()]
 
@@ -700,6 +701,7 @@ def cmd_run(args: argparse.Namespace) -> int:
         auth_token=auth_token,
         allowed_hosts=allowed_hosts,
         tunnel=tunnel,
+        profile=profile,
     )
     return 0
 
@@ -718,6 +720,8 @@ def cmd_connect(args: argparse.Namespace) -> int:
 
             if not is_current_process_elevated():
                 connect_args = ["connect"]
+                if getattr(args, "qr", False):
+                    connect_args.append("--qr")
                 if getattr(args, "token", None) and args.token != "anonymous":
                     connect_args.extend(["--key", args.token])
                 if getattr(args, "hub", None):
@@ -731,6 +735,22 @@ def cmd_connect(args: argparse.Namespace) -> int:
 
     hub_url = getattr(args, "hub", None) or os.environ.get("EXTRA_HUB_URL") or DEFAULT_RELAY_URL
     token = getattr(args, "token", None)
+
+    if getattr(args, "qr", False):
+        from extra.relay.pairing import run_cli_qr_pairing
+
+        paired = run_cli_qr_pairing(device_name=getattr(args, "name", None))
+        if not paired or not paired.get("relay_token"):
+            return 1
+        token = str(paired["relay_token"])
+        start_relay(
+            hub_url=hub_url,
+            token=token,
+            device_id=str(paired.get("device_id") or get_persistent_device_id()),
+            device_name=getattr(args, "name", None),
+        )
+        return 0
+
     if not token or token == "anonymous":
         token = os.environ.get("EXTRA_KEY") or os.environ.get("EXTRA_RELAY_KEY")
     if not token or token == "anonymous":
@@ -744,10 +764,10 @@ def cmd_connect(args: argparse.Namespace) -> int:
                 pass
     if not token or token == "anonymous":
         print("[!] Error: Workstation link key is required to connect to the Extra Cloud Hub.")
-        print("    Get your key from your dashboard at: https://extra.yantraos.com/dashboard")
-        print("    Or activate your license with: extra --license <YOUR_LICENSE_KEY>")
-        print("    Then run:")
-        print("      extra connect --key <your_key>")
+        print("    Quickest option: pair your phone or browser in ~10 seconds with:")
+        print("      extra connect --qr")
+        print("    Or get your key from: https://extra.yantraos.com/dashboard")
+        print("    Then run: extra connect --key <your_key>")
         return 1
     start_relay(
         hub_url=hub_url,
@@ -843,6 +863,43 @@ def cmd_key(args: argparse.Namespace) -> int:
         print("  [!] No Relay Key found on this workstation.")
         print("      Run Extra Desktop or sign in with: extra onboard")
     print("=" * 65 + "\n")
+    return 0
+
+
+def cmd_rollback(args: argparse.Namespace) -> int:
+    """Lists or restores pre-run workspace snapshots (`extra rollback <snapshot_id>`)."""
+    from extra.fastpath.snapshot import list_snapshots, rollback_snapshot
+
+    use_json = bool(getattr(args, "json", False))
+    snap_id = getattr(args, "snapshot_id", None)
+    if getattr(args, "list", False) or not snap_id:
+        snaps = list_snapshots()
+        if use_json:
+            print(json.dumps({"success": True, "snapshots": snaps}, indent=2))
+            return 0
+        if not snaps:
+            print("No workspace snapshots found in ~/.extra/snapshots.")
+            return 0
+        print("\nAvailable Workspace Snapshots:")
+        for s in snaps:
+            print(
+                f"  - {s['snapshot_id']} | {s.get('file_count', 0)} files | "
+                f"{s.get('link_mode', 'copy')} | {s.get('created_at', '')[:19]} | {s.get('label', '')}"
+            )
+        print("\nRun: extra rollback <snapshot_id>")
+        return 0
+
+    res = rollback_snapshot(str(snap_id))
+    if use_json:
+        print(json.dumps(res, indent=2))
+        return 0 if res.get("success") else 1
+    if not res.get("success"):
+        print(f"[!] Rollback failed: {res.get('error')}")
+        return 1
+    print(
+        f"[OK] Rolled back snapshot {res['snapshot_id']} "
+        f"(restored={res['restored_count']}, removed={res['removed_count']}, dir={res['base_dir']})"
+    )
     return 0
 
 
@@ -2165,6 +2222,14 @@ def build_parser() -> argparse.ArgumentParser:
     run_parser.add_argument(
         "--pip", action="store_true", help="Launch live Picture-in-Picture floating preview window"
     )
+    run_parser.add_argument(
+        "--profile",
+        default=os.environ.get("EXTRA_MCP_PROFILE", "core"),
+        help=(
+            "Comma-separated MCP tool profile(s) to expose "
+            "(core, browser, creative, automation, verification, or full; default: core)"
+        ),
+    )
 
     # serve (ChatGPT Plugin & Remote Web Agent bridge)
     serve_parser = subparsers.add_parser(
@@ -2198,6 +2263,14 @@ def build_parser() -> argparse.ArgumentParser:
     serve_parser.add_argument(
         "--pip", action="store_true", help="Launch live Picture-in-Picture floating preview window"
     )
+    serve_parser.add_argument(
+        "--profile",
+        default=os.environ.get("EXTRA_MCP_PROFILE", "core"),
+        help=(
+            "Comma-separated MCP tool profile(s) to expose "
+            "(core, browser, creative, automation, verification, or full; default: core)"
+        ),
+    )
 
     # connect (Desktop Relay Client for ChatGPT & Cloud Hub)
     connect_parser = subparsers.add_parser(
@@ -2215,6 +2288,11 @@ def build_parser() -> argparse.ArgumentParser:
     )
     connect_parser.add_argument(
         "--name", default=None, help="Custom friendly device name for this workstation"
+    )
+    connect_parser.add_argument(
+        "--qr",
+        action="store_true",
+        help="Pair this workstation interactively in ~10s by scanning a QR code from your phone",
     )
     connect_parser.add_argument(
         "--elevate",
@@ -2372,6 +2450,20 @@ def build_parser() -> argparse.ArgumentParser:
         "watchdog", help="Inspect autonomous watchdog, perceptual stall-breaker, and cloud recovery subsystem"
     )
 
+    # rollback (Workspace Snapshot Rollback)
+    rollback_parser = subparsers.add_parser(
+        "rollback",
+        help="List or restore pre-run workspace snapshots",
+    )
+    rollback_parser.add_argument(
+        "snapshot_id",
+        nargs="?",
+        default=None,
+        help="Snapshot ID to restore (omit or pass --list to view available snapshots)",
+    )
+    rollback_parser.add_argument("--list", action="store_true", help="List available workspace snapshots")
+    rollback_parser.add_argument("--json", action="store_true", help="Output result as JSON")
+
     return parser
 
 
@@ -2436,6 +2528,8 @@ def main() -> None:
         sys.exit(cmd_connect(args))
     elif args.command in ("key", "token"):
         sys.exit(cmd_key(args))
+    elif args.command == "rollback":
+        sys.exit(cmd_rollback(args))
     elif args.command == "elevate":
         sys.exit(cmd_elevate(args))
     elif args.command == "pip":

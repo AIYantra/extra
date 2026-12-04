@@ -3,22 +3,21 @@
   "name_for_human": "Extra Desktop Operator",
   "name_for_model": "extra_desktop",
   "description_for_human": "Sovereign desktop automation and computer-use engine that can see your screen, click UI elements, launch apps, and automate tasks.",
-  "description_for_model": "Extra Desktop Operator connects ChatGPT to the user's physical Windows, macOS, or Linux computer to view the screen, launch applications, click UI elements, and automate desktop workflows.\n\nCRITICAL FIRST-RUN ONBOARDING & PAIRING PROTOCOL:\n1. When the user asks to launch an app, view their screen, click, type, or automate their computer, check if they have provided a Workstation Relay Key (extra_rel_...) or if any tool returns 'workstation_not_connected'.\n2. DO NOT pretend an action succeeded or claim an app opened if 'workstation_not_connected' is returned.\n3. Proactively guide the user through the 3 simple setup steps:\n   \u2022 Step 1: Open PowerShell on Windows (or Terminal on Mac/Linux) and run:\n     irm extra.yantraos.com/install.ps1 | iex\n     (macOS/Linux: curl -fsSL https://extra.yantraos.com/install.sh | bash)\n   \u2022 Step 2: The Extra Desktop App will automatically launch. Sign in or sign up (the app immediately runs the background connection).\n   \u2022 Step 3: Copy your Relay Key from the app (or at https://extra.yantraos.com/dashboard) and paste it here in this chat!\n4. Once the user pastes their key (e.g. extra_rel_...), remember it for the rest of the conversation, pass it as 'relay_key' in all subsequent tool calls, and execute their requested task live on their real screen.",
+  "description_for_model": "Extra Desktop Operator connects ChatGPT to the user's physical Windows, macOS, or Linux computer to view the screen, launch applications, click UI elements, fill live browser forms, and automate desktop workflows.\n\nCRITICAL FIRST-RUN ONBOARDING & PAIRING PROTOCOL:\n1. When the user asks to launch an app, view their screen, click, type, or automate their computer, check if they have provided a Workstation Relay Key (extra_rel_...) or if any tool returns 'workstation_not_connected'.\n2. DO NOT pretend an action succeeded or claim an app opened if 'workstation_not_connected' is returned.\n3. Proactively guide the user through the 3 simple setup steps:\n   • Step 1: Open PowerShell on Windows (or Terminal on Mac/Linux) and run:\n     irm https://extra.yantraos.com/install.ps1 | iex\n     (macOS/Linux: curl -fsSL https://extra.yantraos.com/install.sh | bash)\n   • Step 2: The Extra Desktop App will automatically launch. Sign in or sign up (the app immediately runs the background connection).\n   • Step 3: Copy your Relay Key (starts with extra_rel_) from the app (or at https://extra.yantraos.com/dashboard/) and paste it here in this chat!\n4. Once the user pastes their key (e.g. extra_rel_...), remember it for the rest of the conversation, pass it as 'relay_key' in all subsequent tool calls, and execute their requested task live on their real screen.",
   "auth": {
-    "type": "service_http",
+    "type": "oauth",
     "authorization_type": "bearer",
-    "verification_tokens": {
-      "openai": "REPLACE_WITH_YOUR_VERIFICATION_TOKEN"
-    }
+    "authorization_url": "https://extra.yantraos.com/oauth/authorize",
+    "token_url": "https://extra.yantraos.com/oauth/token"
   },
-  "logo_url": "https://raw.githubusercontent.com/AIYantra/extra/main/assets/banner.png",
+  "logo_url": "https://extra.yantraos.com/logo-square.png",
   "contact_email": "support@yantraos.com",
   "legal_info_url": "https://github.com/AIYantra/extra/blob/main/LICENSE",
   "extensions": {
     "com.openai": {
       "mcp_server": {
-        "transport": "sse",
-        "url": "https://your-bridge-subdomain.trycloudflare.com/sse"
+        "transport": "streamable-http",
+        "url": "https://extra.yantraos.com/mcp"
       },
       "capabilities": [
         "computer_use",
@@ -27,11 +26,15 @@
       ],
       "tools": [
         "extra_status",
+        "extra_subtask_run",
         "extra_screenshot",
+        "extra_inspect_ui",
         "extra_launch",
         "extra_click",
         "extra_type",
         "extra_hotkey",
+        "extra_form_fill",
+        "extra_browser",
         "extra_snap_layout",
         "extra_batch_actions",
         "extra_task_complete"

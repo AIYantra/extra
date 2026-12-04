@@ -1,8 +1,8 @@
 {
   "name": "@yantraos/extra-desktop",
-  "version": "0.4.3",
+  "version": "0.4.4",
   "mcpName": "io.github.AIYantra/extra",
-  "description": "Flashless Linux, Windows & macOS Native Computer-Use Engine & Model Context Protocol (MCP) Server",
+  "description": "Open-source Computer Use MCP server for Windows, macOS & Linux — connect ChatGPT, Claude & Cursor to your desktop at 225x lower token cost",
   "main": "bin/cli.js",
   "bin": {
     "extra": "bin/cli.js",
@@ -26,7 +26,7 @@
     "type": "git",
     "url": "git+https://github.com/AIYantra/extra.git"
   },
-  "homepage": "https://extra.yantraos.com",
+  "homepage": "https://extra.yantraos.com/",
   "bugs": {
     "url": "https://github.com/AIYantra/extra/issues"
   },
@@ -35,6 +35,9 @@
     "model-context-protocol",
     "mcp-server",
     "computer-use",
+    "claude-computer-use",
+    "chatgpt-operator",
+    "chatgpt",
     "desktop-automation",
     "anthropic",
     "claude",
@@ -42,6 +45,9 @@
     "windsurf",
     "windows",
     "macos",
+    "linux",
+    "wayland",
+    "accessibility",
     "screencapturekit",
     "dxgi",
     "automation",

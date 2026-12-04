@@ -20,7 +20,7 @@
 [![AIYantra/extra MCP server](https://glama.ai/mcp/servers/AIYantra/extra/badges/score.svg)](https://glama.ai/mcp/servers/AIYantra/extra)
 [![Ask DeepWiki](https://deepwiki.com/badge.svg)](https://deepwiki.com/AIYantra/extra)
 
-[Website](https://extra.yantraos.com) • [Quickstart](#-quickstart-1-minute) • [Linux Guide](README_LINUX.md) • [macOS Guide](README_MACOS.md) • [Architecture](docs/ARCHITECTURE.md) • [License](LICENSE)
+[Website](https://extra.yantraos.com/) • [Quickstart](#-quickstart-under-10-seconds) • [Compare Alternatives](https://extra.yantraos.com/compare/) • [Token Calculator](https://extra.yantraos.com/calculator/) • [Linux Guide](README_LINUX.md) • [macOS Guide](README_MACOS.md) • [Architecture](docs/ARCHITECTURE.md) • [License](LICENSE)
 
 <br/>
 <br/>
@@ -35,17 +35,17 @@
 
 ## What is Extra and Why Does It Exist?
 
-Extra is an open-source Computer Use protocol and Model Context Protocol (MCP) server developed by yantraOS. It bridges LLMs (including ChatGPT, Claude, Cursor, and Gemini) directly to physical desktop operating systems across Linux, macOS, and Windows. Extra replaces fragile vision-only screenshot loops with native OS accessibility trees and sub-3ms GPU frame streaming, delivering pixel-perfect clicking, instant typing, and up to 225× lower token costs.
+Extra (`v0.4.4`) is an open-source Computer Use protocol and Model Context Protocol (MCP) server developed by [yantraOS](https://yantraos.com). It connects **ChatGPT (`chatgpt.com`), Claude Desktop/Code, Cursor, Windsurf, and Gemini** directly to physical Windows, macOS, and Linux desktops. Extra replaces slow, costly screenshot loops with Dual-Plane OS accessibility trees, progressive 13-tool MCP disclosure, and sub-3ms GPU frame streaming—cutting workflow token costs by **up to 225×** (`$0.04` vs. `$9.00`) with zero Docker or `$200/mo` cloud VM fees.
 
-Today's AI assistants can write brilliant essays and code, but they are trapped inside a chat window. When you need them to click a button, open an app, organize your files, or input data into a spreadsheet, they can only give you text instructions.
+Today's AI assistants can write brilliant essays and code, but native "computer use" APIs either lock you into a `$200/mo` cloud browser (ChatGPT Operator) or burn 1,500–3,000 image tokens per click inside Linux Docker containers (Claude Computer Use).
 
-**Extra gives your AI hands and eyes on Linux, macOS & Windows.**
+**Extra gives your AI fast, local hands and eyes on Linux, macOS & Windows:**
 
-It connects **Claude, Google Antigravity, Cursor, AGY**, or any autonomous agent directly to your desktop with high-speed screen vision, pixel-perfect clicking, and instant typing.
-
-* **No clunky browser extensions.**
-* **No expensive cloud servers watching your screen.**
-* **100% open source, local, and private.**
+* **225× Lower Token Costs:** Extracts compact `distilled_ui` accessibility trees (~420 tokens per 10-step workflow vs. 6,400+ tokens in vision loops).
+* **Works With Any Model:** Plugs into ChatGPT Web (`https://extra.yantraos.com/mcp`), Claude Desktop, Claude Code, Cursor, Windsurf, Antigravity, and local Ollama models.
+* **No Docker, No Cloud VMs, No $200/mo Lock-In:** Runs bare-metal on your real desktop software, spreadsheets, terminals, and browsers.
+* **Progressive Tool Disclosure (`--profile core`):** Default MCP startup exposes **13 essential tools** (~70% lower Turn-1 schema overhead) while dynamically discovering and activating all **43 native tools** on demand via `extra_tool_search` and `extra_call_tool`.
+* **100% Open Source (MIT) & Defense-in-Depth Security:** Zero cloud screen recording, 3-tier On-Device Privacy Shield (`IsPassword`/`AXSecureTextField`/OCR masking), Local Action Firewall + 1-click workspace snapshot rollback (`extra rollback`), Unattended Wake Guard (`wakepy`), SHA-256 chained execution receipts, and 10-second RFC 8628 QR pairing (`extra connect --qr`).
 
 ---
 
@@ -132,7 +132,21 @@ Once Extra is connected, paste any of these 3 verified starter missions into you
 
 ---
 
-### Option D: Developer Git Clone
+### Option D: Connect ChatGPT Web (`chatgpt.com`) via Cloud MCP
+
+Operate your physical PC directly from ChatGPT without a `$200/mo` Operator plan:
+
+```bash
+# 1. Start encrypted outbound WebSocket tunnel (no firewall ports needed)
+extra connect
+```
+
+2. Point ChatGPT Custom Actions / MCP to `https://extra.yantraos.com/mcp`.
+3. Copy your `extra_rel_...` Relay Key from the Extra Desktop app or [`https://extra.yantraos.com/dashboard/`](https://extra.yantraos.com/dashboard/) and paste it in chat. See the full [Install, Relay Key & Uninstall Guide](https://extra.yantraos.com/install/).
+
+---
+
+### Option E: Developer Git Clone
 
 ```bash
 # Linux / macOS:
@@ -190,24 +204,32 @@ Extra is engineered from the ground up for speed, reliability, and token efficie
 
 ---
 
-## 📊 Performance Comparison
+## 📊 Performance & Cost Comparison (2026 Benchmarks)
 
-| Metric / Capability | Legacy Scripts (`PyAutoGUI`) | Cloud Vision Models | **Extra Engine** |
-| :--- | :--- | :--- | :--- |
-| **Screen Grab Speed** | 150 – 300 ms | 80 – 150 ms | **1.8 – 3.2 ms (DirectX DXGI)** |
-| **Typing Speed (100 chars)** | 2.5 – 5.0 seconds | 1.0 – 2.0 seconds | **< 0.005 seconds (Instant Win32)** |
-| **Click Accuracy** | ~60% (fails on display scaling) | ~82% (vision guess) | **99.4% (Native Windows UIA)** |
-| **Multi-Monitor DPI Support** | Broken on 125%/150% scales | Requires manual adjustment | **Automatic (PerMonitorV2)** |
-| **AI Token Cost** | High (full screenshot every step) | High (full vision payload) | **70% Lower (Smart element tree)** |
-| **Stall Prevention** | None (gets stuck forever) | Basic timeout | **Smart visual delta detection** |
+| Metric / Capability | PyAutoGUI Scripts | Claude Computer Use / Vision Loops | ChatGPT Operator (`$200/mo`) | **Extra MCP (`v0.4.4`)** |
+| :--- | :--- | :--- | :--- | :--- |
+| **Screen Grab Speed** | 150 – 300 ms | 1,200 ms+ (encode + upload) | 145 ms+ cloud VNC | **2.8 ms (DirectX DXGI / Metal)** |
+| **10-Step Token Footprint** | High (full screenshot) | 6,400+ tokens + history bloat | Fixed `$200/mo` tier | **~420 tokens (`distilled_ui`)** |
+| **7-Stage Audited Cost** | Brittle / manual | ~$9.00 USD (900K tokens, stalled) | `$200/mo` subscription | **~$0.04 USD (225× cheaper)** |
+| **Click Accuracy** | ~60% (fails on DPI) | ~82% (vision guess) | Browser DOM/VM only | **95.4% – 99.4% (Native UIA / AX / AT-SPI2)** |
+| **Native Desktop + Live Browser** | OS only | Linux X11 Docker VM | Cloud browser only | **Windows, macOS, Linux + Live CDP** |
+| **Opaque Canvases (Canva/Figma)** | Static coords | Full-screen pixel guess | Browser only | **Hybrid Canvas Vision OCR** |
+
+> Compare Extra side-by-side against [Claude Computer Use](https://extra.yantraos.com/compare/claude-computer-use-alternative/), [ChatGPT Operator](https://extra.yantraos.com/compare/chatgpt-operator-alternative/), [Vercel `agent-desktop`](https://extra.yantraos.com/compare/agent-desktop-vs-extra/), [Playwright MCP](https://extra.yantraos.com/compare/playwright-mcp-vs-extra/), [Cloud Sandboxes](https://extra.yantraos.com/compare/local-computer-use-vs-cloud-sandboxes/), and [PyAutoGUI](https://extra.yantraos.com/compare/pyautogui-vs-extra-mcp/) — or estimate your savings in the [Token & Cost Calculator](https://extra.yantraos.com/calculator/).
 
 ---
 
-## 🛠️ Included Tools (MCP Suite — 20 Native Tools)
+## 🛠️ Included Tools (MCP Suite — 43 Native Tools · 13-Tool Default Core)
 
-When connected to Extra, your AI assistant receives full sovereign desktop control across 20 native tools:
+Extra exposes **43 native tools** across 5 domain profiles (`core`, `browser`, `creative`, `automation`, `verification`) plus progressive discovery meta-tools (`extra_tool_search`, `extra_call_tool`). By default (`--profile core`), MCP sessions load **13 essentials** to keep agent context lean; pass `--profile full` or discover hidden tools on demand. Key tools include:
 
 | Tool Name | What It Does |
+| :--- | :--- |
+| `extra_tool_search` | Searches hidden MCP profiles and dynamically activates requested tools on demand |
+| `extra_call_tool` | Directly invokes any hidden Extra tool across browser, creative, automation, or verification profiles |
+| `extra_form_fill` | One-turn live-browser web form fill via CDP attach with native framework event dispatch |
+| `extra_confirm_modal` | Universal confirmation gate for Send / Save / OK dialogs with dismissal verification |
+| `extra_verify_state` | Decoupled ground-truth DOM & accessibility state auditor (supports expected tabs/slides/word counts) |
 | :--- | :--- |
 | `extra_launch` | Opens any app, utility, or URL directly (`calc`, `notepad`, `settings`, `edge`, `chrome`) |
 | `extra_focus_window` | Brings any window to the front via native thread input attachment |
@@ -261,13 +283,13 @@ extra/
 │   ├── fs.py               # CFA-compliant batch filesystem engine
 │   └── web/                # Synthesized Web-to-API fast-paths
 ├── mcp/                    # Model Context Protocol
-│   └── server.py           # Standard JSON-RPC stdio/SSE server (20 native tools)
-├── tests/                  # Exhaustive 1,883-test official verification suite
-├── cli.py                  # CLI runner (extra doctor, test, indicators, run, inspect, snap)
+│   └── server.py           # Standard JSON-RPC stdio/SSE server (43 native tools across 5 profiles)
+├── tests/                  # Full unit, integration, and protocol test suites
+├── cli.py                  # CLI runner (extra doctor, connect --qr, rollback, run, serve --profile, stats)
 ├── install.ps1             # 1-line PowerShell installer (Windows)
-├── install.sh              # 1-line bash installer (macOS)
-├── pyproject.toml          # PyPI package manifest (extra-desktop v0.3.5)
-├── package.json            # npm package manifest (@yantraos/extra-desktop v0.3.5)
+├── install.sh              # 1-line bash installer (macOS & Linux)
+├── pyproject.toml          # PyPI package manifest (extra-desktop v0.4.4)
+├── package.json            # npm package manifest (@yantraos/extra-desktop v0.4.4)
 ├── server.json             # Official MCP registry manifest
 ├── glama.json              # Glama MCP ecosystem manifest
 ├── smithery.yaml           # Smithery 1-click deployment manifest

@@ -11,6 +11,8 @@ import {
   ChevronDown,
   FileCheck2,
   FolderArchive,
+  RotateCcw,
+  ShieldAlert,
   ShieldCheck,
 } from "lucide-react";
 import { LineageVaultCard } from "./LineageVaultCard";
@@ -18,6 +20,7 @@ import {
   extraDataService,
   type RealSessionRow,
   type RealTelemetry,
+  type ReceiptChainStatus,
 } from "../../services/extraDataService";
 import { soundEngine } from "../../utils/sound";
 import { toast } from "sonner";
@@ -29,18 +32,23 @@ export function TaskSessionsView() {
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("All");
   const [selectedSession, setSelectedSession] = useState<RealSessionRow | null>(null);
+  const [confirmRollback, setConfirmRollback] = useState(false);
+  const [rollingBack, setRollingBack] = useState(false);
+  const [chainStatus, setChainStatus] = useState<ReceiptChainStatus | null>(null);
   const [isRefreshing, setIsRefreshing] = useState(false);
   const [exported, setExported] = useState(false);
 
   const loadData = async () => {
     setIsRefreshing(true);
     try {
-      const [sList, tel] = await Promise.all([
+      const [sList, tel, chain] = await Promise.all([
         extraDataService.fetchSessions(),
         extraDataService.fetchTelemetry(),
+        extraDataService.fetchReceiptChainStatus(),
       ]);
       setSessions(sList);
       setTelemetry(tel);
+      setChainStatus(chain);
     } catch (e) {
       console.error(e);
     } finally {
@@ -121,6 +129,32 @@ export function TaskSessionsView() {
                 ? `${filteredSessions.length} of ${sessions.length}`
                 : `${sessions.length || telemetry?.tasks_completed || 0} tasks`}
             </span>
+            {chainStatus && chainStatus.count > 0 && (
+              <span
+                title={
+                  chainStatus.valid
+                    ? `SHA-256 hash chain verified (${chainStatus.count} receipts, head ${chainStatus.head_hash.slice(0, 12)}...)`
+                    : `Receipt chain integrity broken at entry #${chainStatus.broken_index}: ${chainStatus.reason}`
+                }
+                className={`inline-flex items-center gap-1 text-[10px] font-mono px-1.5 py-0.5 rounded-md border tabular-nums ${
+                  chainStatus.valid
+                    ? "text-[#1677ff] bg-[#eff6ff] border-[#bfdbfe]"
+                    : "text-[#d93025] bg-[#fef2f2] border-[#fecaca]"
+                }`}
+              >
+                {chainStatus.valid ? (
+                  <>
+                    <ShieldCheck className="size-3" />
+                    <span>Chain Verified ({chainStatus.count})</span>
+                  </>
+                ) : (
+                  <>
+                    <ShieldAlert className="size-3" />
+                    <span>Chain Broken (#{chainStatus.broken_index})</span>
+                  </>
+                )}
+              </span>
+            )}
           </div>
           <p className="text-xs text-[#525866] mt-0.5">
             Verified local execution ledger across desktop applications
@@ -261,6 +295,7 @@ export function TaskSessionsView() {
                     key={session.id}
                     onClick={() => {
                       soundEngine.playTick();
+                      setConfirmRollback(false);
                       setSelectedSession(session);
                     }}
                     className="hover:bg-[#f8f9fb] transition-colors cursor-pointer group"
@@ -288,6 +323,28 @@ export function TaskSessionsView() {
                           }`}
                         />
                         <span>{session.status}</span>
+                        {session.receipt_hash && (
+                          <span
+                            title={
+                              chainStatus && !chainStatus.valid
+                                ? `Receipt Chain Warning (${chainStatus.reason || "integrity check failed"})`
+                                : `Execution Receipt (${session.receipt_hash.slice(0, 10)}...)`
+                            }
+                            className={`inline-flex items-center ${
+                              chainStatus && !chainStatus.valid
+                                ? "text-[#d93025]"
+                                : session.claims_passed === false
+                                ? "text-[#b45309]"
+                                : "text-[#1677ff]"
+                            }`}
+                          >
+                            {chainStatus && !chainStatus.valid ? (
+                              <ShieldAlert className="size-3.5" />
+                            ) : (
+                              <ShieldCheck className="size-3.5" />
+                            )}
+                          </span>
+                        )}
                       </span>
                     </td>
 
@@ -359,11 +416,121 @@ export function TaskSessionsView() {
                 <span className="text-[#868c98]">Timestamp:</span>
                 <span className="font-mono text-[#525866] tabular-nums">{selectedSession.date}</span>
               </div>
+
+              {selectedSession.receipt_hash && (
+                <div className="pt-2 mt-2 border-t border-[#dfe4eb] space-y-1.5">
+                  <div className="flex items-center gap-1.5 text-[11px] font-medium text-[#1677ff]">
+                    <ShieldCheck className="size-3.5" />
+                    <span>Verified Execution Receipt</span>
+                  </div>
+                  <div className="flex justify-between py-0.5 border-b border-[#dfe4eb]/60">
+                    <span className="text-[#868c98]">Receipt Hash:</span>
+                    <span
+                      title={selectedSession.receipt_hash}
+                      className="font-mono text-[#0a0d14] tabular-nums"
+                    >
+                      {selectedSession.receipt_hash.slice(0, 12)}...
+                      {selectedSession.receipt_hash.slice(-6)}
+                    </span>
+                  </div>
+                  {(selectedSession.before_window || selectedSession.after_window) && (
+                    <div className="flex justify-between gap-3 py-0.5 border-b border-[#dfe4eb]/60">
+                      <span className="text-[#868c98] shrink-0">Window Delta:</span>
+                      <span className="font-mono text-[#525866] truncate text-right">
+                        {selectedSession.before_window || "—"} {"->"}{" "}
+                        {selectedSession.after_window || "—"}
+                      </span>
+                    </div>
+                  )}
+                  <div className="flex justify-between py-0.5">
+                    <span className="text-[#868c98]">Workspace Diff:</span>
+                    <span className="font-mono text-[#0a0d14] tabular-nums">
+                      {selectedSession.files_changed_count ?? 0} changed
+                      {(selectedSession.files_created?.length ||
+                        selectedSession.files_modified?.length ||
+                        selectedSession.files_deleted?.length)
+                        ? ` (+${selectedSession.files_created?.length ?? 0} / ~${selectedSession.files_modified?.length ?? 0} / -${selectedSession.files_deleted?.length ?? 0})`
+                        : ""}
+                    </span>
+                  </div>
+                  {selectedSession.claims_passed !== undefined && (
+                    <div className="flex justify-between py-0.5 border-t border-[#dfe4eb]/60">
+                      <span className="text-[#868c98]">Claims Audit:</span>
+                      <span
+                        className={`font-mono ${
+                          selectedSession.claims_passed ? "text-[#0e8345]" : "text-[#d93025]"
+                        }`}
+                      >
+                        {selectedSession.claims_passed ? "Passed" : "Deficit"}
+                      </span>
+                    </div>
+                  )}
+                </div>
+              )}
             </div>
 
-            <div className="pt-1.5">
+            <div className="pt-1.5 space-y-2">
+              {selectedSession.snapshot_id && (
+                confirmRollback ? (
+                  <div className="p-2.5 rounded-lg bg-[#fef2f2] border border-[#fecaca] space-y-2">
+                    <div className="text-[11px] text-[#991b1b] font-medium">
+                      Restore workspace to pre-run snapshot ({selectedSession.snapshot_id})? New files added during the run will be removed.
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <button
+                        type="button"
+                        disabled={rollingBack}
+                        onClick={async () => {
+                          if (!selectedSession.snapshot_id) return;
+                          soundEngine.playTick();
+                          setRollingBack(true);
+                          const rb = await extraDataService.rollbackSnapshot(selectedSession.snapshot_id);
+                          setRollingBack(false);
+                          if (rb.success) {
+                            soundEngine.playSuccessChime();
+                            toast.success(
+                              `Workspace restored (${rb.restored_count ?? 0} restored, ${rb.removed_count ?? 0} removed)`
+                            );
+                            setConfirmRollback(false);
+                            setSelectedSession(null);
+                            loadData();
+                          } else {
+                            toast.error(rb.error || "Rollback failed");
+                          }
+                        }}
+                        className="flex-1 py-1.5 rounded-md bg-[#d93025] hover:bg-[#b91c1c] text-white text-xs font-medium cursor-pointer disabled:opacity-60"
+                      >
+                        {rollingBack ? "Restoring..." : "Confirm Restore"}
+                      </button>
+                      <button
+                        type="button"
+                        disabled={rollingBack}
+                        onClick={() => setConfirmRollback(false)}
+                        className="px-3 py-1.5 rounded-md border border-[#dfe4eb] bg-white hover:bg-[#f8f9fb] text-[#525866] text-xs font-medium cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => {
+                      soundEngine.playTick();
+                      setConfirmRollback(true);
+                    }}
+                    className="w-full py-1.5 rounded-lg border border-[#dfe4eb] bg-[#f8f9fb] hover:bg-[#eceff4] text-[#0a0d14] font-medium text-xs transition-colors cursor-pointer inline-flex items-center justify-center gap-1.5"
+                  >
+                    <RotateCcw className="size-3.5 text-[#525866]" />
+                    <span>Rollback Run ({selectedSession.snapshot_id.slice(0, 14)})</span>
+                  </button>
+                )
+              )}
               <button
-                onClick={() => setSelectedSession(null)}
+                onClick={() => {
+                  setConfirmRollback(false);
+                  setSelectedSession(null);
+                }}
                 className="w-full py-1.5 rounded-lg bg-[#1677ff] hover:bg-[#0958d9] text-white font-medium text-xs transition-colors cursor-pointer"
               >
                 Close

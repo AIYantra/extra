@@ -10,12 +10,11 @@ emergency corner abort (0, 0), and cross-platform global kill-switch trap:
 from __future__ import annotations
 
 import ctypes
-from dataclasses import dataclass
-from enum import Enum
-import os
 import sys
 import time
-from typing import Any, Dict, List, Optional, Tuple, Union
+from dataclasses import dataclass
+from enum import Enum
+from typing import Any, Dict, List, Optional, Tuple
 
 try:
     import imagehash
@@ -55,12 +54,14 @@ class StallStatus(str, Enum):
 
 class EmergencyAbortError(Exception):
     """Raised immediately when emergency fail-safe corner (0,0) or kill hotkey is triggered."""
+
     pass
 
 
 @dataclass
 class ConsequentialActionRecord:
     """Record of a non-idempotent consequential action to guard against blind retries."""
+
     action_name: str
     target_key: str
     timestamp: float
@@ -70,6 +71,7 @@ class ConsequentialActionRecord:
 @dataclass
 class ActionOutcome:
     """Evaluated result of an action verifying visual progression."""
+
     status: StallStatus
     strikes: int
     phash_diff: int
@@ -133,7 +135,10 @@ class StallBreaker:
         if hwnd and user32 is not None and hasattr(user32, "IsHungAppWindow"):
             try:
                 if bool(user32.IsHungAppWindow(hwnd)):
-                    return "APP_CRASHED", "Target application is not responding (hung message loop). Kill or restart process."
+                    return (
+                        "APP_CRASHED",
+                        "Target application is not responding (hung message loop). Kill or restart process.",
+                    )
             except Exception:
                 pass
 
@@ -142,6 +147,7 @@ class StallBreaker:
         if not title:
             try:
                 from extra.core.focus import get_foreground_window
+
                 fg = get_foreground_window()
                 if fg:
                     title = fg.title
@@ -159,6 +165,7 @@ class StallBreaker:
         # 3. SOUL Reflexive Evaluation
         try:
             from extra.core.soul import get_soul_decider
+
             decider = get_soul_decider()
 
             candidates = [
@@ -183,6 +190,21 @@ class StallBreaker:
         except Exception:
             return "ZERO_CHANGE", "Action produced no visible change."
 
+    def _abort_with_wake_release(self, message: str) -> None:
+        try:
+            from extra.core.platform.power import get_wake_guard
+
+            get_wake_guard().release_all()
+        except Exception:
+            pass
+        try:
+            from extra.core.metrics.receipts import clear_task_receipt_baseline
+
+            clear_task_receipt_baseline()
+        except Exception:
+            pass
+        raise EmergencyAbortError(message)
+
     def check_safety_abort(self) -> None:
         """
         Guarantees user safety:
@@ -196,14 +218,14 @@ class StallBreaker:
 
         # 0. Cockpit paused check
         if getattr(self, "is_paused", False):
-            raise EmergencyAbortError(
+            self._abort_with_wake_release(
                 "Fail-Safe Triggered: Automation paused by operator via Extra Station Cockpit."
             )
 
         # 1. Corner fail-safe check
         cx, cy = get_cursor_position()
         if cx <= self.corner_abort_pixels and cy <= self.corner_abort_pixels:
-            raise EmergencyAbortError(
+            self._abort_with_wake_release(
                 f"Fail-Safe Triggered: Mouse pointer detected at emergency abort corner ({cx}, {cy})."
             )
 
@@ -220,12 +242,12 @@ class StallBreaker:
                 # Emergency Panic Stop (Ctrl + Alt + Escape)
                 if ctrl_down and alt_down and esc_down:
                     self.is_paused = True
-                    raise EmergencyAbortError(
+                    self._abort_with_wake_release(
                         "Fail-Safe Triggered: Emergency Panic Kill Switch (Ctrl+Alt+Esc) pressed."
                     )
 
                 if ctrl_down and alt_down and shift_down and q_down:
-                    raise EmergencyAbortError(
+                    self._abort_with_wake_release(
                         "Fail-Safe Triggered: Emergency kill hotkey (Ctrl+Alt+Shift+Q) pressed."
                     )
             except Exception as e:
@@ -242,7 +264,7 @@ class StallBreaker:
                 q_down = bool(CG.CGEventSourceKeyState(CG.kCGEventSourceStateCombinedSessionState, 12))
 
                 if cmd_down and opt_down and shift_down and q_down:
-                    raise EmergencyAbortError(
+                    self._abort_with_wake_release(
                         "Fail-Safe Triggered: Emergency kill hotkey (Cmd+Opt+Shift+Q) pressed on macOS."
                     )
             except Exception as e:
@@ -270,11 +292,7 @@ class StallBreaker:
         self.check_safety_abort()
 
         # 1. Check window state transition
-        window_changed = (
-            before_hwnd is not None
-            and after_hwnd is not None
-            and before_hwnd != after_hwnd
-        )
+        window_changed = before_hwnd is not None and after_hwnd is not None and before_hwnd != after_hwnd
 
         # 2. Compute perceptual hash delta on ROI
         h_before = imagehash.phash(before_image)
@@ -301,7 +319,12 @@ class StallBreaker:
         # 4. Global Fallback Check (Fixes #4, credit: @harshbuttru3)
         global_changed = False
         full_pixel_diff = 0.0
-        if not has_visual_delta and not window_changed and before_full_image is not None and after_full_image is not None:
+        if (
+            not has_visual_delta
+            and not window_changed
+            and before_full_image is not None
+            and after_full_image is not None
+        ):
             try:
                 small_before = before_full_image.resize((160, 90), Image.Resampling.NEAREST)
                 small_after = after_full_image.resize((160, 90), Image.Resampling.NEAREST)
@@ -324,8 +347,11 @@ class StallBreaker:
             if not has_state_change:
                 # Count recent clicks in 45px proximity
                 matching = [
-                    (rx, ry) for rx, ry, rt in self._recent_clicks
-                    if abs(rx - cx) <= 45 and abs(ry - cy) <= 45 and (not rt or not target_title or rt.lower() == target_title.lower())
+                    (rx, ry)
+                    for rx, ry, rt in self._recent_clicks
+                    if abs(rx - cx) <= 45
+                    and abs(ry - cy) <= 45
+                    and (not rt or not target_title or rt.lower() == target_title.lower())
                 ]
                 if len(matching) >= 2:
                     is_canvas_loop = True
@@ -435,13 +461,17 @@ class StallBreaker:
                 status = StallStatus.STALLED
                 message = f"APPLICATION CRASH DETECTED: Window '{after_hwnd or before_hwnd}' is hung and unresponsive. {recommended_action}"
             elif is_spinner:
-                status = StallStatus.STALLED if self._current_strikes >= self.max_strikes else StallStatus.WARNING
+                status = (
+                    StallStatus.STALLED if self._current_strikes >= self.max_strikes else StallStatus.WARNING
+                )
                 message = (
                     f"SPINNER LOOP DETECTED (Strike {self._current_strikes}/{self.max_strikes}): Application is stuck in an active loading animation. "
                     f"{recommended_action}"
                 )
             elif is_modal:
-                status = StallStatus.STALLED if self._current_strikes >= self.max_strikes else StallStatus.WARNING
+                status = (
+                    StallStatus.STALLED if self._current_strikes >= self.max_strikes else StallStatus.WARNING
+                )
                 message = (
                     f"MODAL TRAP DETECTED (Strike {self._current_strikes}/{self.max_strikes}): Action produced no effect because a dialog is intercepting input. "
                     f"{recommended_action}"
@@ -485,8 +515,7 @@ class StallBreaker:
         """
         t = timestamp if timestamp is not None else time.time()
         self._consequential_history = [
-            rec for rec in self._consequential_history
-            if (t - rec.timestamp) <= 15.0
+            rec for rec in self._consequential_history if (t - rec.timestamp) <= 15.0
         ]
         self._consequential_history.append(
             ConsequentialActionRecord(
@@ -550,8 +579,8 @@ class StallBreaker:
         norm_target = target_key.strip().lower() if target_key else None
         for rec in reversed(self._consequential_history):
             if rec.verification_status == "unconfirmed":
-                match_name = (action_name is None or rec.action_name == action_name)
-                match_target = (norm_target is None or rec.target_key.strip().lower() == norm_target)
+                match_name = action_name is None or rec.action_name == action_name
+                match_target = norm_target is None or rec.target_key.strip().lower() == norm_target
                 if match_name and match_target:
                     rec.verification_status = "verified"
                     if action_name is not None or target_key is not None:
@@ -572,4 +601,3 @@ class StallBreaker:
         self._last_cognitive_state = "NORMAL_PROGRESS"
         if clear_consequential:
             self._consequential_history.clear()
-
