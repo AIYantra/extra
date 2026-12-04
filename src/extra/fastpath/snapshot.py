@@ -238,10 +238,22 @@ def rollback_snapshot(snapshot_id: str, snapshots_dir: Optional[Path] = None) ->
         return {"success": False, "error": f"Invalid snapshot_id: '{snapshot_id}'"}
 
     snap_root = get_snapshots_dir(snapshots_dir)
-    snap_dir = (snap_root / clean_id).resolve()
-    if not _is_contained_in(snap_dir, snap_root) or not snap_dir.is_dir():
+    snap_root_real = os.path.realpath(snap_root)
+    snap_dir: Optional[Path] = None
+    try:
+        with os.scandir(snap_root_real) as entries:
+            for entry in entries:
+                if entry.name == clean_id and entry.is_dir(follow_symlinks=False):
+                    cand_real = os.path.realpath(entry.path)
+                    if cand_real.startswith(snap_root_real + os.sep):
+                        snap_dir = Path(cand_real)
+                    break
+    except OSError:
+        snap_dir = None
+    if snap_dir is None or not snap_dir.is_dir():
         return {"success": False, "error": f"Snapshot '{clean_id}' not found"}
 
+    resolved_id = snap_dir.name
     manifest_path = snap_dir / "manifest.json"
     if not manifest_path.is_file():
         return {"success": False, "error": f"Snapshot '{clean_id}' manifest missing"}
@@ -259,8 +271,10 @@ def rollback_snapshot(snapshot_id: str, snapshots_dir: Optional[Path] = None) ->
     if not _is_safe_workspace_root(base_dir) or not _is_safe_path(base_dir):
         return {"success": False, "error": f"Refusing rollback outside safe workspace: {base_dir}"}
 
+    base_dir_real = os.path.realpath(base_dir)
+    base_dir = Path(base_dir_real)
     base_dir.mkdir(parents=True, exist_ok=True)
-    files_root = (snap_dir / "files").resolve()
+    files_root_real = os.path.realpath(snap_dir / "files")
 
     expected_files: Dict[str, Dict[str, Any]] = {}
     for item in manifest.get("files") or []:
@@ -299,15 +313,17 @@ def rollback_snapshot(snapshot_id: str, snapshots_dir: Optional[Path] = None) ->
 
     # 2. Restore original files via temp-file + os.replace (safely breaks any hardlink!)
     for rel_posix, meta in expected_files.items():
-        backup_file = (files_root / rel_posix).resolve()
-        dest_file = (base_dir / rel_posix).resolve()
+        backup_real = os.path.realpath(os.path.join(files_root_real, rel_posix))
+        dest_real = os.path.realpath(os.path.join(base_dir_real, rel_posix))
         if (
-            not _is_contained_in(backup_file, files_root)
-            or not _is_contained_in(dest_file, base_dir)
-            or not backup_file.is_file()
+            not backup_real.startswith(files_root_real + os.sep)
+            or not dest_real.startswith(base_dir_real + os.sep)
+            or not os.path.isfile(backup_real)
         ):
             skipped_count += 1
             continue
+        backup_file = Path(backup_real)
+        dest_file = Path(dest_real)
 
         # Ensure parent dirs exist
         dest_file.parent.mkdir(parents=True, exist_ok=True)
@@ -350,7 +366,7 @@ def rollback_snapshot(snapshot_id: str, snapshots_dir: Optional[Path] = None) ->
 
     return {
         "success": True,
-        "snapshot_id": clean_id,
+        "snapshot_id": resolved_id,
         "base_dir": str(base_dir),
         "restored_count": restored_count,
         "removed_count": removed_count,
