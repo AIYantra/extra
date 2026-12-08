@@ -31,7 +31,7 @@ def test_all_server_tools_are_cleanly_partitioned() -> None:
     live_names = {t.name for t in tools}
     catalog_names = set(get_catalog_names())
 
-    assert len(live_names) == 43
+    assert len(live_names) == 42
     assert live_names == catalog_names
 
     seen: set[str] = set()
@@ -69,8 +69,8 @@ def test_apply_profile_core_browser_and_full() -> None:
 
     full_summary = apply_tool_profile(mcp_server_mod.server, "full")
     full_tools = {t.name for t in asyncio.run(mcp_server_mod.server.list_tools())}
-    assert full_summary["active_count"] == 43
-    assert len(full_tools) == 43
+    assert full_summary["active_count"] == 42
+    assert len(full_tools) == 42
 
 
 def test_resolve_profile_rejects_unknown_group() -> None:

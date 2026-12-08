@@ -79,10 +79,7 @@ def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item
             item.add_marker(pytest.mark.linux)
             if current_platform != "linux":
                 _skip_unless_platform(item, "linux", "Linux")
-        elif file_name.startswith("test_windows_") or file_name in (
-            "test_child_session.py",
-            "test_pip_window.py",
-        ):
+        elif file_name.startswith("test_windows_") or file_name == "test_child_session.py":
             item.add_marker(pytest.mark.windows)
             if current_platform != "win32":
                 _skip_unless_platform(item, "win32", "Windows")

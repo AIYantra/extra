@@ -148,8 +148,8 @@ def test_subtask_compiler_rejects_shell_executables() -> None:
 
 
 def test_relay_tool_allowlist_blocks_dangerous_tools(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Remote relay must never expose bridge/fs/harness/pip tools even via env override."""
-    for blocked in ("extra_fs_batch", "extra_execute_bridge", "extra_harness_run", "extra_pip_control"):
+    """Remote relay must never expose bridge/fs/harness tools even via env override."""
+    for blocked in ("extra_fs_batch", "extra_execute_bridge", "extra_harness_run"):
         assert blocked not in DEFAULT_ALLOWED_RELAY_TOOLS
 
     monkeypatch.setenv(

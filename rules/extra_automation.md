@@ -74,8 +74,6 @@ Whenever automating Windows desktop applications or executing computer use:
     Decoupled ground-truth state auditor directly inspecting DOM and accessibility trees to prevent epistemic drift.
   - `extra_child_session_status`: `call_mcp_tool(ServerName="extra", ToolName="extra_child_session_status", Arguments={"action": "list"|"status", "session_id": "..."})`
     Monitors background child worker sessions and health telemetry.
-  - `extra_pip_control`: `call_mcp_tool(ServerName="extra", ToolName="extra_pip_control", Arguments={"action": "show"|"hide"|"status"})`
-    Controls desktop picture-in-picture viewport.
   - `extra_translate_screen`: `call_mcp_tool(ServerName="extra", ToolName="extra_translate_screen", Arguments={"x": <int>, "y": <int>})`
     Translates visual screen coordinates across DPI virtual desk scaling.
 - **Execute Immediately:** On Turn 1, jump directly to calling `call_mcp_tool(ServerName="extra", ...)` without calling `list_dir` or `view_file` on `mcp/extra/`.

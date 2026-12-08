@@ -1,5 +1,5 @@
 """
-Project Extra — Win32 Child Session & Picture-in-Picture (PiP) Isolation Engine
+Project Extra — Win32 Child Session Isolation Engine
 Provides 3-tier desktop isolation:
   - Tier 1: Native Terminal Services Child Session (Windows Pro/Enterprise + Admin)
   - Tier 2: Win32 Isolated Desktop (CreateDesktopW in Winsta0, Windows Home compatible)
@@ -12,9 +12,6 @@ virtual desktop without moving the physical cursor or stealing focus from the us
 from __future__ import annotations
 
 import ctypes
-from ctypes import wintypes
-from dataclasses import dataclass, field
-from enum import Enum
 import logging
 import os
 import platform
@@ -23,7 +20,10 @@ import subprocess
 import sys
 import threading
 import time
-from typing import Any, Dict, List, Optional, Tuple, Union
+from ctypes import wintypes
+from dataclasses import dataclass, field
+from enum import Enum
+from typing import Any, Dict, List, Optional, Union
 
 logger = logging.getLogger("extra.core.platform.windows.child_session")
 
@@ -53,6 +53,7 @@ else:
 
 class SessionTier(str, Enum):
     """The execution isolation tier for concurrent desktop automation."""
+
     TIER_1_NATIVE_CHILD_SESSION = "native_child_session"
     TIER_2_VIRTUAL_DESKTOP = "virtual_desktop"
     TIER_3_PLANE_2_FASTPATH = "plane_2_fastpath"
@@ -61,6 +62,7 @@ class SessionTier(str, Enum):
 @dataclass
 class ChildSessionCapability:
     """Detailed hardware and operating system capabilities for Child Sessions."""
+
     can_native_child_session: bool
     can_virtual_desktop: bool
     recommended_tier: SessionTier
@@ -88,7 +90,10 @@ def detect_os_edition() -> str:
     if sys.platform == "win32":
         try:
             import winreg
-            with winreg.OpenKey(winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion") as key:
+
+            with winreg.OpenKey(
+                winreg.HKEY_LOCAL_MACHINE, r"SOFTWARE\Microsoft\Windows NT\CurrentVersion"
+            ) as key:
                 product_name, _ = winreg.QueryValueEx(key, "ProductName")
                 build_number, _ = winreg.QueryValueEx(key, "CurrentBuildNumber")
                 name = str(product_name)
@@ -163,10 +168,14 @@ def detect_child_session_capabilities() -> ChildSessionCapability:
     can_virtual = False
     try:
         # Create a transient probe desktop
-        test_name = f"ExtraProbe_{int(time.time()*1000)}"
+        test_name = f"ExtraProbe_{int(time.time() * 1000)}"
         user32.CreateDesktopW.argtypes = [
-            wintypes.LPCWSTR, wintypes.LPCWSTR, ctypes.c_void_p,
-            wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p
+            wintypes.LPCWSTR,
+            wintypes.LPCWSTR,
+            ctypes.c_void_p,
+            wintypes.DWORD,
+            wintypes.DWORD,
+            ctypes.c_void_p,
         ]
         user32.CreateDesktopW.restype = wintypes.HANDLE
         user32.CloseDesktop.argtypes = [wintypes.HANDLE]
@@ -213,7 +222,9 @@ class VirtualDesktop:
 
     def __init__(self, name: str = "Extra_Isolated_Desktop") -> None:
         if not re.match(r"^[a-zA-Z0-9_\-\.]{1,64}$", name):
-            raise ValueError(f"Invalid desktop name '{name}'. Must be 1-64 alphanumeric, underscore, period, or dash characters.")
+            raise ValueError(
+                f"Invalid desktop name '{name}'. Must be 1-64 alphanumeric, underscore, period, or dash characters."
+            )
         self.name = name
         self.handle: Optional[int] = None
         self._initial_thread_desktop: Optional[int] = None
@@ -226,26 +237,27 @@ class VirtualDesktop:
                 return True
             try:
                 user32.CreateDesktopW.argtypes = [
-                    wintypes.LPCWSTR, wintypes.LPCWSTR, ctypes.c_void_p,
-                    wintypes.DWORD, wintypes.DWORD, ctypes.c_void_p
+                    wintypes.LPCWSTR,
+                    wintypes.LPCWSTR,
+                    ctypes.c_void_p,
+                    wintypes.DWORD,
+                    wintypes.DWORD,
+                    ctypes.c_void_p,
                 ]
                 user32.CreateDesktopW.restype = wintypes.HANDLE
 
-                hdesk = user32.CreateDesktopW(
-                    self.name,
-                    None,
-                    None,
-                    0,
-                    DESKTOP_ALL_ACCESS,
-                    None
-                )
+                hdesk = user32.CreateDesktopW(self.name, None, None, 0, DESKTOP_ALL_ACCESS, None)
                 if hdesk:
                     self.handle = int(hdesk)
-                    logger.info("[VirtualDesktop] Created isolated desktop '%s' (handle: %s)", self.name, self.handle)
+                    logger.info(
+                        "[VirtualDesktop] Created isolated desktop '%s' (handle: %s)", self.name, self.handle
+                    )
                     return True
                 else:
                     err = ctypes.GetLastError()
-                    logger.warning("[VirtualDesktop] Failed to create desktop '%s' (Win32 error: %s)", self.name, err)
+                    logger.warning(
+                        "[VirtualDesktop] Failed to create desktop '%s' (Win32 error: %s)", self.name, err
+                    )
                     return False
             except Exception as ex:
                 logger.error("[VirtualDesktop] Exception creating desktop '%s': %s", self.name, ex)
@@ -327,11 +339,11 @@ class VirtualDesktop:
 
 class ChildSessionManager:
     """
-    Unified manager for Picture-in-Picture (PiP) and Child Session execution.
+    Unified manager for Child Session and isolated virtual desktop execution.
     Auto-detects host capabilities and routes to the best available isolation tier.
     """
 
-    def __init__(self, desktop_name: str = "Extra_PiP_Desktop") -> None:
+    def __init__(self, desktop_name: str = "Extra_Isolated_Desktop") -> None:
         self.desktop_name = desktop_name
         self.capabilities = detect_child_session_capabilities()
         self.active_tier: Optional[SessionTier] = None
@@ -350,7 +362,9 @@ class ChildSessionManager:
 
             tier = None
             if requested_tier:
-                tier_str = requested_tier.value if isinstance(requested_tier, SessionTier) else str(requested_tier)
+                tier_str = (
+                    requested_tier.value if isinstance(requested_tier, SessionTier) else str(requested_tier)
+                )
                 for t in SessionTier:
                     if t.value == tier_str:
                         tier = t
@@ -372,7 +386,10 @@ class ChildSessionManager:
                             logger.info("[ChildSessionManager] Initialized Tier 1 Native Child Session")
                             return True
                     except Exception as ex:
-                        logger.warning("[ChildSessionManager] Native child session failed: %s. Falling back to Tier 2.", ex)
+                        logger.warning(
+                            "[ChildSessionManager] Native child session failed: %s. Falling back to Tier 2.",
+                            ex,
+                        )
 
                 # Fallback to Tier 2 if Tier 1 requested but unavailable
                 tier = SessionTier.TIER_2_VIRTUAL_DESKTOP
@@ -383,7 +400,9 @@ class ChildSessionManager:
                 if self.virtual_desktop.create():
                     self.active_tier = SessionTier.TIER_2_VIRTUAL_DESKTOP
                     self._is_running = True
-                    logger.info("[ChildSessionManager] Initialized Tier 2 Virtual Desktop '%s'", self.desktop_name)
+                    logger.info(
+                        "[ChildSessionManager] Initialized Tier 2 Virtual Desktop '%s'", self.desktop_name
+                    )
                     return True
                 else:
                     tier = SessionTier.TIER_3_PLANE_2_FASTPATH
@@ -425,7 +444,11 @@ class ChildSessionManager:
         If Tier 2 is active, targets the isolated desktop.
         Otherwise launches normally in the background.
         """
-        if self._is_running and self.virtual_desktop and self.active_tier == SessionTier.TIER_2_VIRTUAL_DESKTOP:
+        if (
+            self._is_running
+            and self.virtual_desktop
+            and self.active_tier == SessionTier.TIER_2_VIRTUAL_DESKTOP
+        ):
             return self.virtual_desktop.launch_process(cmd, cwd=cwd, env=env)
         else:
             return subprocess.Popen(cmd, cwd=cwd, env=env)

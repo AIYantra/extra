@@ -17,7 +17,6 @@ from PIL import Image
 from extra.core.platform.base import (
     AbstractCaptureEngine,
     CaptureResult,
-    image_to_base64,
 )
 from extra.core.platform.windows.geometry import (
     attach_input_desktop,
@@ -85,11 +84,11 @@ class ScreenCaptureEngine(AbstractCaptureEngine):
     ) -> CaptureResult:
         """
         Captures a screen frame from the specified monitor.
-        
+
         Args:
             monitor_index: 0-based index of monitor (0 = primary).
             crop_box: Optional (left, top, right, bottom) physical pixel bounding box.
-            
+
         Returns:
             CaptureResult with PIL Image and latency stats.
         """
@@ -102,15 +101,6 @@ class ScreenCaptureEngine(AbstractCaptureEngine):
         img = Image.frombytes("RGB", size, bgra_bytes, "raw", raw_mode)
         duration_ms = (time.perf_counter() - t_start) * 1000.0
 
-        # Auto-update PiP preview window if active and visible
-        try:
-            from extra.core.platform.windows.pip_window import get_pip_window
-            pip = get_pip_window()
-            if pip and pip.is_visible():
-                pip.update_frame(img)
-        except Exception:
-            pass
-
         return CaptureResult(
             image=img,
             duration_ms=round(duration_ms, 2),
@@ -122,6 +112,7 @@ class ScreenCaptureEngine(AbstractCaptureEngine):
 
     def close(self) -> None:
         """Releases capture worker thread and resources."""
+
         def _cleanup():
             if self._sct is not None:
                 try:
@@ -156,8 +147,6 @@ def capture_screen(
     return get_capture_engine().capture(monitor_index=monitor_index, crop_box=crop_box)
 
 
-def capture_roi(
-    left: int, top: int, right: int, bottom: int, monitor_index: int = 0
-) -> CaptureResult:
+def capture_roi(left: int, top: int, right: int, bottom: int, monitor_index: int = 0) -> CaptureResult:
     """Convenience function to capture a specific region of interest."""
     return capture_screen(monitor_index=monitor_index, crop_box=(left, top, right, bottom))

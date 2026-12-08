@@ -382,8 +382,8 @@ def cmd_doctor(args: Optional[argparse.Namespace] = None) -> int:
         except Exception as e:
             print(f"  Windows Defender Check:   Notice ({e})")
 
-        # Windows Desktop Isolation & Picture-in-Picture (PiP)
-        print("\n[Windows Desktop Isolation & Picture-in-Picture (PiP)]")
+        # Windows Desktop Isolation
+        print("\n[Windows Desktop Isolation]")
         try:
             from extra.core.platform.windows.child_session import (
                 SessionTier,
@@ -404,7 +404,6 @@ def cmd_doctor(args: Optional[argparse.Namespace] = None) -> int:
             print(
                 f"  Native Child WTS: {'[OK] Available' if caps.can_native_child_session else '[NOTICE] ' + caps.metadata.get('wts_reason', 'Requires Admin elevation')}"
             )
-            print("  PiP Preview:      [OK] Supported (Pure Win32 GDI DIB blit, sub-1ms)")
         except Exception as ex:
             print(f"  Desktop Isolation: Notice ({ex})")
 
@@ -679,8 +678,6 @@ def cmd_run(args: argparse.Namespace) -> int:
     """Starts the Model Context Protocol (MCP) server."""
     if getattr(args, "isolate", False):
         os.environ["EXTRA_ISOLATED_DESKTOP"] = "1"
-    if getattr(args, "pip", False):
-        os.environ["EXTRA_PIP_PREVIEW"] = "1"
 
     transport = getattr(args, "transport", "stdio")
     host = getattr(args, "host", "127.0.0.1")
@@ -947,41 +944,6 @@ def cmd_elevate(args: argparse.Namespace) -> int:
     if not sub_args:
         sub_args = ["connect"]
     return relaunch_elevated(sub_args)
-
-
-def cmd_pip(args: argparse.Namespace) -> int:
-    """Controls or demonstrates the native Win32 Picture-in-Picture floating preview window."""
-    if platform.system() != "Windows":
-        print("[FAIL] Native Win32 Picture-in-Picture is only supported on Windows.")
-        return 1
-
-    action = getattr(args, "action", "demo")
-    from extra.core.platform.windows.pip_window import get_pip_window
-
-    pip = get_pip_window()
-
-    if action == "start":
-        pip.start()
-        print(f"[OK] Native PiP preview window started (HWND: {pip.hwnd})")
-        return 0
-    elif action == "stop":
-        pip.stop()
-        print("[OK] Native PiP preview window stopped.")
-        return 0
-    elif action == "demo":
-        print("Launching Picture-in-Picture preview demo (3 seconds)...")
-        pip.start()
-        from extra.core.capture import capture_screen
-
-        t_end = time.time() + 3.0
-        while time.time() < t_end:
-            res = capture_screen()
-            pip.update_frame(res.image)
-            time.sleep(1.0 / 30.0)
-        pip.stop()
-        print("[OK] PiP demo completed successfully.")
-        return 0
-    return 0
 
 
 def cmd_inspect(args: argparse.Namespace) -> int:
@@ -2220,9 +2182,6 @@ def build_parser() -> argparse.ArgumentParser:
         help="Confine automation to isolated child session / virtual desktop",
     )
     run_parser.add_argument(
-        "--pip", action="store_true", help="Launch live Picture-in-Picture floating preview window"
-    )
-    run_parser.add_argument(
         "--profile",
         default=os.environ.get("EXTRA_MCP_PROFILE", "core"),
         help=(
@@ -2259,9 +2218,6 @@ def build_parser() -> argparse.ArgumentParser:
         "--isolate",
         action="store_true",
         help="Confine automation to isolated child session / virtual desktop",
-    )
-    serve_parser.add_argument(
-        "--pip", action="store_true", help="Launch live Picture-in-Picture floating preview window"
     )
     serve_parser.add_argument(
         "--profile",
@@ -2318,18 +2274,6 @@ def build_parser() -> argparse.ArgumentParser:
         "sub_args",
         nargs=argparse.REMAINDER,
         help="Arguments to pass to elevated Extra instance (e.g. 'extra elevate connect')",
-    )
-
-    # pip (Picture-in-Picture floating preview window)
-    pip_parser = subparsers.add_parser(
-        "pip", help="Control hardware-accelerated Picture-in-Picture floating preview window"
-    )
-    pip_parser.add_argument(
-        "action",
-        nargs="?",
-        default="demo",
-        choices=["demo", "start", "stop"],
-        help="Action: demo (live 3s preview), start, stop",
     )
 
     # inspect
@@ -2532,8 +2476,6 @@ def main() -> None:
         sys.exit(cmd_rollback(args))
     elif args.command == "elevate":
         sys.exit(cmd_elevate(args))
-    elif args.command == "pip":
-        sys.exit(cmd_pip(args))
     elif args.command == "inspect":
         sys.exit(cmd_inspect(args))
     elif args.command == "snap":

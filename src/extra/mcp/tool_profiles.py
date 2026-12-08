@@ -1,10 +1,10 @@
 """
 MCP Tool Profiles & Progressive Disclosure Catalog (P0.3).
 
-Partitions Extra's 41 desktop automation tools into 5 focused profile groups
+Partitions Extra's 40 desktop automation tools into 5 focused profile groups
 plus 2 progressive-disclosure meta-tools (`extra_tool_search`, `extra_call_tool`)
 so default MCP sessions expose 13 essential tools (~70% token reduction) while
-allowing dynamic on-demand discovery and activation of the full 43-tool catalog.
+allowing dynamic on-demand discovery and activation of the full 42-tool catalog.
 """
 
 from __future__ import annotations
@@ -73,7 +73,6 @@ TOOL_GROUPS: Dict[str, Tuple[str, ...]] = {
         "extra_verify_lineage",
         "extra_verify_state",
         "extra_child_session_status",
-        "extra_pip_control",
     ),
 }
 

@@ -8,6 +8,14 @@ from extra.core.platform.windows.capture import (
     capture_screen,
     get_capture_engine,
 )
+from extra.core.platform.windows.child_session import (
+    ChildSessionCapability,
+    ChildSessionManager,
+    SessionTier,
+    VirtualDesktop,
+    detect_child_session_capabilities,
+    get_child_session_manager,
+)
 from extra.core.platform.windows.focus import (
     WindowInfo,
     WindowsFocusManager,
@@ -79,25 +87,12 @@ from extra.core.platform.windows.uia_plane import (
     UIAutomationPlane,
     UIElement,
 )
-from extra.core.platform.windows.child_session import (
-    ChildSessionCapability,
-    ChildSessionManager,
-    SessionTier,
-    VirtualDesktop,
-    detect_child_session_capabilities,
-    get_child_session_manager,
-)
-from extra.core.platform.windows.pip_window import (
-    PiPPreviewWindow,
-    get_pip_window,
-)
 from extra.core.platform.windows.uipi import (
+    check_uipi_barrier,
+    get_root_window_at_point,
     is_current_process_elevated,
     is_window_elevated,
-    get_root_window_at_point,
-    check_uipi_barrier,
 )
-
 
 __all__ = [
     # Geometry
@@ -170,15 +165,13 @@ __all__ = [
     "BROWSER_CANDIDATE_PATHS",
     "LaunchResult",
     "WindowsShellLauncher",
-    # Child Session & PiP Preview
+    # Child Session
     "ChildSessionCapability",
     "ChildSessionManager",
     "SessionTier",
     "VirtualDesktop",
     "detect_child_session_capabilities",
     "get_child_session_manager",
-    "PiPPreviewWindow",
-    "get_pip_window",
     # UIPI & Elevation
     "is_current_process_elevated",
     "is_window_elevated",

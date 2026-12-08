@@ -369,15 +369,6 @@ const NATIVE_TOOLS: ToolItem[] = [
     example: '{"action": "list"}',
   },
   {
-    id: "extra_pip_control",
-    name: "extra_pip_control",
-    category: "System",
-    latency: "< 5ms",
-    description: "Controls desktop picture-in-picture viewport for live worker observation.",
-    icon: LayoutGrid,
-    example: '{"action": "show"}',
-  },
-  {
     id: "extra_form_fill",
     name: "extra_form_fill",
     category: "Actuation",

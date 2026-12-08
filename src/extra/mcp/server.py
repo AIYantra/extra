@@ -4716,57 +4716,6 @@ def extra_child_session_status() -> Dict[str, Any]:
 
 
 @server.tool()
-def extra_pip_control(action: str = "status") -> Dict[str, Any]:
-    """
-
-    Controls the hardware-accelerated Picture-in-Picture (PiP) floating preview window.
-
-    Actions:
-
-      - 'start': Launches the always-on-top, draggable floating preview window on the screen.
-
-      - 'stop': Closes and destroys the preview window.
-
-      - 'status': Returns the current visibility and HWND handle.
-
-    """
-
-    ensure_dpi_aware()
-
-    if sys.platform != "win32":
-        return {
-            "success": False,
-            "error": "Picture-in-Picture window is currently supported on Windows.",
-        }
-
-    try:
-        from extra.core.platform.windows.pip_window import get_pip_window
-
-        pip = get_pip_window()
-
-        clean_action = action.strip().lower()
-
-        if clean_action == "start":
-            ok = pip.start()
-
-            return {"success": ok, "is_visible": pip.is_visible(), "hwnd": pip.hwnd}
-
-        elif clean_action == "stop":
-            pip.stop()
-
-            return {"success": True, "is_visible": False, "hwnd": None}
-
-        elif clean_action == "status":
-            return {"success": True, "is_visible": pip.is_visible(), "hwnd": pip.hwnd}
-
-        else:
-            return {"success": False, "error": f"Unknown PiP action '{action}'. Use start, stop, or status."}
-
-    except Exception as e:
-        return {"success": False, "error": str(e)}
-
-
-@server.tool()
 async def extra_tool_search(
     query: str,
     activate: bool = True,
@@ -6333,21 +6282,6 @@ def main(
 
         except Exception as e:
             logger.warning("[MCP] Failed to initialize child session: %s", e)
-
-    # Check for live PiP preview window environment variable
-
-    if os.environ.get("EXTRA_PIP_PREVIEW") == "1" and sys.platform == "win32":
-        try:
-            from extra.core.platform.windows.pip_window import get_pip_window
-
-            pip = get_pip_window()
-
-            pip.start()
-
-            logger.info("[MCP] Picture-in-Picture floating preview window active (HWND: %s)", pip.hwnd)
-
-        except Exception as e:
-            logger.warning("[MCP] Failed to initialize PiP window: %s", e)
 
     try:
         mig = ensure_startup_migration()
