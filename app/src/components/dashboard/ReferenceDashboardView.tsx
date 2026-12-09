@@ -117,7 +117,7 @@ export function ReferenceDashboardView({ onNavigateTab }: ReferenceDashboardView
     },
     {
       id: "memory",
-      value: telemetry ? telemetry.kuzu_facts_count.toLocaleString() : "—",
+      value: telemetry ? Number(telemetry.kuzu_facts_count ?? 0).toLocaleString() : "—",
       title: "Memory Graph Nodes",
       caption: "Hybrid SQLite + FastEmbed",
       icon: Database,
@@ -245,7 +245,7 @@ export function ReferenceDashboardView({ onNavigateTab }: ReferenceDashboardView
                 </span>
               </div>
               <p className="text-[11px] text-[#525866] font-mono mt-0.5">
-                Total {telemetry ? telemetry.actions_dispatched.toLocaleString() : "—"} Actions Executed
+                Total {telemetry ? Number(telemetry.actions_dispatched ?? 0).toLocaleString() : "—"} Actions Executed
               </p>
             </div>
 
@@ -320,7 +320,12 @@ export function ReferenceDashboardView({ onNavigateTab }: ReferenceDashboardView
 
             {/* Bars Container */}
             <div className="h-44 flex items-end justify-between gap-3 border-b border-[#eceff4] pb-2 px-2">
-              {activeChartData.map((d, idx) => {
+              {activeChartData.length === 0 ? (
+                <div className="w-full h-full flex items-center justify-center text-xs text-[#868c98]">
+                  No dispatch activity recorded in this window yet.
+                </div>
+              ) : (
+                activeChartData.map((d, idx) => {
                 const isHovered = hoveredBarIndex === idx;
                 const barWidthClass = chartViewMode === "monthly" ? "w-6 md:w-8" : "w-3 md:w-4.5";
                 return (
@@ -348,7 +353,8 @@ export function ReferenceDashboardView({ onNavigateTab }: ReferenceDashboardView
                     </div>
                   </div>
                 );
-              })}
+              })
+              )}
             </div>
 
             {/* X-Axis Labels */}

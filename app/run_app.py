@@ -3344,9 +3344,14 @@ class SPAHandler(SimpleHTTPRequestHandler):
             self.rfile.read(content_len).decode("utf-8", errors="replace") if content_len > 0 else "{}"
         )
 
-        try:
-            req_data = json.loads(post_body)
-        except Exception:
+        if content_len > 0 and post_body.strip():
+            try:
+                req_data = json.loads(post_body)
+            except Exception:
+                return self._send_json({"success": False, "error": "Invalid JSON body"}, 400)
+            if not isinstance(req_data, dict):
+                return self._send_json({"success": False, "error": "Invalid JSON object"}, 400)
+        else:
             req_data = {}
 
         if clean_path in ("/api/extra/config", "/api/config"):

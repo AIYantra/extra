@@ -442,11 +442,11 @@ export function IntegrationsView({ onNavigateTab: _onNavigateTab }: Integrations
       {/* Header Deck */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-[#dfe4eb] select-none">
         <div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <h2 className="text-base font-semibold text-[#1a1a1c] tracking-tight">
               AI Environments &amp; Integrations
             </h2>
-            <span className="text-[11px] font-mono text-[#525866] bg-[#f8f9fb] border border-[#dfe4eb] px-2 py-0.5 rounded-md tabular-nums">
+            <span className="text-[11px] font-mono text-[#525866] bg-[#f8f9fb] border border-[#dfe4eb] px-2 py-0.5 rounded-md tabular-nums whitespace-nowrap shrink-0">
               {connectedCount} of {installedCount} linked
             </span>
           </div>
@@ -478,23 +478,23 @@ export function IntegrationsView({ onNavigateTab: _onNavigateTab }: Integrations
       </div>
 
       {/* Track Selector Tabs */}
-      <div className="flex items-center gap-2 border-b border-[#dfe4eb] pb-2">
+      <div className="flex flex-wrap items-center gap-2 border-b border-[#dfe4eb] pb-2">
         <button
           type="button"
           onClick={() => {
             soundEngine.playTick();
             setActiveTab("desktop");
           }}
-          className={`flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+          className={`flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-colors cursor-pointer ${
             activeTab === "desktop"
               ? "bg-[#1a1a1c] text-white shadow-xs"
               : "text-[#525866] hover:text-[#1a1a1c] hover:bg-[#f4f5f8]"
           }`}
         >
-          <Laptop className="size-3.5" />
+          <Laptop className="size-3.5 shrink-0" />
           <span>Installed Desktop Clients</span>
           <span
-            className={`text-[10px] font-mono px-1.5 py-0.5 rounded ${
+            className={`text-[10px] font-mono px-1.5 py-0.5 rounded shrink-0 whitespace-nowrap ${
               activeTab === "desktop" ? "bg-white/20 text-white" : "bg-[#f4f5f8] text-[#868c98]"
             }`}
           >
@@ -508,16 +508,16 @@ export function IntegrationsView({ onNavigateTab: _onNavigateTab }: Integrations
             soundEngine.playTick();
             setActiveTab("cloud");
           }}
-          className={`flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-medium transition-colors cursor-pointer ${
+          className={`flex items-center gap-2 px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-colors cursor-pointer ${
             activeTab === "cloud"
               ? "bg-[#1a1a1c] text-white shadow-xs"
               : "text-[#525866] hover:text-[#1a1a1c] hover:bg-[#f4f5f8]"
           }`}
         >
-          <Cloud className="size-3.5" />
+          <Cloud className="size-3.5 shrink-0" />
           <span>Cloud &amp; Web Platforms</span>
           <span
-            className={`text-[10px] font-mono px-1.5 py-0.5 rounded ${
+            className={`text-[10px] font-mono px-1.5 py-0.5 rounded shrink-0 whitespace-nowrap ${
               activeTab === "cloud" ? "bg-white/20 text-white" : "bg-[#f4f5f8] text-[#868c98]"
             }`}
           >

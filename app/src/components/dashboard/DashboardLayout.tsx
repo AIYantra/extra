@@ -1,4 +1,4 @@
-import { useState, useEffect, useRef } from "react";
+import { Component, useState, useEffect, useRef, type ErrorInfo, type ReactNode } from "react";
 import { AlertTriangle, Play, ShieldAlert, Check, X } from "lucide-react";
 import { DashboardSidebar } from "./DashboardSidebar";
 import { DashboardTopBar } from "./DashboardTopBar";
@@ -19,6 +19,51 @@ import { toast } from "sonner";
 import { useEngineStore } from "../../store/useEngineStore";
 import { soundEngine } from "../../utils/sound";
 import { extraDataService, type CockpitPendingApproval } from "../../services/extraDataService";
+
+class TabErrorBoundary extends Component<
+  { tabKey: string; onRetry: () => void; children: ReactNode },
+  { hasError: boolean; message: string }
+> {
+  constructor(props: { tabKey: string; onRetry: () => void; children: ReactNode }) {
+    super(props);
+    this.state = { hasError: false, message: "" };
+  }
+  static getDerivedStateFromError(error: Error) {
+    return { hasError: true, message: error?.message || "Unexpected rendering error" };
+  }
+  componentDidUpdate(prevProps: { tabKey: string }) {
+    if (prevProps.tabKey !== this.props.tabKey && this.state.hasError) {
+      this.setState({ hasError: false, message: "" });
+    }
+  }
+  componentDidCatch(error: Error, info: ErrorInfo) {
+    console.error("[Cockpit] Tab view error:", error, info.componentStack);
+  }
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="rounded-xl border border-[#fecaca] bg-white p-6 text-center space-y-3 shadow-2xs">
+          <div className="inline-flex items-center justify-center size-10 rounded-full bg-[#fef2f2] text-[#d93025]">
+            <AlertTriangle className="size-5" />
+          </div>
+          <h3 className="text-sm font-semibold text-[#1a1a1c]">This panel ran into a display error</h3>
+          <p className="text-xs text-[#525866] font-mono break-all">{this.state.message}</p>
+          <button
+            type="button"
+            onClick={() => {
+              this.setState({ hasError: false, message: "" });
+              this.props.onRetry();
+            }}
+            className="px-3.5 py-1.5 rounded-lg bg-[#1677ff] hover:bg-[#0958d9] text-white text-xs font-medium cursor-pointer"
+          >
+            Return to Overview
+          </button>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
+}
 
 export function DashboardLayout() {
   const [currentTab, setCurrentTab] = useState<string>("overview");
@@ -365,7 +410,9 @@ export function DashboardLayout() {
 
         <main className="flex-1 min-h-0 overflow-y-auto w-full">
           <div className="p-4 sm:p-6 lg:p-8 max-w-[1380px] w-full mx-auto">
-            {renderActiveView()}
+            <TabErrorBoundary tabKey={currentTab} onRetry={() => setCurrentTab("overview")}>
+              {renderActiveView()}
+            </TabErrorBoundary>
           </div>
         </main>
       </div>

@@ -615,3 +615,32 @@ def test_w4_proxy_passthrough_clear_byok_and_400_validations(
         httpd.shutdown()
         httpd.server_close()
         close_sqlite_connections()
+
+
+def test_cockpit_post_malformed_json_returns_400(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """ISSUE-004: non-empty malformed JSON payloads to SPAHandler POST routes must return 400."""
+    fake_home = tmp_path / "home"
+    (fake_home / ".extra").mkdir(parents=True)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_home))
+
+    run_app = _load_run_app_module()
+    monkeypatch.setattr(run_app, "EXTRA_DIR", fake_home / ".extra")
+    httpd = HTTPServer(("127.0.0.1", 0), run_app.SPAHandler)
+    port = httpd.server_address[1]
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    try:
+        hdrs = {"Origin": f"http://127.0.0.1:{port}", "Content-Type": "application/json"}
+        for route in ("/api/extra/config", "/api/extra/workflows", "/api/extra/schedules"):
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=2.0)
+            conn.request("POST", route, body=b"{broken json", headers=hdrs)
+            resp = conn.getresponse()
+            body = json.loads(resp.read().decode("utf-8"))
+            conn.close()
+            assert resp.status == 400, (
+                f"Expected 400 for malformed JSON on {route}, got {resp.status}: {body}"
+            )
+            assert body.get("success") is False
+    finally:
+        httpd.shutdown()
+        httpd.server_close()

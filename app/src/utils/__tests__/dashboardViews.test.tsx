@@ -67,7 +67,10 @@ vi.mock("../../store/useEngineStore", () => {
 });
 
 import { DashboardLayout } from "../../components/dashboard/DashboardLayout";
+import { DashboardSidebar } from "../../components/dashboard/DashboardSidebar";
+import { IntegrationsView } from "../../components/dashboard/IntegrationsView";
 import { SkillsCatalogView } from "../../components/dashboard/SkillsCatalogView";
+import { TaskSessionsView } from "../../components/dashboard/TaskSessionsView";
 
 function installMinimalDomGlobals() {
   const store = new Map<string, string>();
@@ -99,5 +102,48 @@ describe("Dashboard SSR & state surface regression checks", () => {
     expect(catalogHtml).toContain("Skills &amp; Playbooks");
     expect(catalogHtml).toContain("Workflows (0)");
     expect(catalogHtml).toContain("Reset Filters");
+  });
+
+  it("ISSUE-002 / ISSUE-003: renders accessible aria-labels on collapsed sidebar nav buttons and wraps Integrations track tabs", () => {
+    const sidebarHtml = renderToStaticMarkup(
+      <TooltipProvider>
+        <DashboardSidebar
+          currentTab="overview"
+          onSelectTab={() => {}}
+          collapsed={true}
+          onToggleCollapsed={() => {}}
+        />
+      </TooltipProvider>
+    );
+    for (const label of [
+      "Dashboard",
+      "Tools &amp; Skills",
+      "Memory Graph",
+      "History",
+      "Integrations",
+      "Settings &amp; Health",
+    ]) {
+      expect(sidebarHtml).toContain(`aria-label="${label}"`);
+    }
+    expect(sidebarHtml).toContain('aria-label="Expand sidebar"');
+
+    const integrationsHtml = renderToStaticMarkup(<IntegrationsView />);
+    expect(integrationsHtml).toContain("flex-wrap items-center gap-2 border-b");
+    expect(integrationsHtml).toContain("whitespace-nowrap");
+  });
+
+  it("ISSUE-001: TaskSessionsView renders safely when session rows omit optional/numeric fields like tokens_saved", () => {
+    const partialSession = {
+      id: "run_partial_1",
+      title: "Mission: Export Invoice",
+      app: "Calculator",
+      location: "127.0.0.1",
+      date: "2m ago",
+      duration: "0.8s",
+      status: "Success",
+    } as any;
+    const html = renderToStaticMarkup(<TaskSessionsView initialSessions={[partialSession]} />);
+    expect(html).toContain("Export Invoice");
+    expect(html).toContain("Calculator");
   });
 });

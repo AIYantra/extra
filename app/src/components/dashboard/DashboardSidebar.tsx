@@ -109,7 +109,9 @@ export function DashboardSidebar({
           </div>
 
           <button
+            type="button"
             onClick={onToggleCollapsed}
+            aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
             className="size-7 rounded-md text-[#868c98] hover:text-[#1a1a1c] hover:bg-[#f8f9fb] flex items-center justify-center transition-colors duration-150 cursor-pointer"
             title={collapsed ? "Expand sidebar" : "Collapse sidebar"}
           >
@@ -126,6 +128,10 @@ export function DashboardSidebar({
             const btn = (
               <button
                 key={item.id}
+                type="button"
+                aria-label={item.label}
+                aria-current={isActive ? "page" : undefined}
+                title={collapsed ? item.label : undefined}
                 onClick={() => handleNavClick(item.id)}
                 className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-2xl text-xs font-semibold transition-all duration-150 cursor-pointer ${
                   isActive
@@ -181,6 +187,8 @@ export function DashboardSidebar({
       {/* Bottom Profile Footer Card */}
       <div className="p-3 border-t border-[#dfe4eb] shrink-0">
         <button
+          type="button"
+          aria-label={user ? "View Profile" : "Account & Auth Settings"}
           onClick={() => {
             soundEngine.playTick();
             if (user) {

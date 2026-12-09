@@ -25,9 +25,13 @@ import {
 import { soundEngine } from "../../utils/sound";
 import { toast } from "sonner";
 
-export function TaskSessionsView() {
+export function TaskSessionsView({
+  initialSessions = [],
+}: {
+  initialSessions?: RealSessionRow[];
+} = {}) {
   const [activeHistoryTab, setActiveHistoryTab] = useState<"ledger" | "deliverables">("ledger");
-  const [sessions, setSessions] = useState<RealSessionRow[]>([]);
+  const [sessions, setSessions] = useState<RealSessionRow[]>(initialSessions);
   const [telemetry, setTelemetry] = useState<RealTelemetry | null>(null);
   const [search, setSearch] = useState("");
   const [statusFilter, setStatusFilter] = useState("All");
@@ -72,8 +76,8 @@ export function TaskSessionsView() {
     setTimeout(() => setExported(false), 2000);
   };
 
-  const getAppIcon = (app: string) => {
-    const lower = app.toLowerCase();
+  const getAppIcon = (app?: string) => {
+    const lower = String(app || "").toLowerCase();
     if (lower.includes("paint") || lower.includes("art")) return Monitor;
     if (lower.includes("calc")) return Zap;
     if (lower.includes("chrome") || lower.includes("web")) return Monitor;
@@ -81,31 +85,39 @@ export function TaskSessionsView() {
   };
 
   const filteredSessions = sessions.filter((s) => {
-    const matchesSearch =
-      s.title.toLowerCase().includes(search.toLowerCase()) ||
-      s.app.toLowerCase().includes(search.toLowerCase()) ||
-      s.location.toLowerCase().includes(search.toLowerCase());
-    const matchesStatus = statusFilter === "All" || s.status.toLowerCase() === statusFilter.toLowerCase();
+    const title = String(s.title ?? "").toLowerCase();
+    const app = String(s.app ?? "").toLowerCase();
+    const location = String(s.location ?? "").toLowerCase();
+    const status = String(s.status ?? "").toLowerCase();
+    const q = search.toLowerCase();
+    const matchesSearch = title.includes(q) || app.includes(q) || location.includes(q);
+    const matchesStatus = statusFilter === "All" || status === statusFilter.toLowerCase();
     return matchesSearch && matchesStatus;
   });
 
-  const successCount = sessions.filter((s) => s.status.toLowerCase() === "success").length;
+  const successCount = sessions.filter(
+    (s) => String(s.status ?? "").toLowerCase() === "success"
+  ).length;
   const successRate = sessions.length > 0 ? `${((successCount / sessions.length) * 100).toFixed(1)}%` : "100%";
 
   const metrics = [
     {
       title: "Missions Completed",
-      value: telemetry ? telemetry.tasks_completed.toLocaleString() : (sessions.length ? sessions.length.toLocaleString() : "—"),
+      value: telemetry
+        ? Number(telemetry.tasks_completed ?? 0).toLocaleString()
+        : sessions.length
+        ? sessions.length.toLocaleString()
+        : "—",
       icon: CheckCircle2,
     },
     {
       title: "Hardware Dispatches",
-      value: telemetry ? telemetry.actions_dispatched.toLocaleString() : "—",
+      value: telemetry ? Number(telemetry.actions_dispatched ?? 0).toLocaleString() : "—",
       icon: Zap,
     },
     {
       title: "Context Tokens Saved",
-      value: telemetry ? `${(telemetry.total_tokens_saved / 1000000).toFixed(1)}M` : "—",
+      value: telemetry ? `${(Number(telemetry.total_tokens_saved ?? 0) / 1000000).toFixed(1)}M` : "—",
       icon: Cpu,
     },
     {
@@ -287,8 +299,11 @@ export function TaskSessionsView() {
 
             <tbody className="divide-y divide-[#dfe4eb]/60">
               {filteredSessions.map((session) => {
-                const Icon = getAppIcon(session.app);
-                const isSuccess = session.status.toLowerCase() === "success";
+                const safeApp = session.app || "System";
+                const safeTitle = String(session.title ?? "Untitled mission").replace(/^Mission:\s*/i, "");
+                const safeStatus = session.status || "Success";
+                const Icon = getAppIcon(safeApp);
+                const isSuccess = String(safeStatus).toLowerCase() === "success";
 
                 return (
                   <tr
@@ -301,18 +316,18 @@ export function TaskSessionsView() {
                     className="hover:bg-[#f8f9fb] transition-colors cursor-pointer group"
                   >
                     <td className="py-2.5 px-2.5 font-medium text-[#0a0d14] group-hover:text-[#1677ff] transition-colors">
-                      {session.title.replace(/^Mission:\s*/i, "")}
+                      {safeTitle}
                     </td>
 
                     <td className="py-2.5 px-2.5 text-[#525866]">
                       <span className="flex items-center gap-1.5">
                         <Icon className="size-3.5 text-[#525866]" />
-                        <span>{session.app}</span>
+                        <span>{safeApp}</span>
                       </span>
                     </td>
 
                     <td className="py-2.5 px-2.5 font-mono text-[11px] text-[#868c98]">
-                      {session.location}
+                      {session.location || "local"}
                     </td>
 
                     <td className="py-2.5 px-2.5">
@@ -322,7 +337,7 @@ export function TaskSessionsView() {
                             isSuccess ? "bg-[#0e8345]" : "bg-[#d93025]"
                           }`}
                         />
-                        <span>{session.status}</span>
+                        <span>{safeStatus}</span>
                         {session.receipt_hash && (
                           <span
                             title={
@@ -349,15 +364,15 @@ export function TaskSessionsView() {
                     </td>
 
                     <td className="py-2.5 px-2.5 text-[#0a0d14] font-mono text-xs tabular-nums">
-                      {session.duration}
+                      {session.duration || "—"}
                     </td>
 
                     <td className="py-2.5 px-2.5 text-[#868c98] font-mono text-[11px] tabular-nums">
-                      {session.date}
+                      {session.date || "—"}
                     </td>
 
                     <td className="py-2.5 px-2.5 text-right font-mono text-xs font-medium text-[#525866] tabular-nums">
-                      {session.tokens_saved.toLocaleString()}
+                      {Number(session.tokens_saved ?? 0).toLocaleString()}
                     </td>
                   </tr>
                 );
@@ -409,7 +424,7 @@ export function TaskSessionsView() {
               <div className="flex justify-between py-0.5 border-b border-[#dfe4eb]/60">
                 <span className="text-[#868c98]">Tokens Saved:</span>
                 <span className="font-mono font-medium text-[#0a0d14] tabular-nums">
-                  +{selectedSession.tokens_saved.toLocaleString()}
+                  +{Number(selectedSession.tokens_saved ?? 0).toLocaleString()}
                 </span>
               </div>
               <div className="flex justify-between py-0.5">
