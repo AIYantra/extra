@@ -12,6 +12,7 @@ import sys
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -1976,7 +1977,10 @@ def get_memory_graph_data():
 
     try:
         from extra.core.memory.migrate import inspect_kuzu_migration_status
-        from extra.core.memory.sqlite_store import get_sqlite_connection, sqlite_get_memory_stats
+        from extra.core.memory.sqlite_store import (
+            sqlite_get_cockpit_memory_snapshot,
+            sqlite_get_memory_stats,
+        )
 
         mig = inspect_kuzu_migration_status()
         migration = {
@@ -1994,25 +1998,9 @@ def get_memory_graph_data():
         stats["backend"] = mstats.get("backend", "sqlite_hybrid")
         stats["vector_backend"] = mstats.get("vector_backend", "numpy_cosine")
 
-        sconn = get_sqlite_connection()
-        for qid, qapp, issue, workaround in sconn.execute(
-            "SELECT id, app_name, issue, workaround FROM app_quirks ORDER BY created_at DESC LIMIT 30"
-        ).fetchall():
-            quirks.append({"id": qid, "app": qapp or "General", "issue": issue, "workaround": workaround})
-
-        for did, dtype, cond, res, conf, lat in sconn.execute(
-            "SELECT id, decision_type, condition, result, confidence, latency_ms FROM soul_decisions ORDER BY timestamp DESC LIMIT 25"
-        ).fetchall():
-            decisions.append(
-                {
-                    "id": did,
-                    "decision_type": dtype,
-                    "condition": cond,
-                    "result": res,
-                    "confidence": float(conf) if conf is not None else 0.95,
-                    "latency_ms": float(lat) if lat is not None else 1.2,
-                }
-            )
+        snap = sqlite_get_cockpit_memory_snapshot(quirk_limit=30, decision_limit=25)
+        quirks.extend(snap.get("quirks") or [])
+        decisions.extend(snap.get("decisions") or [])
     except Exception as e:
         print("[run_app] Hybrid SQLite memory notice:", e)
 
@@ -2182,43 +2170,14 @@ def query_live_kuzu_graph(req_data: dict) -> dict:
         return {"success": False, "error": "Query string cannot be empty", "latency_ms": 0.0}
 
     try:
-        from extra.core.memory.sqlite_store import get_sqlite_connection, sqlite_recall_memory
+        from extra.core.memory.sqlite_store import (
+            sqlite_list_quirks_for_recall,
+            sqlite_recall_memory,
+            sqlite_run_cockpit_cypher_query,
+        )
 
-        sconn = get_sqlite_connection()
         if mode == "cypher":
-            q_lower = query_str.lower()
-            if "appquirk" in q_lower or "quirk" in q_lower:
-                rows = [
-                    [r[0], r[1], r[2]]
-                    for r in sconn.execute(
-                        "SELECT app_name, issue, workaround FROM app_quirks ORDER BY created_at DESC LIMIT 25"
-                    ).fetchall()
-                ]
-                cols = ["app", "issue", "workaround"]
-            elif "task" in q_lower:
-                rows = [
-                    [r[0], r[1], "success" if r[2] else "failed"]
-                    for r in sconn.execute(
-                        "SELECT id, goal, success FROM tasks ORDER BY timestamp DESC LIMIT 25"
-                    ).fetchall()
-                ]
-                cols = ["id", "goal", "status"]
-            elif "souldecision" in q_lower or "decision" in q_lower:
-                rows = [
-                    [r[0], r[1], r[2], str(r[3])]
-                    for r in sconn.execute(
-                        "SELECT decision_type, condition, result, confidence FROM soul_decisions ORDER BY timestamp DESC LIMIT 25"
-                    ).fetchall()
-                ]
-                cols = ["type", "condition", "result", "confidence"]
-            else:
-                rows = [
-                    [r[0], r[1]]
-                    for r in sconn.execute(
-                        "SELECT name, ui_type FROM apps ORDER BY updated_at DESC LIMIT 25"
-                    ).fetchall()
-                ]
-                cols = ["a.name", "a.ui_type"]
+            cols, rows = sqlite_run_cockpit_cypher_query(query_str, limit=25)
             elapsed = round((time.perf_counter() - t0) * 1000, 2)
             return {
                 "success": True,
@@ -2243,9 +2202,7 @@ def query_live_kuzu_graph(req_data: dict) -> dict:
                 }
             )
         words = set(query_str.lower().split())
-        for qid, issue, workaround in sconn.execute(
-            "SELECT id, issue, workaround FROM app_quirks"
-        ).fetchall():
+        for qid, issue, workaround in sqlite_list_quirks_for_recall():
             text = f"{qid} {issue} {workaround}".lower()
             matched_words = [w for w in words if w in text]
             if matched_words:
@@ -3149,7 +3106,9 @@ class SPAHandler(SimpleHTTPRequestHandler):
 
             qs = parse_qs(urlparse(self.path).query)
             slug_q = str(qs.get("slug", [""])[0] or "").strip()
-            engine_path = f"/api/workflows?slug={slug_q}" if slug_q else "/api/workflows"
+            engine_path = (
+                f"/api/workflows?slug={urllib.parse.quote(slug_q, safe='')}" if slug_q else "/api/workflows"
+            )
             proxied, code = _proxy_engine_json(engine_path, method="GET", timeout=2.5)
             if proxied is not None and code is not None:
                 return self._send_json(proxied, code)
@@ -3363,13 +3322,21 @@ class SPAHandler(SimpleHTTPRequestHandler):
                 return self._send_json({"error": "Invalid JSON object"}, 400)
             from extra.core.config_secrets import (
                 CONFIG_SYNC_ALLOWLIST,
+                SECRET_CONFIG_KEYS,
                 merge_workflow_healing_patch,
                 sanitize_config_payload,
             )
 
             cfg_file = EXTRA_DIR / "config.json"
             curr = json.loads(cfg_file.read_text(encoding="utf-8")) if cfg_file.exists() else {}
-            incoming_patch = dict(req_data)
+            allowed_keys = set(CONFIG_SYNC_ALLOWLIST) | set(SECRET_CONFIG_KEYS) | {"workflow_healing"}
+            incoming_patch: dict = {}
+            for k, v in req_data.items():
+                if k not in allowed_keys:
+                    continue
+                if k in SECRET_CONFIG_KEYS and isinstance(v, str) and v.strip().startswith("***"):
+                    continue
+                incoming_patch[k] = v
             if isinstance(incoming_patch.get("workflow_healing"), dict):
                 prev_wh = (
                     curr.get("workflow_healing") if isinstance(curr.get("workflow_healing"), dict) else {}
@@ -4020,11 +3987,11 @@ class SPAHandler(SimpleHTTPRequestHandler):
             if not self._is_authorized_client():
                 return self._send_json({"error": "Unauthorized"}, 401)
             parts = clean_path.strip("/").split("/")
-            approval_id = parts[-2] if len(parts) >= 3 else ""
-            if not approval_id:
-                return self._send_json({"success": False, "error": "Missing approval_id"}, 400)
+            approval_id = urllib.parse.unquote(parts[-2]) if len(parts) >= 3 else ""
+            if not approval_id or "/" in approval_id or "\\" in approval_id or ".." in approval_id:
+                return self._send_json({"success": False, "error": "Invalid approval_id"}, 400)
             proxied, code = _proxy_engine_json(
-                f"/api/approvals/{approval_id}/resolve",
+                f"/api/approvals/{urllib.parse.quote(approval_id, safe='')}/resolve",
                 method="POST",
                 payload=req_data if isinstance(req_data, dict) else {},
                 timeout=3.0,
@@ -4074,9 +4041,12 @@ class SPAHandler(SimpleHTTPRequestHandler):
                         sid = str((body_obj or {}).get("id") or "")
                 except Exception:
                     sid = ""
-            if not sid:
-                return self._send_json({"success": False, "error": "Missing schedule id"}, 400)
-            proxied, code = _proxy_engine_json(f"/api/schedules/{sid}", method="DELETE", timeout=3.0)
+            sid = urllib.parse.unquote(sid)
+            if not sid or "/" in sid or "\\" in sid or ".." in sid:
+                return self._send_json({"success": False, "error": "Invalid schedule id"}, 400)
+            proxied, code = _proxy_engine_json(
+                f"/api/schedules/{urllib.parse.quote(sid, safe='')}", method="DELETE", timeout=3.0
+            )
             if proxied is not None and code is not None:
                 return self._send_json(proxied, code)
             from extra.core.workflows import WorkflowScheduler

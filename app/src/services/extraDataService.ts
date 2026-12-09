@@ -1264,7 +1264,8 @@ export class ExtraDataService {
 
   async fetchMemoryStatus(): Promise<MemoryBackendStatus | null> {
     try {
-      const res = await fetch(`${API_BASE}/api/extra/memory/status`);
+      const headers = await telemetryClient.authHeaders();
+      const res = await fetch(`${API_BASE}/api/extra/memory/status`, { headers });
       if (res.ok) {
         return await res.json();
       }
@@ -1282,9 +1283,10 @@ export class ExtraDataService {
     error?: string;
   }> {
     try {
+      const headers = await telemetryClient.authHeaders({ "Content-Type": "application/json" });
       const res = await fetch(`${API_BASE}/api/extra/memory/migrate`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers,
         body: JSON.stringify({ purge_legacy: purgeLegacy }),
       });
       return await this.parseSafeJson(res, "Legacy migration failed");
@@ -1295,8 +1297,9 @@ export class ExtraDataService {
 
   async fetchSyncStatus(fetchRemote: boolean = false): Promise<SyncStatusResponse | null> {
     try {
+      const headers = await telemetryClient.authHeaders();
       const suffix = fetchRemote ? "?remote=1" : "";
-      const res = await fetch(`${API_BASE}/api/extra/sync/status${suffix}`);
+      const res = await fetch(`${API_BASE}/api/extra/sync/status${suffix}`, { headers });
       return await this.parseSafeJson<SyncStatusResponse>(res, "Sync status failed");
     } catch (e: any) {
       console.warn("[ExtraDataService] Sync status fallback:", e);
@@ -1310,9 +1313,10 @@ export class ExtraDataService {
     passphrase?: string;
   } = {}): Promise<{ success: boolean; [key: string]: any }> {
     try {
+      const headers = await telemetryClient.authHeaders({ "Content-Type": "application/json" });
       const res = await fetch(`${API_BASE}/api/extra/sync/run`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers,
         body: JSON.stringify({
           push: opts.push ?? true,
           pull: opts.pull ?? true,
@@ -1330,9 +1334,10 @@ export class ExtraDataService {
     passphrase?: string
   ): Promise<{ success: boolean; e2ee_unlocked?: boolean; error?: string }> {
     try {
+      const headers = await telemetryClient.authHeaders({ "Content-Type": "application/json" });
       const res = await fetch(`${API_BASE}/api/extra/sync/e2ee`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers,
         body: JSON.stringify({
           action,
           ...(passphrase ? { passphrase } : {}),
@@ -1346,8 +1351,9 @@ export class ExtraDataService {
 
   async fetchVaultManifest(category?: string): Promise<VaultManifestResponse | null> {
     try {
+      const headers = await telemetryClient.authHeaders();
       const qs = category && category !== "all" ? `?category=${encodeURIComponent(category)}` : "";
-      const res = await fetch(`${API_BASE}/api/extra/vault${qs}`);
+      const res = await fetch(`${API_BASE}/api/extra/vault${qs}`, { headers });
       return await this.parseSafeJson<VaultManifestResponse>(res, "Vault manifest fetch failed");
     } catch (e) {
       console.warn("[ExtraDataService] Vault manifest fallback:", e);
@@ -1364,9 +1370,10 @@ export class ExtraDataService {
     passphrase?: string;
   }): Promise<{ success: boolean; [key: string]: any }> {
     try {
+      const headers = await telemetryClient.authHeaders({ "Content-Type": "application/json" });
       const res = await fetch(`${API_BASE}/api/extra/vault/upload`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers,
         body: JSON.stringify(payload),
       });
       return await this.parseSafeJson(res, "Vault upload failed");
@@ -1377,9 +1384,10 @@ export class ExtraDataService {
 
   async deleteVaultItem(key: string): Promise<{ success: boolean; [key: string]: any }> {
     try {
+      const headers = await telemetryClient.authHeaders();
       const res = await fetch(
         `${API_BASE}/api/extra/vault/object?key=${encodeURIComponent(key)}`,
-        { method: "DELETE" }
+        { method: "DELETE", headers }
       );
       return await this.parseSafeJson(res, "Vault delete failed");
     } catch (e: any) {

@@ -896,3 +896,237 @@ def test_w4_batch_delete_denial_and_execute_dedup_vs_in_flight(monkeypatch, tmp_
         assert len(sent_b) == 1
 
     asyncio.run(_run_cases())
+
+
+def test_hitl_approval_token_scope_expiry_single_use_and_cloud_poll(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """CRITICAL regression: prevent cross-tool, cross-scope, expired, and replay bypasses."""
+    from extra.core.memory.sqlite_store import close_sqlite_connections
+    from extra.core.workflows import WorkflowRunner, WorkflowStep, compile_trace_to_workflow
+
+    fake_home = Path.home()
+    monkeypatch.setenv("EXTRA_SKILLS_DIR", str(fake_home / ".extra" / "skills"))
+    monkeypatch.setenv("EXTRA_MEMORY_SQLITE_PATH", str(fake_home / ".extra" / "memory" / "memory.sqlite3"))
+
+    gate = get_approval_gate()
+
+    class _FakeDriver:
+        def get_foreground_window(self):
+            return SimpleNamespace(title="Notepad", process_name="notepad.exe")
+
+        def find_and_focus_window(self, title: str, timeout: float = 0.5):
+            return None
+
+    try:
+        compile_trace_to_workflow(
+            slug="secret-flow-a",
+            steps=[
+                WorkflowStep(
+                    step_id="step_1",
+                    order=1,
+                    action="secret_input",
+                    is_secret_placeholder=True,
+                ),
+                WorkflowStep(step_id="step_2", order=2, action="wait", delay_ms=1),
+            ],
+            emit_sync_delta=False,
+        )
+        compile_trace_to_workflow(
+            slug="secret-flow-b",
+            steps=[
+                WorkflowStep(
+                    step_id="step_1",
+                    order=1,
+                    action="secret_input",
+                    is_secret_placeholder=True,
+                ),
+                WorkflowStep(step_id="step_2", order=2, action="wait", delay_ms=1),
+            ],
+            emit_sync_delta=False,
+        )
+        compile_trace_to_workflow(
+            slug="step-gate-flow",
+            steps=[
+                WorkflowStep(step_id="step_1", order=1, action="wait", delay_ms=1, requires_approval=True),
+            ],
+            emit_sync_delta=False,
+        )
+
+        # Workspace directories for batch_delete
+        dir_a = tmp_path / "dir_a"
+        dir_b = tmp_path / "dir_b"
+        dir_a.mkdir()
+        dir_b.mkdir()
+        files_a = [f"a_{i}.txt" for i in range(6)]
+        files_b = [f"b_{i}.txt" for i in range(6)]
+        for n in files_a:
+            (dir_a / n).write_text("a", encoding="utf-8")
+        for n in files_b:
+            (dir_b / n).write_text("b", encoding="utf-8")
+
+        # 1. Generic extra_request_approval / 'solved' CAPTCHA handoff token CANNOT authorize delete or workflow
+        generic = gate.create_request(
+            "Low-risk check", tool_name="extra_request_approval", cloud_dispatch=False
+        )
+        assert gate.resolve(generic.approval_id, "approved", resolved_via="cockpit") is True
+
+        captcha = gate.create_request(
+            "Solve CAPTCHA", tool_name="extra_fs_batch", kind="captcha_handoff", cloud_dispatch=False
+        )
+        assert gate.resolve(captcha.approval_id, "solved", resolved_via="telegram") is True
+
+        for bad_aid in (generic.approval_id, captcha.approval_id):
+            bad_del = mcp_server_mod.extra_fs_batch(
+                "batch_delete", base_dir=str(dir_a), deletes=files_a, approval_id=bad_aid, wait_sec=0
+            )
+            assert bad_del["success"] is False
+            assert all((dir_a / n).exists() for n in files_a)
+
+            bad_wf = WorkflowRunner(driver=_FakeDriver()).run_slug(
+                "secret-flow-a", caller_context="mcp", approved_by_id=bad_aid, create_snapshot=False
+            )
+            assert bad_wf["success"] is False
+            assert bad_wf["steps_executed"] == 0
+
+        # 2. Scope isolation + single-use consumption on extra_fs_batch
+        pend_del = mcp_server_mod.extra_fs_batch(
+            "batch_delete", base_dir=str(dir_a), deletes=files_a, confirm=False, wait_sec=0
+        )
+        aid_del = pend_del["approval_id"]
+        assert gate.resolve(aid_del, "approved", resolved_via="cockpit") is True
+
+        # Wrong directory must be rejected without deleting dir_b files
+        wrong_dir_res = mcp_server_mod.extra_fs_batch(
+            "batch_delete", base_dir=str(dir_b), deletes=files_b, approval_id=aid_del, wait_sec=0
+        )
+        assert wrong_dir_res["success"] is False
+        assert all((dir_b / n).exists() for n in files_b)
+
+        # Matching directory succeeds ONCE
+        ok_del = mcp_server_mod.extra_fs_batch(
+            "batch_delete", base_dir=str(dir_a), deletes=files_a, approval_id=aid_del, wait_sec=0
+        )
+        assert ok_del["success"] is True
+
+        # Replay on recreated dir_a files with same aid_del MUST fail (single-use consumed)
+        for n in files_a:
+            (dir_a / n).write_text("recreated", encoding="utf-8")
+        replay_del = mcp_server_mod.extra_fs_batch(
+            "batch_delete", base_dir=str(dir_a), deletes=files_a, approval_id=aid_del, wait_sec=0
+        )
+        assert replay_del["success"] is False
+        assert all((dir_a / n).exists() for n in files_a)
+
+        # 3. Scope isolation + single-use consumption on WorkflowRunner.run_slug (secret & step gate)
+        runner = WorkflowRunner(driver=_FakeDriver())
+        pend_wf = runner.run_slug(
+            "secret-flow-a", caller_context="mcp", approval_wait_sec=0, create_snapshot=False
+        )
+        assert pend_wf["success"] is False
+        aid_wf = next(p["approval_id"] for p in gate.list_pending() if p["tool_name"] == "extra_workflow_run")
+        assert gate.resolve(aid_wf, "approved", resolved_via="cockpit") is True
+
+        wrong_slug = runner.run_slug(
+            "secret-flow-b",
+            caller_context="mcp",
+            approved_by_id=aid_wf,
+            approval_wait_sec=0,
+            create_snapshot=False,
+        )
+        assert wrong_slug["success"] is False and wrong_slug["steps_executed"] == 0
+
+        ok_wf = runner.run_slug(
+            "secret-flow-a",
+            caller_context="mcp",
+            approved_by_id=aid_wf,
+            approval_wait_sec=0,
+            create_snapshot=False,
+        )
+        assert ok_wf["success"] is True and ok_wf["steps_executed"] == 2
+
+        replay_wf = runner.run_slug(
+            "secret-flow-a",
+            caller_context="mcp",
+            approved_by_id=aid_wf,
+            approval_wait_sec=0,
+            create_snapshot=False,
+        )
+        assert replay_wf["success"] is False and replay_wf["steps_executed"] == 0
+
+        pend_step = runner.run_slug(
+            "step-gate-flow", caller_context="mcp", approval_wait_sec=0, create_snapshot=False
+        )
+        assert pend_step["success"] is False
+        aid_step = next(p["approval_id"] for p in gate.list_pending() if p["tool_name"] == "workflow.wait")
+        assert gate.resolve(aid_step, "approved", resolved_via="cockpit") is True
+        ok_step = runner.run_slug(
+            "step-gate-flow",
+            caller_context="mcp",
+            approved_by_id=aid_step,
+            approval_wait_sec=0,
+            create_snapshot=False,
+        )
+        assert ok_step["success"] is True and ok_step["steps_executed"] == 1
+        replay_step = runner.run_slug(
+            "step-gate-flow",
+            caller_context="mcp",
+            approved_by_id=aid_step,
+            approval_wait_sec=0,
+            create_snapshot=False,
+        )
+        assert replay_step["success"] is False and replay_step["steps_executed"] == 0
+
+        # 4. Expired resolved token must be rejected even after 'approved'
+        pend_exp = runner.run_slug(
+            "secret-flow-a", caller_context="mcp", approval_wait_sec=0, create_snapshot=False
+        )
+        assert pend_exp["success"] is False
+        aid_exp = next(
+            p["approval_id"] for p in gate.list_pending() if p["tool_name"] == "extra_workflow_run"
+        )
+        assert gate.resolve(aid_exp, "approved", resolved_via="cockpit") is True
+        with gate._lock:
+            rec_exp = gate._records[aid_exp]
+            rec_exp.expires_at = time.time() - 10.0
+            gate._write_disk_locked()
+        exp_res = runner.run_slug(
+            "secret-flow-a",
+            caller_context="mcp",
+            approved_by_id=aid_exp,
+            approval_wait_sec=0,
+            create_snapshot=False,
+        )
+        assert exp_res["success"] is False and exp_res["steps_executed"] == 0
+
+        # 5. Remote Cloud Bridge poll resumes WorkflowRunner.run_slug without waiting for WS push
+        reset_approval_gate()
+
+        def _cloud_http(method: str, url: str, body: bytes, headers: dict, timeout: float) -> dict:
+            if "/api/bridge/request-approval" in url:
+                return {"success": True, "approval_id": "rem_wf_12345", "dispatched_channel": "telegram"}
+            if "/api/bridge/approval/" in url:
+                return {"success": True, "status": "approved", "resolved_via": "telegram"}
+            return {}
+
+        cloud_gate = PendingApprovalGate(
+            token_provider=lambda: "extra_rel_cloud_wf", http_requester=_cloud_http
+        )
+        monkeypatch.setattr("extra.core.security.approval_gate._APPROVAL_GATE", cloud_gate)
+        rec_rem = cloud_gate.create_request(
+            reason="Approve secret flow a",
+            tool_name="extra_workflow_run",
+            kind="secret_input",
+            metadata={"workflow_slug": "secret-flow-a"},
+        )
+        rem_wf = runner.run_slug(
+            "secret-flow-a",
+            caller_context="mcp",
+            approved_by_id=rec_rem.approval_id,
+            approval_wait_sec=0,
+            create_snapshot=False,
+        )
+        assert rem_wf["success"] is True and rem_wf["steps_executed"] == 2
+    finally:
+        close_sqlite_connections()
+        reset_approval_gate()

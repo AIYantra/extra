@@ -218,3 +218,87 @@ def test_run_app_resolves_repo_src_before_legacy_home_app_clone() -> None:
     run_app = _load_run_app_module()
     expected_src = Path(__file__).resolve().parents[2] / "src"
     assert run_app._resolve_extra_src().resolve() == expected_src.resolve()
+
+
+def test_local_control_routes_enforce_csrf_and_bearer_auth(monkeypatch: pytest.MonkeyPatch) -> None:
+    """CRITICAL regression: mutating/privileged local control routes must call _authorize_local_control_request."""
+    monkeypatch.delenv("EXTRA_AUTH_TOKEN", raising=False)
+    app = mcp_server_mod.create_unified_mcp_app()
+    client = TestClient(app)
+
+    mutating_routes = [
+        ("/api/dispatch", {"task": "open calc"}),
+        ("/api/reveal", {"path": "C:/temp/demo.txt"}),
+        ("/api/relay/start", {}),
+        ("/api/relay/stop", {}),
+        ("/api/autostart", {"enabled": True}),
+        ("/api/clients/configure", {"client": "cursor"}),
+        ("/api/indicators/test", {}),
+        ("/api/indicators/pulse", {"status": "idle"}),
+    ]
+    read_routes = ["/api/relay/ping", "/api/autostart", "/api/clients"]
+
+    for route, payload in mutating_routes:
+        r_evil = client.post(
+            route,
+            json=payload,
+            headers={"Host": "127.0.0.1:8000", "Origin": "https://evil.example"},
+        )
+        assert r_evil.status_code == 403, (
+            f"Expected 403 on evil Origin for POST {route}, got {r_evil.status_code}"
+        )
+
+        r_null = client.post(
+            route,
+            json=payload,
+            headers={"Host": "127.0.0.1:8000", "Origin": "null"},
+        )
+        assert r_null.status_code == 403, (
+            f"Expected 403 on null Origin for POST {route}, got {r_null.status_code}"
+        )
+
+        r_sec = client.post(
+            route,
+            json=payload,
+            headers={"Host": "127.0.0.1:8000", "Sec-Fetch-Site": "cross-site"},
+        )
+        assert r_sec.status_code == 403, (
+            f"Expected 403 on cross-site for POST {route}, got {r_sec.status_code}"
+        )
+
+        r_txt = client.post(
+            route,
+            content=json.dumps(payload),
+            headers={"Host": "127.0.0.1:8000", "Content-Type": "text/plain"},
+        )
+        assert r_txt.status_code == 415, f"Expected 415 on text/plain POST {route}, got {r_txt.status_code}"
+
+    for route in read_routes:
+        r_evil_get = client.get(
+            route,
+            headers={"Host": "127.0.0.1:8000", "Origin": "https://evil.example"},
+        )
+        assert r_evil_get.status_code == 403, (
+            f"Expected 403 on evil Origin for GET {route}, got {r_evil_get.status_code}"
+        )
+
+    # When EXTRA_AUTH_TOKEN is configured, missing Bearer fails closed with 401
+    monkeypatch.setenv("EXTRA_AUTH_TOKEN", "ctrl-secret-123")
+    authed_app = mcp_server_mod.BearerAuthASGIMiddleware(
+        mcp_server_mod.create_unified_mcp_app(), token="ctrl-secret-123"
+    )
+    no_auth_client = TestClient(mcp_server_mod.create_unified_mcp_app())
+    for route, payload in mutating_routes:
+        r_unauth = no_auth_client.post(route, json=payload, headers={"Host": "127.0.0.1:8000"})
+        assert r_unauth.status_code == 401, (
+            f"Expected 401 without token on POST {route}, got {r_unauth.status_code}"
+        )
+    for route in read_routes:
+        r_unauth_get = no_auth_client.get(route, headers={"Host": "127.0.0.1:8000"})
+        assert r_unauth_get.status_code == 401, (
+            f"Expected 401 without token on GET {route}, got {r_unauth_get.status_code}"
+        )
+    # Health/relay status remain public metadata routes
+    assert (
+        TestClient(authed_app).get("/api/relay/status", headers={"Host": "127.0.0.1:8000"}).status_code == 200
+    )

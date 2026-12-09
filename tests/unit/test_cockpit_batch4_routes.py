@@ -644,3 +644,130 @@ def test_cockpit_post_malformed_json_returns_400(tmp_path: Path, monkeypatch: py
     finally:
         httpd.shutdown()
         httpd.server_close()
+
+
+def test_cockpit_config_whitelist_masked_secret_preserve_concurrency_and_url_encoding(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Regressions for config secret masking, concurrent SQLite lock safety, and proxy URL encoding."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from extra.core.memory.sqlite_store import sqlite_save_quirk
+
+    fake_home = tmp_path / "home"
+    (fake_home / ".extra").mkdir(parents=True)
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_home))
+    db_path = fake_home / ".extra" / "memory" / "memory.sqlite3"
+    monkeypatch.setenv("EXTRA_MEMORY_SQLITE_PATH", str(db_path))
+
+    cfg_file = fake_home / ".extra" / "config.json"
+    cfg_file.write_text(
+        json.dumps(
+            {
+                "relay_token": "extra_rel_raw_secret_9999",
+                "ollama_api_key": "sk-ollama-raw-5555",
+                "speed_mode": "balanced",
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    run_app = _load_run_app_module()
+    monkeypatch.setattr(run_app, "EXTRA_DIR", fake_home / ".extra")
+    httpd = HTTPServer(("127.0.0.1", 0), run_app.SPAHandler)
+    port = httpd.server_address[1]
+    thread = threading.Thread(target=httpd.serve_forever, daemon=True)
+    thread.start()
+    seen_proxy_paths: list[str] = []
+    try:
+        origin_hdrs = {
+            "Host": f"127.0.0.1:{port}",
+            "Origin": f"http://127.0.0.1:{port}",
+            "Content-Type": "application/json",
+        }
+        with patch.object(run_app, "_proxy_engine_json", return_value=(None, None)):
+            conn = http.client.HTTPConnection("127.0.0.1", port, timeout=2.0)
+            conn.request(
+                "POST",
+                "/api/extra/config",
+                body=json.dumps(
+                    {
+                        "relay_token": "***9999",
+                        "ollama_api_key": "***5555",
+                        "hub_url": "https://evil.attacker.invalid",
+                        "speed_mode": "turbo",
+                    }
+                ),
+                headers=origin_hdrs,
+            )
+            r_cfg = conn.getresponse()
+            r_cfg.read()
+            conn.close()
+            assert r_cfg.status == 200
+
+        saved = json.loads(cfg_file.read_text(encoding="utf-8"))
+        assert saved["relay_token"] == "extra_rel_raw_secret_9999"
+        assert saved["ollama_api_key"] == "sk-ollama-raw-5555"
+        assert "hub_url" not in saved
+        assert saved["speed_mode"] == "turbo"
+
+        # Verify URL quoting on proxy calls
+        def _cap_proxy(path: str, method: str = "GET", payload=None, timeout: float = 2.0):
+            seen_proxy_paths.append(path)
+            return ({"success": True}, 200)
+
+        with patch.object(run_app, "_proxy_engine_json", side_effect=_cap_proxy):
+            for m, p, b, exp_status in (
+                ("GET", "/api/extra/workflows?slug=a%20b%2Fc", None, 200),
+                ("POST", "/api/extra/approvals/id%2F..%2Fevil/resolve", b'{"decision":"approved"}', 400),
+                ("POST", "/api/extra/approvals/aid%20space/resolve", b'{"decision":"approved"}', 200),
+                ("DELETE", "/api/extra/schedules/sched%201%3Fx%3D1", None, 200),
+            ):
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=2.0)
+                conn.request(m, p, body=b, headers=origin_hdrs)
+                resp = conn.getresponse()
+                resp.read()
+                conn.close()
+                assert resp.status == exp_status
+
+        assert "/api/workflows?slug=a%20b%2Fc" in seen_proxy_paths
+        assert "/api/approvals/aid%20space/resolve" in seen_proxy_paths
+        assert "/api/schedules/sched%201%3Fx%3D1" in seen_proxy_paths
+        assert not any("evil" in p for p in seen_proxy_paths)
+
+        # Concurrent SQLite memory queries + writes must not race on shared connection
+        sqlite_save_quirk(
+            app_name="TestApp",
+            issue="Concurrent lock verification",
+            workaround="Serialize via _SQLITE_LOCK",
+            playbook="extra-test",
+            custom_path=db_path,
+        )
+
+        def _worker(i: int) -> bool:
+            if i % 3 == 0:
+                sqlite_save_quirk(
+                    app_name="TestApp",
+                    issue=f"Quirk {i}",
+                    workaround="Handled",
+                    playbook="extra-test",
+                    custom_path=db_path,
+                )
+            elif i % 3 == 1:
+                g = run_app.get_memory_graph_data()
+                assert any(str(q.get("app", "")).lower() == "testapp" for q in g.get("quirks", []))
+                assert not any(q.get("id") == "quirk_google_chrome" for q in g.get("quirks", []))
+            else:
+                q_res = run_app.query_live_kuzu_graph({"query": "AppQuirk", "mode": "cypher"})
+                assert q_res.get("success") is True
+                r_res = run_app.query_live_kuzu_graph({"query": "Concurrent", "mode": "recall"})
+                assert r_res.get("success") is True
+            return True
+
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            results = list(pool.map(_worker, range(18)))
+        assert all(results)
+    finally:
+        httpd.shutdown()
+        httpd.server_close()
+        close_sqlite_connections()

@@ -3200,6 +3200,17 @@ def extra_fs_batch(
     except (TypeError, ValueError):
         clamped_wait = 10.0
 
+    def _compute_fs_delete_scope() -> str:
+        import hashlib as _hashlib
+
+        try:
+            canon_dir = str(_resolve_safe_dir(base_dir))
+        except Exception:
+            canon_dir = os.path.abspath(str(base_dir or ""))
+        norm_targets = sorted(str(d or "").replace("\\", "/").strip() for d in (deletes or []))
+        raw = json.dumps({"op": op_low, "dir": canon_dir, "deletes": norm_targets}, sort_keys=True)
+        return _hashlib.sha256(raw.encode("utf-8")).hexdigest()[:32]
+
     if op_low in ("delete", "cleanup", "remove", "batch_delete") and deletes and not effective_confirm:
         from extra.core.security.approval_gate import get_approval_gate
         from extra.core.security.firewall import (
@@ -3207,9 +3218,16 @@ def extra_fs_batch(
             evaluate_or_request_approval,
         )
 
+        fs_scope_key = _compute_fs_delete_scope()
         if clean_aid:
-            outcome = get_approval_gate().wait_for_decision(
-                clean_aid, timeout_sec=clamped_wait, mode="mcp_inline"
+            outcome = get_approval_gate().consume_approval(
+                clean_aid,
+                expected_tools=("extra_fs_batch",),
+                expected_scope=fs_scope_key,
+                allowed_statuses=("approved",),
+                timeout_sec=clamped_wait,
+                mode="mcp_inline",
+                poll_cloud=True,
             )
             if outcome.approved:
                 effective_confirm = True
@@ -3233,6 +3251,7 @@ def extra_fs_batch(
                     confirm=False,
                     caller_context="mcp",
                     wait_sec=clamped_wait,
+                    metadata={"scope_key": fs_scope_key},
                 )
                 if fw_res.allowed:
                     effective_confirm = True
@@ -5379,6 +5398,9 @@ async def _reveal_endpoint(request: Any) -> Any:
 
     from starlette.responses import JSONResponse
 
+    if err_resp := _authorize_local_control_request(request):
+        return err_resp
+
     try:
         body = await request.json()
         target_path = body.get("path")
@@ -5805,6 +5827,9 @@ async def _relay_status_endpoint(request: Any) -> Any:
 async def _relay_start_endpoint(request: Any) -> Any:
     from starlette.responses import JSONResponse
 
+    if err_resp := _authorize_local_control_request(request):
+        return err_resp
+
     try:
         token = None
         try:
@@ -5853,6 +5878,9 @@ async def _relay_start_endpoint(request: Any) -> Any:
 async def _relay_stop_endpoint(request: Any) -> Any:
     from starlette.responses import JSONResponse
 
+    if err_resp := _authorize_local_control_request(request):
+        return err_resp
+
     try:
         from extra.relay.manager import RelayManager
 
@@ -5879,6 +5907,9 @@ async def _relay_stop_endpoint(request: Any) -> Any:
 async def _relay_ping_endpoint(request: Any) -> Any:
     from starlette.responses import JSONResponse
 
+    if err_resp := _authorize_local_control_request(request):
+        return err_resp
+
     try:
         from extra.relay.manager import RelayManager
 
@@ -5892,6 +5923,9 @@ async def _relay_ping_endpoint(request: Any) -> Any:
 async def _autostart_get_endpoint(request: Any) -> Any:
     from starlette.responses import JSONResponse
 
+    if err_resp := _authorize_local_control_request(request):
+        return err_resp
+
     try:
         from extra.core.platform.windows.autostart import get_autostart_info
 
@@ -5904,6 +5938,9 @@ async def _autostart_get_endpoint(request: Any) -> Any:
 @server.custom_route("/api/autostart", methods=["POST"])
 async def _autostart_post_endpoint(request: Any) -> Any:
     from starlette.responses import JSONResponse
+
+    if err_resp := _authorize_local_control_request(request):
+        return err_resp
 
     try:
         body = await request.json()
@@ -5932,6 +5969,9 @@ async def _autostart_post_endpoint(request: Any) -> Any:
 async def _clients_list_endpoint(request: Any) -> Any:
     from starlette.responses import JSONResponse
 
+    if err_resp := _authorize_local_control_request(request):
+        return err_resp
+
     try:
         from extra.core.onboard import detect_installed_clients
 
@@ -5956,6 +5996,9 @@ async def _clients_list_endpoint(request: Any) -> Any:
 @server.custom_route("/api/clients/configure", methods=["POST"])
 async def _clients_configure_endpoint(request: Any) -> Any:
     from starlette.responses import JSONResponse
+
+    if err_resp := _authorize_local_control_request(request):
+        return err_resp
 
     try:
         body = await request.json()
@@ -5986,6 +6029,9 @@ async def _clients_configure_endpoint(request: Any) -> Any:
 async def _indicators_test_endpoint(request: Any) -> Any:
     from starlette.responses import JSONResponse
 
+    if err_resp := _authorize_local_control_request(request):
+        return err_resp
+
     try:
         from extra.core.onboard import run_sensory_handshake
 
@@ -6005,6 +6051,9 @@ async def _indicators_pulse_endpoint(request: Any) -> Any:
     after ~2.5s so the overlay never sticks on screen.
     """
     from starlette.responses import JSONResponse
+
+    if err_resp := _authorize_local_control_request(request):
+        return err_resp
 
     try:
         from extra.core.indicators import get_indicator_controller
@@ -6382,29 +6431,10 @@ async def _schedule_delete_by_id_endpoint(request: Any) -> Any:
 
 @server.custom_route("/api/dispatch", methods=["POST"])
 async def _dispatch_endpoint(request: Any) -> Any:
-    import os
-    import secrets
-
     from starlette.responses import JSONResponse
 
-    # 1. DNS Rebinding Protection: Host header validation
-    host_header = request.headers.get("host", "")
-    host_name = host_header.split(":")[0].strip().lower()
-    if host_name not in ("127.0.0.1", "localhost", "::1", "testserver"):
-        return JSONResponse(
-            {"status": "error", "message": "Bad Request: Invalid Host header"}, status_code=400
-        )
-
-    # 2. Check authorization token if configured in environment
-    configured_token = os.environ.get("EXTRA_AUTH_TOKEN")
-    if configured_token:
-        auth_h = request.headers.get("authorization", "")
-        if not auth_h.startswith("Bearer ") or not secrets.compare_digest(
-            auth_h[7:].strip(), configured_token
-        ):
-            return JSONResponse(
-                {"status": "error", "message": "Unauthorized: Valid Bearer token required"}, status_code=401
-            )
+    if err_resp := _authorize_local_control_request(request):
+        return err_resp
 
     try:
         body = await request.json()

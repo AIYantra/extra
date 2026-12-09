@@ -11,7 +11,7 @@
 Version 0.4.4 ships a comprehensive security, privacy, token-efficiency, and operator-experience upgrade across Extra Desktop, the local MCP server, the Cockpit dashboard, and the Cloud Relay connector:
 
 - **Zero-Trust Privacy & Ephemeral Media Pipeline (`P0.1`, `P0.3`):** Every screen capture and `distilled_ui` payload runs through an on-device **3-Tier Privacy Shield** (pattern/entropy secret redaction, localized UIA password-mask blur across Win32/macOS/Linux, and configurable sensitive-app blocklists) before cloud LLM exposure, while cloud relay frames move to private ephemeral AWS S3 presigned URLs.
-- **13-Tool MCP Progressive Disclosure (`P0.2`):** Added 5 composable profiles (`core`, `browser`, `creative`, `automation`, `verification`). Default `--profile core` binds 13 essential tools (`11` core primitives + `extra_tool_search` and `extra_call_tool`) out of 42 native desktop tools, cutting baseline MCP schema tokens by ~70%.
+- **13-Tool MCP Progressive Disclosure (`P0.2`):** Added 5 composable profiles (`core`, `browser`, `creative`, `automation`, `verification`). Default `--profile core` binds 13 essential tools (`11` core primitives + `extra_tool_search` and `extra_call_tool`) out of 45 native desktop tools, cutting baseline MCP schema tokens by ~70%.
 - **Action Firewall, Snapshot Rollback & SHA-256 Receipts (`P1.1`, `P1.2`):** Screens high-impact operations with a local Action Firewall, captures workspace snapshots restorable via `extra rollback`, and records tamper-evident SHA-256 hash-chained execution receipts.
 - **Unattended Wake Guard & 10-Second QR Connect (`P1.3`, `P1.4`):** Keeps sessions awake cleanly during unattended workflows across Windows, macOS, and Linux, and pairs devices in ~10s via `extra connect --qr` with 4-digit Dashboard verification.
 
@@ -24,7 +24,7 @@ Version 0.4.4 ships a comprehensive security, privacy, token-efficiency, and ope
 - **Private Ephemeral S3 Media Pipeline:** Cloud relay frame uploads use private presigned S3 objects with automatic lifecycle expiration instead of public links.
 
 ### 2. Progressive MCP Tool Disclosure (`P0.2` — `src/extra/mcp/tool_profiles.py`)
-- **13-Tool Default `--profile core`:** Keeps initial LLM tool-definition overhead lean (`11` core primitives + `extra_tool_search` / `extra_call_tool`) while keeping all 42 tools dynamically discoverable and invocable on demand.
+- **13-Tool Default `--profile core`:** Keeps initial LLM tool-definition overhead lean (`11` core primitives + `extra_tool_search` / `extra_call_tool`) while keeping all 45 tools dynamically discoverable and invocable on demand.
 
 ### 3. Action Firewall, 1-Click Rollback, Wake Guard & SHA-256 Receipts (`P1.1–P1.3`)
 - **Safety & Auditability:** Gates risky operations with Policy Action Firewall rules, supports 1-click workspace snapshot restore (`extra rollback`), writes SHA-256 chained audit receipts, and exposes Wake Guard + killswitch (`Ctrl+Alt+Esc`) state live in the Cockpit.

@@ -896,15 +896,62 @@ class WorkflowRunner:
             fg_win = None
 
         approved_by_verified = False
-        if approved_by_id and not unattended:
+        if approved_by_id:
+            if unattended:
+                return self._finalize(
+                    clean_slug=clean_slug,
+                    trigger_id=trigger_id,
+                    success=False,
+                    status="approval_rejected",
+                    error="Unattended workflow cannot reuse approved_by_id.",
+                    steps_executed=0,
+                    healing_events=healing_events,
+                    snapshot_id=snapshot_id,
+                    ws_dir=ws_dir,
+                    t0=t0,
+                )
             try:
                 from extra.core.security.approval_gate import get_approval_gate
 
-                app_rec = get_approval_gate().get_record(str(approved_by_id).strip())
-                if app_rec is not None and app_rec.status in ("approved", "solved"):
-                    approved_by_verified = True
-            except Exception:
-                approved_by_verified = False
+                consume_res = get_approval_gate().consume_approval(
+                    str(approved_by_id).strip(),
+                    expected_tools=("extra_workflow_run",),
+                    expected_tool_prefixes=("workflow.",),
+                    expected_workflow_slug=clean_slug,
+                    allowed_statuses=("approved",),
+                    timeout_sec=0.0,
+                    mode="mcp_inline",
+                    poll_cloud=True,
+                )
+                if not consume_res.approved:
+                    return self._finalize(
+                        clean_slug=clean_slug,
+                        trigger_id=trigger_id,
+                        success=False,
+                        status=consume_res.status or "approval_rejected",
+                        error=consume_res.error
+                        or consume_res.resume_poll_hint
+                        or "Approval token is invalid, expired, consumed, or out of scope.",
+                        steps_executed=0,
+                        healing_events=healing_events,
+                        snapshot_id=snapshot_id,
+                        ws_dir=ws_dir,
+                        t0=t0,
+                    )
+                approved_by_verified = True
+            except Exception as exc:
+                return self._finalize(
+                    clean_slug=clean_slug,
+                    trigger_id=trigger_id,
+                    success=False,
+                    status="approval_rejected",
+                    error=f"Approval verification failed: {exc}",
+                    steps_executed=0,
+                    healing_events=healing_events,
+                    snapshot_id=snapshot_id,
+                    ws_dir=ws_dir,
+                    t0=t0,
+                )
 
         try:
             # Shared R6 firewall & secret gate before running any steps
@@ -953,6 +1000,7 @@ class WorkflowRunner:
                         cloud_dispatch=not unattended,
                         config_path=self.firewall_config_path,
                         audit_path=self.firewall_audit_path,
+                        metadata={"workflow_slug": clean_slug},
                     )
                     if not pre_decision.allowed:
                         final_status = pre_decision.action_taken or "secret_input_required"
@@ -1047,6 +1095,7 @@ class WorkflowRunner:
                     cloud_dispatch=not unattended,
                     config_path=self.firewall_config_path,
                     audit_path=self.firewall_audit_path,
+                    metadata={"workflow_slug": clean_slug},
                 )
                 if not step_decision.allowed:
                     final_status = step_decision.action_taken or "blocked"

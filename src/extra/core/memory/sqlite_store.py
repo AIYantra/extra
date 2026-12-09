@@ -1603,3 +1603,98 @@ def sqlite_finish_workflow_schedule(
                 ),
             )
             return cur.rowcount > 0
+
+
+def sqlite_get_cockpit_memory_snapshot(
+    quirk_limit: int = 30,
+    decision_limit: int = 25,
+    custom_path: Optional[Path] = None,
+) -> Dict[str, List[Dict[str, Any]]]:
+    """Thread-safe Cockpit read snapshot of recent app quirks and SOUL decisions."""
+    conn = get_sqlite_connection(custom_path)
+    q_lim = max(1, min(200, int(quirk_limit)))
+    d_lim = max(1, min(200, int(decision_limit)))
+    quirks: List[Dict[str, Any]] = []
+    decisions: List[Dict[str, Any]] = []
+    with _SQLITE_LOCK:
+        for qid, qapp, issue, workaround in conn.execute(
+            "SELECT id, app_name, issue, workaround FROM app_quirks ORDER BY created_at DESC LIMIT ?",
+            (q_lim,),
+        ).fetchall():
+            quirks.append({"id": qid, "app": qapp or "General", "issue": issue, "workaround": workaround})
+        for did, dtype, cond, res, conf, lat in conn.execute(
+            "SELECT id, decision_type, condition, result, confidence, latency_ms "
+            "FROM soul_decisions ORDER BY timestamp DESC LIMIT ?",
+            (d_lim,),
+        ).fetchall():
+            decisions.append(
+                {
+                    "id": did,
+                    "decision_type": dtype,
+                    "condition": cond,
+                    "result": res,
+                    "confidence": float(conf) if conf is not None else 0.95,
+                    "latency_ms": float(lat) if lat is not None else 1.2,
+                }
+            )
+    return {"quirks": quirks, "decisions": decisions}
+
+
+def sqlite_run_cockpit_cypher_query(
+    query_str: str,
+    limit: int = 25,
+    custom_path: Optional[Path] = None,
+) -> Tuple[List[str], List[List[Any]]]:
+    """Thread-safe Cockpit read query over SQLite memory tables under _SQLITE_LOCK."""
+    conn = get_sqlite_connection(custom_path)
+    lim = max(1, min(100, int(limit)))
+    q_lower = str(query_str or "").lower()
+    with _SQLITE_LOCK:
+        if "appquirk" in q_lower or "quirk" in q_lower:
+            rows = [
+                [r[0], r[1], r[2]]
+                for r in conn.execute(
+                    "SELECT app_name, issue, workaround FROM app_quirks ORDER BY created_at DESC LIMIT ?",
+                    (lim,),
+                ).fetchall()
+            ]
+            return (["app", "issue", "workaround"], rows)
+        if "task" in q_lower:
+            rows = [
+                [r[0], r[1], "success" if r[2] else "failed"]
+                for r in conn.execute(
+                    "SELECT id, goal, success FROM tasks ORDER BY timestamp DESC LIMIT ?",
+                    (lim,),
+                ).fetchall()
+            ]
+            return (["id", "goal", "status"], rows)
+        if "souldecision" in q_lower or "decision" in q_lower:
+            rows = [
+                [r[0], r[1], r[2], str(r[3])]
+                for r in conn.execute(
+                    "SELECT decision_type, condition, result, confidence "
+                    "FROM soul_decisions ORDER BY timestamp DESC LIMIT ?",
+                    (lim,),
+                ).fetchall()
+            ]
+            return (["type", "condition", "result", "confidence"], rows)
+        rows = [
+            [r[0], r[1]]
+            for r in conn.execute(
+                "SELECT name, ui_type FROM apps ORDER BY updated_at DESC LIMIT ?",
+                (lim,),
+            ).fetchall()
+        ]
+        return (["a.name", "a.ui_type"], rows)
+
+
+def sqlite_list_quirks_for_recall(
+    custom_path: Optional[Path] = None,
+) -> List[Tuple[str, str, str]]:
+    """Thread-safe listing of (id, issue, workaround) tuples for keyword recall matching."""
+    conn = get_sqlite_connection(custom_path)
+    with _SQLITE_LOCK:
+        return [
+            (str(r[0]), str(r[1] or ""), str(r[2] or ""))
+            for r in conn.execute("SELECT id, issue, workaround FROM app_quirks").fetchall()
+        ]

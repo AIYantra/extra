@@ -29,7 +29,7 @@ import urllib.parse
 import urllib.request
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Callable, Dict, Iterator, List, Optional
+from typing import Any, Callable, Dict, Iterator, List, Optional, Sequence
 
 from extra.core.metrics.sanitizer import ZeroPiiSanitizer
 
@@ -164,6 +164,8 @@ class PendingApprovalRecord:
     created_at: float = field(default_factory=time.time)
     expires_at: float = field(default_factory=lambda: time.time() + 600.0)
     metadata: Dict[str, Any] = field(default_factory=dict)
+    consumed: bool = False
+    consumed_at: float = 0.0
     event: threading.Event = field(default_factory=threading.Event, repr=False)
 
     def to_public_dict(self) -> Dict[str, Any]:
@@ -269,6 +271,19 @@ class PendingApprovalGate:
                             if isinstance(existing, dict)
                             else "pending"
                         )
+                        if (
+                            isinstance(existing, dict)
+                            and bool(existing.get("consumed", False))
+                            and not rec.consumed
+                        ):
+                            rec.consumed = True
+                            rec.consumed_at = float(existing.get("consumed_at") or rec.consumed_at or 0.0)
+                        if (
+                            isinstance(existing, dict)
+                            and not rec.metadata
+                            and isinstance(existing.get("metadata"), dict)
+                        ):
+                            rec.metadata = dict(existing["metadata"])
                         # Never revert a terminal status written by another process back to 'pending'
                         if existing_status in _TERMINAL_APPROVAL_STATUSES and rec.status == "pending":
                             rec.status = existing_status
@@ -287,6 +302,9 @@ class PendingApprovalGate:
                             "dispatched_channel": rec.dispatched_channel,
                             "created_at": rec.created_at,
                             "expires_at": rec.expires_at,
+                            "metadata": dict(rec.metadata or {}),
+                            "consumed": bool(rec.consumed),
+                            "consumed_at": float(rec.consumed_at or 0.0),
                         }
                 if extra_updates:
                     for k, v in extra_updates.items():
@@ -315,6 +333,11 @@ class PendingApprovalGate:
         rec = self._records.get(aid)
         disk_status = str(disk_entry.get("status") or "pending")
         disk_via = str(disk_entry.get("resolved_via") or "")
+        disk_meta = (
+            dict(disk_entry.get("metadata") or {}) if isinstance(disk_entry.get("metadata"), dict) else {}
+        )
+        disk_consumed = bool(disk_entry.get("consumed", False))
+        disk_consumed_at = float(disk_entry.get("consumed_at") or 0.0)
         if rec is None:
             rec = PendingApprovalRecord(
                 approval_id=aid,
@@ -328,11 +351,19 @@ class PendingApprovalGate:
                 dispatched_channel=str(disk_entry.get("dispatched_channel") or "cockpit"),
                 created_at=float(disk_entry.get("created_at") or time.time()),
                 expires_at=float(disk_entry.get("expires_at") or (time.time() + 600.0)),
+                metadata=disk_meta,
+                consumed=disk_consumed,
+                consumed_at=disk_consumed_at,
             )
             if rec.status != "pending":
                 rec.event.set()
             self._records[aid] = rec
             return rec
+        if not rec.metadata and disk_meta:
+            rec.metadata = disk_meta
+        if disk_consumed and not rec.consumed:
+            rec.consumed = True
+            rec.consumed_at = disk_consumed_at
         if rec.status == "pending" and disk_status != "pending":
             rec.status = disk_status
             rec.resolved_via = disk_via or rec.resolved_via
@@ -794,7 +825,11 @@ class PendingApprovalGate:
         while True:
             with self._lock:
                 self._sync_record_from_disk_locked(approval_id)
-                if rec.status == "pending" and rec.expires_at < time.time():
+                if (
+                    not rec.consumed
+                    and rec.status in ("pending", "approved", "solved")
+                    and rec.expires_at < time.time()
+                ):
                     rec.status = "expired"
                     rec.resolved_via = "expired"
                     rec.event.set()
@@ -865,9 +900,19 @@ class PendingApprovalGate:
             if remaining <= 0:
                 with self._lock:
                     self._sync_record_from_disk_locked(approval_id)
+                    if (
+                        not rec.consumed
+                        and rec.status in ("pending", "approved", "solved")
+                        and rec.expires_at < time.time()
+                    ):
+                        rec.status = "expired"
+                        rec.resolved_via = "expired"
+                        rec.event.set()
+                        self._write_disk_locked()
                     if rec.status in _VALID_DECISIONS or rec.status in ("aborted", "expired"):
                         continue
-                if poll_cloud and norm_mode == "blocking":
+                if poll_cloud and (norm_mode == "blocking" or last_cloud_poll == 0.0):
+                    last_cloud_poll = now_mono
                     final_poll = self._poll_cloud_status_once(approval_id, timeout_sec=0.5)
                     if final_poll.get("state") in _VALID_DECISIONS or final_poll.get("state") == "expired":
                         continue
@@ -913,6 +958,162 @@ class PendingApprovalGate:
             dispatched_channel=rec.dispatched_channel,
             error="HITL approval timed out (fail-closed).",
         )
+
+    def consume_approval(
+        self,
+        approval_id: str,
+        *,
+        expected_tools: Optional[Sequence[str]] = None,
+        expected_tool_prefixes: Optional[Sequence[str]] = None,
+        expected_scope: Optional[str] = None,
+        expected_workflow_slug: Optional[str] = None,
+        allowed_statuses: Sequence[str] = ("approved",),
+        timeout_sec: float = 0.0,
+        mode: str = "mcp_inline",
+        poll_cloud: bool = True,
+    ) -> ApprovalResult:
+        """
+        Atomically verifies expiry, tool/scope binding, allowed status, and single-use consumption.
+        Does NOT burn an approval record on scope/tool mismatch.
+        """
+        aid = str(approval_id or "").strip()
+        if not aid:
+            return ApprovalResult(
+                approval_id="",
+                status="invalid_approval_id",
+                approved=False,
+                error="Missing approval_id.",
+            )
+
+        rec = self.get_record(aid)
+        if rec is None:
+            return ApprovalResult(
+                approval_id=aid,
+                status="approval_not_found",
+                approved=False,
+                resolved_via="missing_record",
+                error="Approval record not found on this workstation.",
+            )
+
+        if rec.status == "pending":
+            wait_res = self.wait_for_decision(
+                aid,
+                timeout_sec=max(0.0, float(timeout_sec)),
+                mode=mode,
+                poll_cloud=poll_cloud,
+            )
+            if not wait_res.approved:
+                return wait_res
+
+        allowed_set = set(allowed_statuses or ("approved",))
+        tool_set = set(expected_tools or ())
+        prefixes = tuple(expected_tool_prefixes or ())
+        now = time.time()
+
+        with self._lock:
+            with _interprocess_gate_lock(self._state_file()):
+                synced = self._sync_record_from_disk_locked(aid)
+                if synced is not None:
+                    rec = synced
+
+                if not rec.consumed and rec.expires_at < now:
+                    rec.status = "expired"
+                    rec.resolved_via = rec.resolved_via or "expired"
+                    rec.event.set()
+                    self._write_disk_locked()
+                    _release_active_task_wake_lease()
+                    return ApprovalResult(
+                        approval_id=aid,
+                        status="expired",
+                        approved=False,
+                        resolved_via=rec.resolved_via,
+                        reason=rec.reason,
+                        dispatched_channel=rec.dispatched_channel,
+                        error="HITL approval expired (fail-closed).",
+                    )
+
+                if rec.consumed:
+                    return ApprovalResult(
+                        approval_id=aid,
+                        status="approval_consumed",
+                        approved=False,
+                        resolved_via=rec.resolved_via,
+                        reason=rec.reason,
+                        dispatched_channel=rec.dispatched_channel,
+                        error="Approval token has already been consumed.",
+                    )
+
+                if rec.status not in allowed_set:
+                    err_msg = (
+                        f"Approval status '{rec.status}' cannot authorize this action."
+                        if rec.status in ("approved", "solved")
+                        else f"Approval request is in status '{rec.status}'."
+                    )
+                    return ApprovalResult(
+                        approval_id=aid,
+                        status="approval_scope_mismatch"
+                        if rec.status in ("approved", "solved")
+                        else rec.status,
+                        approved=False,
+                        resolved_via=rec.resolved_via,
+                        reason=rec.reason,
+                        dispatched_channel=rec.dispatched_channel,
+                        error=err_msg,
+                    )
+
+                if tool_set or prefixes:
+                    tool_ok = (rec.tool_name in tool_set) or any(
+                        rec.tool_name.startswith(pref) for pref in prefixes
+                    )
+                    if not tool_ok:
+                        return ApprovalResult(
+                            approval_id=aid,
+                            status="approval_scope_mismatch",
+                            approved=False,
+                            resolved_via=rec.resolved_via,
+                            reason=rec.reason,
+                            dispatched_channel=rec.dispatched_channel,
+                            error=f"Approval token is bound to '{rec.tool_name}', not this operation.",
+                        )
+
+                rec_meta = rec.metadata if isinstance(rec.metadata, dict) else {}
+                if expected_scope is not None:
+                    bound_scope = str(rec_meta.get("scope_key") or "").strip()
+                    if not bound_scope or bound_scope != str(expected_scope).strip():
+                        return ApprovalResult(
+                            approval_id=aid,
+                            status="approval_scope_mismatch",
+                            approved=False,
+                            resolved_via=rec.resolved_via,
+                            reason=rec.reason,
+                            dispatched_channel=rec.dispatched_channel,
+                            error="Approval token scope does not match requested target.",
+                        )
+
+                if expected_workflow_slug is not None:
+                    bound_slug = str(rec_meta.get("workflow_slug") or "").strip()
+                    if not bound_slug or bound_slug != str(expected_workflow_slug).strip():
+                        return ApprovalResult(
+                            approval_id=aid,
+                            status="approval_scope_mismatch",
+                            approved=False,
+                            resolved_via=rec.resolved_via,
+                            reason=rec.reason,
+                            dispatched_channel=rec.dispatched_channel,
+                            error="Approval token does not match requested workflow slug.",
+                        )
+
+                rec.consumed = True
+                rec.consumed_at = now
+                self._write_disk_locked()
+                return ApprovalResult(
+                    approval_id=aid,
+                    status=rec.status,
+                    approved=True,
+                    resolved_via=rec.resolved_via,
+                    reason=rec.reason,
+                    dispatched_channel=rec.dispatched_channel,
+                )
 
 
 _APPROVAL_GATE: Optional[PendingApprovalGate] = None

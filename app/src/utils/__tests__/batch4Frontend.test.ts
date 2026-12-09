@@ -164,6 +164,38 @@ describe("extraDataService Batch 4 & autostart contracts", () => {
       expect(entry).toContain("Bearer loop_secret_123");
     }
   });
+
+  it("attaches authHeaders across all 8 Batch 4 memory, sync, and vault methods", async () => {
+    const seenAuth: string[] = [];
+    vi.spyOn(telemetryClient, "authHeaders").mockImplementation(async (custom = {}) => ({
+      "X-Extra-Client": "WebStation",
+      Authorization: "Bearer loop_secret_b4",
+      ...custom,
+    }));
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init?: RequestInit) => {
+        const hdrs = (init?.headers || {}) as Record<string, string>;
+        seenAuth.push(`${init?.method || "GET"} ${url} -> ${hdrs.Authorization || "MISSING"}`);
+        return new Response(JSON.stringify({ success: true, items: [] }), { status: 200 });
+      })
+    );
+
+    await extraDataService.fetchMemoryStatus();
+    await extraDataService.migrateLegacyKuzu(false);
+    await extraDataService.fetchSyncStatus(false);
+    await extraDataService.runCloudSync({ push: true, pull: false });
+    await extraDataService.setE2eeLock("status");
+    await extraDataService.fetchVaultManifest();
+    await extraDataService.uploadVaultItem({ key: "vault/demo.txt", content: "hi" });
+    await extraDataService.deleteVaultItem("vault/demo.txt");
+
+    expect(seenAuth).toHaveLength(8);
+    for (const entry of seenAuth) {
+      expect(entry).toContain("Bearer loop_secret_b4");
+    }
+  });
 });
 
 describe("useEngineStore rollback guarantees", () => {

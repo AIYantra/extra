@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import os
 import secrets
+import time
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -420,6 +421,7 @@ def evaluate_or_request_approval(
     abort_check: Any = None,
     config_path: Optional[Path] = None,
     audit_path: Optional[Path] = None,
+    metadata: Optional[Dict[str, Any]] = None,
 ) -> FirewallDecision:
     """
     Unified shared chokepoint (R6) across MCP tools, StallBreaker handoffs,
@@ -480,6 +482,7 @@ def evaluate_or_request_approval(
         kind=kind,
         include_preview=include_preview,
         cloud_dispatch=cloud_dispatch,
+        metadata=metadata,
     )
     wait_mode = "mcp_inline" if str(caller_context or "").strip().lower() == "mcp" else "blocking"
     outcome = gate.wait_for_decision(
@@ -489,6 +492,10 @@ def evaluate_or_request_approval(
         abort_check=abort_check,
     )
     if outcome.approved:
+        with gate._lock:
+            rec.consumed = True
+            rec.consumed_at = time.time()
+            gate._write_disk_locked()
         approved_dec = FirewallDecision(
             allowed=True,
             mode=mode,
