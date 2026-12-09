@@ -36,6 +36,9 @@ _NON_OCCLUDING_TITLES = frozenset(
     }
 )
 
+_EXTRA_OVERLAY_TITLES = frozenset({"extraedgeoverlay", "extrahalooverlay"})
+_EXTRA_OVERLAY_CLASSES = frozenset({"extraedgeoverlayclass", "extrahalooverlayclass"})
+
 DEFAULT_BLOCKED_WINDOW_KEYWORDS: Tuple[str, ...] = (
     "1password",
     "bitwarden",
@@ -273,12 +276,43 @@ def _subtract_occluders(
     return remaining
 
 
-def _is_opaque_occluder(title: str, process_name: str) -> bool:
+def _is_transparent_layered_hwnd(hwnd: Optional[int]) -> bool:
+    """Returns True on Windows when an HWND is click-through transparent layered HUD."""
+    if not hwnd or os.name != "nt":
+        return False
+    try:
+        import win32con
+        import win32gui
+
+        ex_style = int(win32gui.GetWindowLong(int(hwnd), win32con.GWL_EXSTYLE))
+        transparent_layered = int(win32con.WS_EX_TRANSPARENT) | int(win32con.WS_EX_LAYERED)
+        return (ex_style & transparent_layered) == transparent_layered
+    except Exception:
+        return False
+
+
+def _is_opaque_occluder(
+    title: str,
+    process_name: str,
+    *,
+    class_name: str = "",
+    process_id: int = 0,
+    hwnd: Optional[int] = None,
+) -> bool:
     t_low = (title or "").strip().lower()
     p_low = (process_name or "").strip().lower()
+    c_low = (class_name or "").strip().lower()
     if p_low in _NON_OCCLUDING_PROCESSES or t_low in _NON_OCCLUDING_TITLES:
         return False
-    if t_low.startswith(("extra indicator", "extra pip")):
+    if (
+        process_id
+        and process_id == os.getpid()
+        and (c_low in _EXTRA_OVERLAY_CLASSES or t_low in _EXTRA_OVERLAY_TITLES)
+    ):
+        return False
+    if c_low in _EXTRA_OVERLAY_CLASSES and "extra" in p_low:
+        return False
+    if _is_transparent_layered_hwnd(hwnd):
         return False
     return True
 
@@ -363,7 +397,13 @@ def redact_screenshot_image(
                         _paint_shield_box(draw, part, label="PROTECTED APP")
                     stats["redacted_regions"] += 1
 
-            if _is_opaque_occluder(w_title, w_proc):
+            if _is_opaque_occluder(
+                w_title,
+                w_proc,
+                class_name=str(getattr(win, "class_name", "") or ""),
+                process_id=int(getattr(win, "process_id", 0) or 0),
+                hwnd=hwnd,
+            ):
                 occluders.append(clamped)
         except Exception:
             continue

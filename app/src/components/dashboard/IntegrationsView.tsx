@@ -57,6 +57,17 @@ export function IntegrationsView({ onNavigateTab: _onNavigateTab }: Integrations
   } | null>(null);
   const [qrLoading, setQrLoading] = useState(false);
   const [qrStatusMsg, setQrStatusMsg] = useState<string | null>(null);
+  const [bridgeStatus, setBridgeStatus] = useState<{
+    linked: boolean;
+    channel: string | null;
+    chat_mask: string;
+    remote_triggers_enabled: boolean;
+  } | null>(null);
+  const [bridgeLinkInfo, setBridgeLinkInfo] = useState<{
+    link_code: string;
+    deep_link: string;
+  } | null>(null);
+  const [bridgeLoading, setBridgeLoading] = useState(false);
 
   useEffect(() => {
     if (!qrSession) return;
@@ -106,6 +117,62 @@ export function IntegrationsView({ onNavigateTab: _onNavigateTab }: Integrations
       if (timerId) clearTimeout(timerId);
     };
   }, [qrSession, initFromSecureStorage, updatePasskey]);
+
+  const handleFetchBridgeStatus = async (authJwt: string) => {
+    try {
+      const res = await fetch("https://extra.yantraos.com/api/bridge/status", {
+        headers: { Authorization: `Bearer ${authJwt}` },
+      });
+      if (res.ok) {
+        const data = await res.json();
+        setBridgeStatus({
+          linked: Boolean(data?.linked),
+          channel: data?.channel || null,
+          chat_mask: String(data?.chat_mask || ""),
+          remote_triggers_enabled: Boolean(data?.remote_triggers_enabled),
+        });
+      }
+    } catch {}
+  };
+
+  useEffect(() => {
+    if (isAuthenticated && token && !isLocalOfflineMode) {
+      void handleFetchBridgeStatus(token);
+    }
+  }, [isAuthenticated, token, isLocalOfflineMode]);
+
+  const handleStartBridgePairing = async () => {
+    if (!token) {
+      openAuthModal();
+      return;
+    }
+    soundEngine.playTick();
+    setBridgeLoading(true);
+    try {
+      const res = await fetch("https://extra.yantraos.com/api/bridge/link", {
+        method: "POST",
+        headers: {
+          Authorization: `Bearer ${token}`,
+          "Content-Type": "application/json",
+        },
+        body: JSON.stringify({ channel: "telegram" }),
+      });
+      const data = await res.json();
+      if (res.ok && data?.link_code) {
+        setBridgeLinkInfo({
+          link_code: String(data.link_code),
+          deep_link: String(data.deep_link || ""),
+        });
+        toast.success("Telegram link code generated");
+      } else {
+        toast.error(data?.message || data?.error || "Could not start Telegram pairing");
+      }
+    } catch {
+      toast.error("Failed to reach Extra Cloud Bridge");
+    } finally {
+      setBridgeLoading(false);
+    }
+  };
 
   const handleStartQrPairing = async () => {
     soundEngine.playTick();
@@ -158,7 +225,7 @@ export function IntegrationsView({ onNavigateTab: _onNavigateTab }: Integrations
     if (success) {
       if (clientId === "chatgpt") {
         try {
-          navigator.clipboard.writeText("https://extra.yantraos.com/sse");
+          void navigator.clipboard.writeText("https://extra.yantraos.com/sse").catch(() => {});
         } catch {}
         toast.success("ChatGPT Desktop / Cloud linked! SSE URL copied to clipboard.");
       } else {
@@ -277,10 +344,16 @@ export function IntegrationsView({ onNavigateTab: _onNavigateTab }: Integrations
       return;
     }
     soundEngine.playTick();
-    navigator.clipboard.writeText(text);
-    setCopiedKey(label);
-    toast.success(label);
-    setTimeout(() => setCopiedKey(null), 2000);
+    void navigator.clipboard
+      .writeText(text)
+      .then(() => {
+        setCopiedKey(label);
+        toast.success(label);
+        setTimeout(() => setCopiedKey(null), 2000);
+      })
+      .catch(() => {
+        toast.error("Clipboard write blocked");
+      });
   };
 
   const handleSyncCloudKeys = async () => {
@@ -420,7 +493,11 @@ export function IntegrationsView({ onNavigateTab: _onNavigateTab }: Integrations
         >
           <Laptop className="size-3.5" />
           <span>Installed Desktop Clients</span>
-          <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-white/20 text-white">
+          <span
+            className={`text-[10px] font-mono px-1.5 py-0.5 rounded ${
+              activeTab === "desktop" ? "bg-white/20 text-white" : "bg-[#f4f5f8] text-[#868c98]"
+            }`}
+          >
             {installedCount}
           </span>
         </button>
@@ -439,7 +516,11 @@ export function IntegrationsView({ onNavigateTab: _onNavigateTab }: Integrations
         >
           <Cloud className="size-3.5" />
           <span>Cloud &amp; Web Platforms</span>
-          <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-[#f4f5f8] text-[#868c98]">
+          <span
+            className={`text-[10px] font-mono px-1.5 py-0.5 rounded ${
+              activeTab === "cloud" ? "bg-white/20 text-white" : "bg-[#f4f5f8] text-[#868c98]"
+            }`}
+          >
             ChatGPT · Claude
           </span>
         </button>
@@ -454,6 +535,7 @@ export function IntegrationsView({ onNavigateTab: _onNavigateTab }: Integrations
             </span>
             {installedCount > connectedCount && (
               <button
+                type="button"
                 onClick={handleConnectAll}
                 disabled={isConfiguringAll}
                 className="text-xs font-medium text-[#1677ff] hover:text-[#0958d9] transition-colors cursor-pointer flex items-center gap-1"
@@ -489,7 +571,7 @@ export function IntegrationsView({ onNavigateTab: _onNavigateTab }: Integrations
                         <div className="flex items-center gap-1.5">
                           <h4 className="text-xs font-semibold text-[#1a1a1c] truncate">{client.name}</h4>
                           {client.is_installed && (
-                            <span className="text-[10px] font-mono text-[#0e8345] bg-[#ebf7ee] px-1 py-0.2 rounded border border-[#c3e6cd]">
+                            <span className="text-[10px] font-mono text-[#0e8345] bg-[#ebf7ee] px-1 py-0.5 rounded border border-[#c3e6cd]">
                               Detected
                             </span>
                           )}
@@ -673,7 +755,7 @@ export function IntegrationsView({ onNavigateTab: _onNavigateTab }: Integrations
             </div>
           </div>
 
-          <div className="grid grid-cols-3 gap-2.5" role="tablist" aria-label="Cloud platform">
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5" role="tablist" aria-label="Cloud platform">
             <button
               type="button"
               role="tab"
@@ -857,10 +939,10 @@ export function IntegrationsView({ onNavigateTab: _onNavigateTab }: Integrations
                 <span className="size-5 rounded-full bg-[#f0f2f6] text-[#1a1a1c] font-bold text-[10px] flex items-center justify-center shrink-0 mt-0.5" aria-hidden="true">
                   2
                 </span>
-                <div className="flex-1">
+                <div className="flex-1 min-w-0">
                   <p className="font-medium text-[#1a1a1c]">HTTPS SSE Endpoint</p>
-                  <div className="mt-1 flex items-center gap-2">
-                    <code className="px-2 py-1 rounded bg-[#f8f9fb] border border-[#dfe4eb] font-mono text-[11px] tabular-nums text-[#1a1a1c] flex-1">
+                  <div className="mt-1 flex items-center gap-2 min-w-0">
+                    <code className="px-2 py-1 rounded bg-[#f8f9fb] border border-[#dfe4eb] font-mono text-[11px] tabular-nums text-[#1a1a1c] flex-1 min-w-0 truncate">
                       https://extra.yantraos.com/sse
                     </code>
                     <button
@@ -879,10 +961,10 @@ export function IntegrationsView({ onNavigateTab: _onNavigateTab }: Integrations
                 <span className="size-5 rounded-full bg-[#f0f2f6] text-[#1a1a1c] font-bold text-[10px] flex items-center justify-center shrink-0 mt-0.5" aria-hidden="true">
                   3
                 </span>
-                <div className="flex-1">
+                <div className="flex-1 min-w-0">
                   <p className="font-medium text-[#1a1a1c]">Passkey Authentication Header</p>
-                  <div className="mt-1 flex items-center gap-2">
-                    <code className="px-2 py-1 rounded bg-[#f8f9fb] border border-[#dfe4eb] font-mono text-[11px] tabular-nums text-[#1a1a1c] flex-1 truncate">
+                  <div className="mt-1 flex items-center gap-2 min-w-0">
+                    <code className="px-2 py-1 rounded bg-[#f8f9fb] border border-[#dfe4eb] font-mono text-[11px] tabular-nums text-[#1a1a1c] flex-1 min-w-0 truncate">
                       {hasCloudKey ? `X-Extra-Passkey: ${relayPasskey}` : "Sign in and sync keys to reveal the passkey"}
                     </code>
                     <button
@@ -1005,6 +1087,94 @@ export function IntegrationsView({ onNavigateTab: _onNavigateTab }: Integrations
             {qrStatusMsg && (
               <div className="text-xs font-medium text-[#1677ff]">{qrStatusMsg}</div>
             )}
+          </div>
+
+          {/* Mobile & Messaging Bridge (Telegram / ntfy) */}
+          <div className="rounded-xl border border-[#dfe4eb] bg-white p-5 shadow-2xs space-y-4">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-[#eceff4] pb-3">
+              <div>
+                <h4 className="text-xs font-semibold text-[#1a1a1c]">Mobile &amp; Messaging Bridge</h4>
+                <p className="text-[11px] text-[#525866] mt-0.5">
+                  Receive 1-tap Telegram or ntfy approval prompts, solve CAPTCHA handoffs from your phone, and trigger saved $0 workflows remotely.
+                </p>
+              </div>
+              <div className="flex items-center gap-2 shrink-0">
+                {isAuthenticated && token && !isLocalOfflineMode ? (
+                  bridgeStatus?.linked ? (
+                    <span className="px-2.5 py-1 rounded-md bg-[#edfcf2] border border-[#bbf0cf] text-[#0e8345] font-mono text-[11px]">
+                      {bridgeStatus.channel?.toUpperCase()} · {bridgeStatus.chat_mask}
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      disabled={bridgeLoading}
+                      onClick={() => void handleStartBridgePairing()}
+                      className="px-3 py-1 rounded-md bg-[#1677ff] hover:bg-[#0958d9] text-white text-xs font-medium cursor-pointer disabled:opacity-60"
+                    >
+                      {bridgeLoading ? "Preparing..." : "Pair Telegram Bot"}
+                    </button>
+                  )
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => openAuthModal()}
+                    className="px-3 py-1 rounded-md border border-[#dfe4eb] bg-[#f8f9fb] hover:bg-white text-xs font-medium text-[#1a1a1c] cursor-pointer"
+                  >
+                    Connect Cloud to Pair
+                  </button>
+                )}
+              </div>
+            </div>
+
+            {bridgeLinkInfo && !bridgeStatus?.linked && (
+              <div className="flex flex-col sm:flex-row sm:items-center gap-4 p-3 rounded-lg bg-[#f8f9fb] border border-[#dfe4eb]">
+                {bridgeLinkInfo.deep_link && (
+                  <div className="p-2 rounded-lg bg-white border border-[#dfe4eb] shrink-0">
+                    <QRCodeSVG value={bridgeLinkInfo.deep_link} size={112} level="M" />
+                  </div>
+                )}
+                <div className="space-y-1.5 text-xs min-w-0">
+                  <div className="flex items-center gap-2">
+                    <span className="text-[#525866]">Command:</span>
+                    <code className="font-mono font-semibold text-[#1677ff]">
+                      /start {bridgeLinkInfo.link_code}
+                    </code>
+                  </div>
+                  <p className="text-[11px] text-[#525866]">
+                    Scan with your phone or open Telegram and tap Start, then press Refresh below.
+                  </p>
+                  <div className="flex items-center gap-2">
+                    {bridgeLinkInfo.deep_link && (
+                      <button
+                        type="button"
+                        onClick={() => void extraDataService.openBrowserUrl(bridgeLinkInfo.deep_link)}
+                        className="px-2.5 py-1 rounded bg-[#1677ff] hover:bg-[#0958d9] text-white text-[11px] font-medium cursor-pointer"
+                      >
+                        Open Telegram
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => token && void handleFetchBridgeStatus(token)}
+                      className="px-2.5 py-1 rounded border border-[#dfe4eb] bg-white hover:bg-[#eceff4] text-[11px] font-medium text-[#1a1a1c] cursor-pointer"
+                    >
+                      Refresh Status
+                    </button>
+                  </div>
+                </div>
+              </div>
+            )}
+
+            <div className="flex items-center justify-between text-[11px] text-[#525866]">
+              <span>Manage ntfy endpoints, Pro workflow permissions, and live approvals on your Portal.</span>
+              <button
+                type="button"
+                onClick={() => void extraDataService.openBrowserUrl("https://extra.yantraos.com/dashboard/")}
+                className="font-medium text-[#1677ff] hover:underline cursor-pointer shrink-0 ml-2"
+              >
+                Open Web Portal ↗
+              </button>
+            </div>
           </div>
         </div>
       )}

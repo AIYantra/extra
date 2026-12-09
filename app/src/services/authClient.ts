@@ -449,12 +449,26 @@ class AuthClient {
         ...(isLocalMode !== undefined ? { is_local_mode: isLocalMode } : {}),
       };
 
-      const res = await fetch(`${this.localBase}/api/config/sync`, {
+      let res = await fetch(`${this.localBase}/api/config/sync`, {
         method: "POST",
         headers,
         body: JSON.stringify(bodyPayload),
         signal: controller.signal,
       });
+      if (res.status === 401) {
+        this.loopbackSessionToken = null;
+        const freshToken = await this.getLoopbackSessionToken();
+        const retryHeaders: Record<string, string> = { "Content-Type": "application/json" };
+        if (freshToken) {
+          retryHeaders["Authorization"] = `Bearer ${freshToken}`;
+        }
+        res = await fetch(`${this.localBase}/api/config/sync`, {
+          method: "POST",
+          headers: retryHeaders,
+          body: JSON.stringify(bodyPayload),
+          signal: controller.signal,
+        });
+      }
 
       clearTimeout(timer);
       return res.ok;

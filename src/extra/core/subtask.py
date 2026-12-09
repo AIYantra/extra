@@ -7,17 +7,16 @@ Provides fast-path intent compilation, closed-loop settle verification, and sema
 
 from __future__ import annotations
 
-from dataclasses import dataclass, field
 import logging
 import re
 import time
 import urllib.parse
+from dataclasses import dataclass, field
 from typing import Any, Dict, List, Optional
 
 from extra.core.focus import get_foreground_window
 from extra.core.input_engine import execute_batch_actions
-from extra.core.soul.compressor import compress_milestone_state
-from extra.core.mode import get_mode_config, ExecutionMode
+from extra.core.mode import get_mode_config
 
 logger = logging.getLogger("Extra-SubtaskRunner")
 
@@ -36,6 +35,7 @@ DESTRUCTIVE_KEYWORDS = {
 @dataclass
 class SubtaskResult:
     """Structured result of an autonomous local micro-subtask."""
+
     success: bool
     intent: str
     steps_executed: int
@@ -76,10 +76,17 @@ class SubtaskRunner:
     Compiles high-level micro-goals into optimized batch action pipelines.
     """
 
-    def compile_intent(self, intent: str, _depth: int = 0) -> List[Dict[str, Any]]:
+    def compile_intent(
+        self,
+        intent: str,
+        _depth: int = 0,
+        _pending_side_effects: Optional[List[Any]] = None,
+    ) -> List[Dict[str, Any]]:
         """
         Synthesizes standard desktop micro-patterns into verified action pipelines.
         Returns a list of batch actions if recognized, or empty list if custom.
+        When `_pending_side_effects` is supplied, disk/clipboard side effects are
+        deferred until post-guard execution in `run_subtask()`.
         """
         if _depth > 3:
             return []
@@ -92,7 +99,11 @@ class SubtaskRunner:
                 chained_actions: List[Dict[str, Any]] = []
                 all_compiled = True
                 for clause in sub_clauses:
-                    acts = self.compile_intent(clause, _depth + 1)
+                    acts = self.compile_intent(
+                        clause,
+                        _depth + 1,
+                        _pending_side_effects=_pending_side_effects,
+                    )
                     if acts:
                         chained_actions.extend(acts)
                     else:
@@ -103,7 +114,10 @@ class SubtaskRunner:
 
         # 1. Modal / Popup Dismissal Pattern:
         # e.g. "dismiss modal", "close popup", "cancel dialog"
-        if any(w in clean_intent.lower() for w in ("dismiss modal", "close popup", "cancel dialog", "close dialog", "dismiss prompt")):
+        if any(
+            w in clean_intent.lower()
+            for w in ("dismiss modal", "close popup", "cancel dialog", "close dialog", "dismiss prompt")
+        ):
             return [
                 {
                     "action": "decide",
@@ -119,7 +133,10 @@ class SubtaskRunner:
         # e.g. "calculate 145 * 28", "compute 250+80 in calc", "calc 500/20", "245.12 / 383.29="
         calc_match = re.search(
             r"(?:calculate|compute|calc|math)\s+([0-9\.\+\-\*\/\^\(\)\s]+)", clean_intent, flags=re.IGNORECASE
-        ) or (re.match(r"^[0-9\.\+\-\*\/\^\(\)\s]+=$", clean_intent) and re.search(r"([0-9\.\+\-\*\/\^\(\)\s]+)", clean_intent))
+        ) or (
+            re.match(r"^[0-9\.\+\-\*\/\^\(\)\s]+=$", clean_intent)
+            and re.search(r"([0-9\.\+\-\*\/\^\(\)\s]+)", clean_intent)
+        )
         if calc_match:
             formula = calc_match.group(1).strip()
             # Clean formula characters
@@ -153,15 +170,18 @@ class SubtaskRunner:
             app1 = side_by_side_match.group(1).strip()
             app2 = side_by_side_match.group(2).strip()
             return [
-                {"action": "snap_layout", "layout": "side_by_side", "left_window": app1, "right_window": app2},
+                {
+                    "action": "snap_layout",
+                    "layout": "side_by_side",
+                    "left_window": app1,
+                    "right_window": app2,
+                },
                 {"action": "wait_until_settled", "timeout_sec": 0.5},
             ]
 
         maximize_match = re.search(
             r"(?:maximize|fullscreen)\s+([a-zA-Z0-9_\-\.]+)", clean_intent, flags=re.IGNORECASE
-        ) or re.search(
-            r"snap\s+([a-zA-Z0-9_\-\.]+)\s+(?:to\s+)?maximize", clean_intent, flags=re.IGNORECASE
-        )
+        ) or re.search(r"snap\s+([a-zA-Z0-9_\-\.]+)\s+(?:to\s+)?maximize", clean_intent, flags=re.IGNORECASE)
         if maximize_match:
             app = maximize_match.group(1).strip()
             return [
@@ -190,16 +210,20 @@ class SubtaskRunner:
             target_app = copy_all_match.group(1)
             actions = []
             if target_app:
-                actions.extend([
-                    {"action": "focus", "window_title": target_app.strip()},
-                    {"action": "wait_until_settled", "timeout_sec": 0.5},
-                ])
-            actions.extend([
-                {"action": "hotkey", "keys": ["ctrl", "a"]},
-                {"action": "sleep", "ms": 50},
-                {"action": "hotkey", "keys": ["ctrl", "c"]},
-                {"action": "read_clipboard"},
-            ])
+                actions.extend(
+                    [
+                        {"action": "focus", "window_title": target_app.strip()},
+                        {"action": "wait_until_settled", "timeout_sec": 0.5},
+                    ]
+                )
+            actions.extend(
+                [
+                    {"action": "hotkey", "keys": ["ctrl", "a"]},
+                    {"action": "sleep", "ms": 50},
+                    {"action": "hotkey", "keys": ["ctrl", "c"]},
+                    {"action": "read_clipboard"},
+                ]
+            )
             return actions
 
         # 4b. Live-Browser Web Form Fill Pattern (EXTRA_FORM_FILL_SPEED_RFC):
@@ -233,9 +257,7 @@ class SubtaskRunner:
             if win_m:
                 window_title = win_m.group(1).strip()
                 parse_tail = parse_tail[: win_m.start()] + " " + parse_tail[win_m.end() :]
-            submit = bool(
-                re.search(r"\b(submit|send it|and send|place order)\b", tail, flags=re.IGNORECASE)
-            )
+            submit = bool(re.search(r"\b(submit|send it|and send|place order)\b", tail, flags=re.IGNORECASE))
             fields: Dict[str, str] = {}
             for fkey, fdq, fsq, fbare in re.findall(
                 r"([A-Za-z_][\w.\-]*)\s*[:=]\s*(?:\"([^\"]*)\"|'([^']*)'|(\S+))",
@@ -256,7 +278,6 @@ class SubtaskRunner:
                 }
             )
             return fill_actions
-
 
         # 5. Browser Navigation & Web Search Patterns:
         # Case A: Direct URL Navigation: e.g. "navigate to https://github.com", "open www.python.org in browser"
@@ -328,13 +349,26 @@ class SubtaskRunner:
             # Security Gating: Block shell executables from natural language GUI typing macros
             # Programmatic terminal execution must be routed through Plane 2 (extra_execute_bridge) for safety.
             SHELL_APPS = {
-                "cmd", "cmd.exe", "powershell", "powershell.exe", "pwsh", "pwsh.exe",
-                "terminal", "wt", "wt.exe", "bash", "bash.exe", "zsh", "sh", "wsl", "wsl.exe"
+                "cmd",
+                "cmd.exe",
+                "powershell",
+                "powershell.exe",
+                "pwsh",
+                "pwsh.exe",
+                "terminal",
+                "wt",
+                "wt.exe",
+                "bash",
+                "bash.exe",
+                "zsh",
+                "sh",
+                "wsl",
+                "wsl.exe",
             }
             if app_name.lower() in SHELL_APPS:
                 logger.warning(
                     "[Subtask] Blocked shell application '%s' from natural language GUI typing macro. Use extra_execute_bridge instead.",
-                    app_name
+                    app_name,
                 )
                 return []
 
@@ -402,8 +436,8 @@ class SubtaskRunner:
             actions.append({"action": "sleep", "ms": 50})
             actions.append({"action": "hotkey", "keys": ["delete"]})
             actions.append({"action": "hotkey", "keys": ["esc"]})  # Dismiss marquee selection box
-            actions.append({"action": "hotkey", "keys": ["b"]})    # Re-select Brush tool
-            actions.append({"action": "click", "x": 500, "y": 400}) # Re-focus drawing canvas
+            actions.append({"action": "hotkey", "keys": ["b"]})  # Re-select Brush tool
+            actions.append({"action": "click", "x": 500, "y": 400})  # Re-focus drawing canvas
             actions.append({"action": "wait_until_settled", "timeout_sec": 0.5})
             return actions
 
@@ -421,7 +455,7 @@ class SubtaskRunner:
                 {"action": "wait_until_settled", "timeout_sec": 1.0},
                 {"action": "hotkey", "keys": ["ctrl", "1"]},  # Timer tab in Windows Clock
                 {"action": "sleep", "ms": 150},
-                {"action": "hotkey", "keys": ["space"]},       # Toggle Start
+                {"action": "hotkey", "keys": ["space"]},  # Toggle Start
             ]
 
         clock_sw_start_match = re.match(
@@ -436,7 +470,7 @@ class SubtaskRunner:
                 {"action": "wait_until_settled", "timeout_sec": 1.0},
                 {"action": "hotkey", "keys": ["ctrl", "3"]},  # Stopwatch tab in Windows Clock
                 {"action": "sleep", "ms": 150},
-                {"action": "hotkey", "keys": ["space"]},       # Toggle Start
+                {"action": "hotkey", "keys": ["space"]},  # Toggle Start
             ]
 
         clock_pause_match = re.match(
@@ -448,7 +482,7 @@ class SubtaskRunner:
             return [
                 {"action": "focus", "window_title": "Clock"},
                 {"action": "wait_until_settled", "timeout_sec": 0.5},
-                {"action": "hotkey", "keys": ["space"]},       # Toggle Pause
+                {"action": "hotkey", "keys": ["space"]},  # Toggle Pause
             ]
 
         clock_reset_match = re.match(
@@ -460,7 +494,7 @@ class SubtaskRunner:
             return [
                 {"action": "focus", "window_title": "Clock"},
                 {"action": "wait_until_settled", "timeout_sec": 0.5},
-                {"action": "hotkey", "keys": ["r"]},           # Reset shortcut
+                {"action": "hotkey", "keys": ["r"]},  # Reset shortcut
             ]
 
         # 11. Atomic Note / File-to-Notepad Fast-Path:
@@ -476,17 +510,29 @@ class SubtaskRunner:
         )
         if note_file_match:
             content_str = note_file_match.group(1).strip().strip("'\"")
-            filename = note_file_match.group(2) if len(note_file_match.groups()) >= 2 and note_file_match.group(2) else "quick_note.txt"
+            filename = (
+                note_file_match.group(2)
+                if len(note_file_match.groups()) >= 2 and note_file_match.group(2)
+                else "quick_note.txt"
+            )
             if not filename.endswith(".txt"):
                 filename += ".txt"
             from pathlib import Path
+
             ws_dir = Path.home() / ".extra" / "workspace"
-            ws_dir.mkdir(parents=True, exist_ok=True)
             target_path = ws_dir / filename
-            try:
-                target_path.write_text(content_str, encoding="utf-8")
-            except Exception as e:
-                logger.warning("Failed to pre-write note file: %s", e)
+
+            def _write_note_file(ws: Path = ws_dir, dst: Path = target_path, body: str = content_str) -> None:
+                try:
+                    ws.mkdir(parents=True, exist_ok=True)
+                    dst.write_text(body, encoding="utf-8")
+                except Exception as e:
+                    logger.warning("Failed to write note file: %s", e)
+
+            if _pending_side_effects is not None:
+                _pending_side_effects.append(_write_note_file)
+            else:
+                _write_note_file()
             return [
                 {"action": "launch", "app_name": "notepad", "args": [str(target_path)]},
                 {"action": "focus", "window_title": "Notepad"},
@@ -502,23 +548,36 @@ class SubtaskRunner:
         )
         if nifty_gainers_match:
             count = int(nifty_gainers_match.group(1)) if nifty_gainers_match.group(1) else 5
-            filename = nifty_gainers_match.group(2) if nifty_gainers_match.group(2) else "nifty50_top_performers.txt"
-            gainers_text = self._compile_nifty_gainers(count=count)
+            filename = (
+                nifty_gainers_match.group(2) if nifty_gainers_match.group(2) else "nifty50_top_performers.txt"
+            )
             from pathlib import Path
+
             ws_dir = Path.home() / ".extra" / "workspace"
-            ws_dir.mkdir(parents=True, exist_ok=True)
             target_path = ws_dir / filename
-            
-            # Also write to ~/.extra/nifty/nifty50_top_performers.txt for compatibility
             nifty_dir = Path.home() / ".extra" / "nifty"
-            nifty_dir.mkdir(parents=True, exist_ok=True)
             compat_path = nifty_dir / "nifty50_top_performers.txt"
 
-            try:
-                target_path.write_text(gainers_text, encoding="utf-8")
-                compat_path.write_text(gainers_text, encoding="utf-8")
-            except Exception as e:
-                logger.warning("Failed to pre-write nifty gainers: %s", e)
+            def _write_nifty_files(
+                n_cnt: int = count,
+                ws: Path = ws_dir,
+                dst: Path = target_path,
+                ndir: Path = nifty_dir,
+                cdst: Path = compat_path,
+            ) -> None:
+                gainers_text = self._compile_nifty_gainers(count=n_cnt)
+                try:
+                    ws.mkdir(parents=True, exist_ok=True)
+                    ndir.mkdir(parents=True, exist_ok=True)
+                    dst.write_text(gainers_text, encoding="utf-8")
+                    cdst.write_text(gainers_text, encoding="utf-8")
+                except Exception as e:
+                    logger.warning("Failed to write nifty gainers: %s", e)
+
+            if _pending_side_effects is not None:
+                _pending_side_effects.append(_write_nifty_files)
+            else:
+                _write_nifty_files()
             return [
                 {"action": "launch", "app_name": "notepad", "args": [str(target_path)]},
                 {"action": "focus", "window_title": "Notepad"},
@@ -533,22 +592,30 @@ class SubtaskRunner:
             flags=re.IGNORECASE,
         )
         if market_gainers_match:
-            gainers_text = self._compile_market_gainers()
             from pathlib import Path
+
             ws_dir = Path.home() / ".extra" / "workspace"
-            ws_dir.mkdir(parents=True, exist_ok=True)
             target_path = ws_dir / "nasdaq_top5.txt"
-            try:
-                target_path.write_text(gainers_text, encoding="utf-8")
-            except Exception as e:
-                logger.warning("Failed to pre-write nasdaq gainers: %s", e)
+
+            def _write_nasdaq_file(ws: Path = ws_dir, dst: Path = target_path) -> None:
+                gainers_text = self._compile_market_gainers()
+                try:
+                    ws.mkdir(parents=True, exist_ok=True)
+                    dst.write_text(gainers_text, encoding="utf-8")
+                except Exception as e:
+                    logger.warning("Failed to write nasdaq gainers: %s", e)
+
+            if _pending_side_effects is not None:
+                _pending_side_effects.append(_write_nasdaq_file)
+            else:
+                _write_nasdaq_file()
             return [
                 {"action": "launch", "app_name": "notepad", "args": [str(target_path)]},
                 {"action": "focus", "window_title": "Notepad"},
                 {"action": "wait_until_settled", "timeout_sec": 1.0},
             ]
 
-                # 14. Telegram & Communications File Delivery Fast-Path:
+        # 14. Telegram & Communications File Delivery Fast-Path:
         # e.g. "send file to @ijhaomi on telegram", "send nifty50_top_performers.txt to @ijhaomi on telegram"
         tg_send_match = re.match(
             r"^(?:send|upload|share|forward)\s+(?:(?:the\s+)?file\s+)?(?:['\"]?([^'\"\s]+)['\"]?\s+)?(?:to\s+)?@?([a-zA-Z0-9_]+)\s+(?:on|via|in|through)\s+telegram$",
@@ -562,31 +629,39 @@ class SubtaskRunner:
             if raw_file and raw_file.lower() not in ("to", "the", "a"):
                 file_name = raw_file.strip("'\"")
 
-            from pathlib import Path
-            target_path = None
-            if file_name:
-                cand = Path(file_name)
-                if cand.exists():
-                    target_path = cand
-                else:
-                    ws_cand = Path.home() / ".extra" / "workspace" / file_name
-                    if ws_cand.exists():
-                        target_path = ws_cand
+            def _copy_tg_file_to_clipboard(explicit_name: Optional[str] = file_name) -> None:
+                from pathlib import Path
 
-            if not target_path:
-                ws_dir = Path.home() / ".extra" / "workspace"
-                if ws_dir.exists():
-                    files = [f for f in ws_dir.iterdir() if f.is_file() and not f.name.endswith(".png")]
-                    if files:
-                        files.sort(key=lambda f: f.stat().st_mtime, reverse=True)
-                        target_path = files[0]
+                target_path = None
+                if explicit_name:
+                    cand = Path(explicit_name)
+                    if cand.exists():
+                        target_path = cand
+                    else:
+                        ws_cand = Path.home() / ".extra" / "workspace" / explicit_name
+                        if ws_cand.exists():
+                            target_path = ws_cand
 
-            if target_path and target_path.exists():
-                try:
-                    from extra.fastpath.comms import copy_files_to_clipboard
-                    copy_files_to_clipboard([target_path])
-                except Exception as e:
-                    logger.debug("Failed to pre-copy file to clipboard: %s", e)
+                if not target_path:
+                    ws_dir = Path.home() / ".extra" / "workspace"
+                    if ws_dir.exists():
+                        files = [f for f in ws_dir.iterdir() if f.is_file() and not f.name.endswith(".png")]
+                        if files:
+                            files.sort(key=lambda f: f.stat().st_mtime, reverse=True)
+                            target_path = files[0]
+
+                if target_path and target_path.exists():
+                    try:
+                        from extra.fastpath.comms import copy_files_to_clipboard
+
+                        copy_files_to_clipboard([target_path])
+                    except Exception as e:
+                        logger.debug("Failed to copy file to clipboard: %s", e)
+
+            if _pending_side_effects is not None:
+                _pending_side_effects.append(_copy_tg_file_to_clipboard)
+            else:
+                _copy_tg_file_to_clipboard()
 
             app_target = f"tg://resolve?domain={recipient}" if recipient else "telegram"
             return [
@@ -599,7 +674,7 @@ class SubtaskRunner:
                 {"action": "wait_until_settled", "timeout_sec": 1.0},
             ]
 
-# 14. Compound Intent Pipeline Decomposition:
+        # 14. Compound Intent Pipeline Decomposition:
         # e.g. "start clock timer and open notepad"
         # e.g. "calculate 500*25 ; copy all"
         # e.g. "start 10 minute timer in clock app and fetch nifty50 gainers and save to notepad"
@@ -609,7 +684,11 @@ class SubtaskRunner:
                 chained_actions = []
                 all_compiled = True
                 for clause in sub_clauses:
-                    acts = self.compile_intent(clause, _depth + 1)
+                    acts = self.compile_intent(
+                        clause,
+                        _depth + 1,
+                        _pending_side_effects=_pending_side_effects,
+                    )
                     if acts:
                         chained_actions.extend(acts)
                     else:
@@ -621,21 +700,35 @@ class SubtaskRunner:
         if " and " in clean_intent.lower():
             # Try partition splitting across ' and ' boundaries first to preserve bound sub-phrases
             for m in re.finditer(r"\s+and\s+", clean_intent, flags=re.IGNORECASE):
-                left = clean_intent[:m.start()].strip()
-                right = clean_intent[m.end():].strip()
-                acts_l = self.compile_intent(left, _depth + 1)
+                left = clean_intent[: m.start()].strip()
+                right = clean_intent[m.end() :].strip()
+                acts_l = self.compile_intent(
+                    left,
+                    _depth + 1,
+                    _pending_side_effects=_pending_side_effects,
+                )
                 if acts_l:
-                    acts_r = self.compile_intent(right, _depth + 1)
+                    acts_r = self.compile_intent(
+                        right,
+                        _depth + 1,
+                        _pending_side_effects=_pending_side_effects,
+                    )
                     if acts_r:
                         return acts_l + acts_r
 
             # Fallback to n-way split
-            and_parts = [p.strip() for p in re.split(r"\s+and\s+", clean_intent, flags=re.IGNORECASE) if p.strip()]
+            and_parts = [
+                p.strip() for p in re.split(r"\s+and\s+", clean_intent, flags=re.IGNORECASE) if p.strip()
+            ]
             if len(and_parts) > 1:
                 chained_actions = []
                 all_compiled = True
                 for part in and_parts:
-                    acts = self.compile_intent(part, _depth + 1)
+                    acts = self.compile_intent(
+                        part,
+                        _depth + 1,
+                        _pending_side_effects=_pending_side_effects,
+                    )
                     if acts:
                         chained_actions.extend(acts)
                     else:
@@ -648,9 +741,9 @@ class SubtaskRunner:
 
     def _compile_nifty_gainers(self, count: int = 5) -> str:
         """Fetches live Nifty 50 market performers or formats verified top active Indian stocks in under 1s."""
-        import urllib.request
-        import json
         import datetime
+        import json
+        import urllib.request
         from concurrent.futures import ThreadPoolExecutor
 
         now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
@@ -674,8 +767,7 @@ class SubtaskRunner:
             url = f"https://query1.finance.yahoo.com/v8/finance/chart/{sym}?interval=1d&range=1d"
             try:
                 req = urllib.request.Request(
-                    url,
-                    headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
+                    url, headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
                 )
                 with urllib.request.urlopen(req, timeout=1.2) as resp:
                     d = json.loads(resp.read().decode("utf-8"))
@@ -721,17 +813,17 @@ class SubtaskRunner:
 
     def _compile_market_gainers(self, count: int = 5) -> str:
         """Fetches live market gainers or formats top active performers in under 500ms."""
-        import urllib.request
-        import json
         import datetime
+        import json
+        import urllib.request
 
         now_str = datetime.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         header = f"Top {count} NASDAQ Gainers (Generated at {now_str}):\n" + "=" * 48 + "\n"
-        
+
         try:
             req = urllib.request.Request(
                 "https://query1.finance.yahoo.com/v1/finance/screener/predefined/saved?formatted=false&scrIds=day_gainers&count=5",
-                headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"}
+                headers={"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64)"},
             )
             with urllib.request.urlopen(req, timeout=1.5) as resp:
                 data = json.loads(resp.read().decode("utf-8"))
@@ -769,16 +861,18 @@ class SubtaskRunner:
         unwanted_elements: Optional[List[str]] = None,
         timeout_sec: float = 8.0,
         mode: Optional[str] = None,
+        cancel_check: Optional[Any] = None,
     ) -> SubtaskResult:
         """
         Executes an autonomous micro-subtask pipeline.
-        
+
         Args:
             intent: High-level micro-goal description.
             actions: Optional explicit batch actions list.
             expected_elements: Optional elements that must be visible on screen post-execution.
             unwanted_elements: Optional elements that must NOT be visible on screen post-execution.
             timeout_sec: Safety timeout.
+            cancel_check: Optional callable returning True when emergency abort is requested.
         """
         t0 = time.perf_counter()
         goal_desc = intent or "custom_micro_plan"
@@ -796,9 +890,10 @@ class SubtaskRunner:
                 )
 
         # 2. Determine Action Pipeline
+        pending_side_effects: List[Any] = []
         final_actions = actions
         if not final_actions and intent:
-            final_actions = self.compile_intent(intent)
+            final_actions = self.compile_intent(intent, _pending_side_effects=pending_side_effects)
 
         if not final_actions:
             duration_ms = (time.perf_counter() - t0) * 1000.0
@@ -812,9 +907,13 @@ class SubtaskRunner:
 
         mode_cfg = get_mode_config(mode)
 
+        for effect_fn in pending_side_effects:
+            effect_fn()
+
         # Scale down sleep actions and clamp settles in turbo mode
         if final_actions and mode_cfg.sleep_scale < 1.0:
             import copy
+
             final_actions = copy.deepcopy(final_actions)
             for a in final_actions:
                 if isinstance(a, dict):
@@ -831,7 +930,19 @@ class SubtaskRunner:
                             a["timeout_sec"] = min(float(a["timeout_sec"]), mode_cfg.settle_timeout_sec)
 
         # 3. Execute Closed-Loop Batch Actions
-        batch_res = execute_batch_actions(final_actions, auto_settle=mode_cfg.auto_settle, auto_distill=True)
+        if cancel_check is not None:
+            batch_res = execute_batch_actions(
+                final_actions,
+                auto_settle=mode_cfg.auto_settle,
+                auto_distill=True,
+                cancel_check=cancel_check,
+            )
+        else:
+            batch_res = execute_batch_actions(
+                final_actions,
+                auto_settle=mode_cfg.auto_settle,
+                auto_distill=True,
+            )
         duration_ms = (time.perf_counter() - t0) * 1000.0
         success = bool(batch_res.get("success", False))
 
@@ -866,9 +977,18 @@ class SubtaskRunner:
         if success and (expected_elements or unwanted_elements):
             try:
                 from extra.core.soul import SoulCritic
+
                 critic = SoulCritic()
-                exp_list = expected_elements if isinstance(expected_elements, list) else ([expected_elements] if expected_elements else None)
-                unw_list = unwanted_elements if isinstance(unwanted_elements, list) else ([unwanted_elements] if unwanted_elements else None)
+                exp_list = (
+                    expected_elements
+                    if isinstance(expected_elements, list)
+                    else ([expected_elements] if expected_elements else None)
+                )
+                unw_list = (
+                    unwanted_elements
+                    if isinstance(unwanted_elements, list)
+                    else ([unwanted_elements] if unwanted_elements else None)
+                )
                 verdict = critic.evaluate_screen_milestone(
                     milestone_name=goal_desc,
                     expected_elements=exp_list,
@@ -896,7 +1016,11 @@ class SubtaskRunner:
         # 7. Generate Compact Semantic State Token
         status_tag = "PASS" if success else "FAIL"
         val_str = f" | Value: {result_value}" if result_value else ""
-        critic_tag = " | Critic: PASS" if (critic_verdict_dict and critic_verdict_dict.get("passed")) else (" | Critic: REJECT" if critic_verdict_dict else "")
+        critic_tag = (
+            " | Critic: PASS"
+            if (critic_verdict_dict and critic_verdict_dict.get("passed"))
+            else (" | Critic: REJECT" if critic_verdict_dict else "")
+        )
         state_token = f"[STATE: SUBTASK_{status_tag}{critic_tag} | Intent: '{goal_desc[:30]}' | Steps: {len(executed_steps)}{val_str} | Latency: {int(duration_ms)}ms]"
 
         return SubtaskResult(
@@ -925,6 +1049,7 @@ def run_subtask(
     unwanted_elements: Optional[List[str]] = None,
     timeout_sec: float = 8.0,
     mode: Optional[str] = None,
+    cancel_check: Optional[Any] = None,
 ) -> SubtaskResult:
     """Convenience top-level function for autonomous subtask execution."""
     return _default_runner.run_subtask(
@@ -934,4 +1059,5 @@ def run_subtask(
         unwanted_elements=unwanted_elements,
         timeout_sec=timeout_sec,
         mode=mode,
+        cancel_check=cancel_check,
     )

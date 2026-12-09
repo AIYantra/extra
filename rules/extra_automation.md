@@ -72,7 +72,7 @@ Whenever automating Windows desktop applications or executing computer use:
     Verifies cryptographic provenance and physical lineage of deliverables.
   - `extra_verify_state`: `call_mcp_tool(ServerName="extra", ToolName="extra_verify_state", Arguments={"window_title": "<title>", "claims": {...}, "expected_tabs": <int>, "expected_slides": <int>, "min_words": <int>})`
     Decoupled ground-truth state auditor directly inspecting DOM and accessibility trees to prevent epistemic drift.
-  - `extra_child_session_status`: `call_mcp_tool(ServerName="extra", ToolName="extra_child_session_status", Arguments={"action": "list"|"status", "session_id": "..."})`
+  - `extra_child_session_status`: `call_mcp_tool(ServerName="extra", ToolName="extra_child_session_status", Arguments={})`
     Monitors background child worker sessions and health telemetry.
   - `extra_translate_screen`: `call_mcp_tool(ServerName="extra", ToolName="extra_translate_screen", Arguments={"x": <int>, "y": <int>})`
     Translates visual screen coordinates across DPI virtual desk scaling.

@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Search, Terminal, X, Sparkles, Filter } from "lucide-react";
 import {
   type KuzuGraphData,
@@ -29,6 +29,14 @@ export function KuzuQueryBar({
     latencyMs: number;
     matchCount: number;
   } | null>(null);
+  const recallSeqRef = useRef(0);
+  const debounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (debounceRef.current) clearTimeout(debounceRef.current);
+    };
+  }, []);
 
   // Suggested Natural Language Recall Queries
   const RECALL_SUGGESTIONS = [
@@ -77,12 +85,9 @@ export function KuzuQueryBar({
     { id: "canva", label: "Canva" },
   ];
 
-  // Run Real Semantic Vector Recall against KùzuDB backend
-  const handleRunRecall = async (query: string) => {
-    soundEngine.playTick();
-    setQueryString(query);
-    setActivePreset(null);
-
+  // Run Real Semantic Vector Recall against Hybrid SQLite backend (monotonic sequence guard)
+  const executeRecall = async (query: string) => {
+    const seqId = ++recallSeqRef.current;
     if (!query.trim()) {
       onFilterResults(null, null);
       setExecTelemetry(null);
@@ -91,6 +96,7 @@ export function KuzuQueryBar({
 
     try {
       const res = await extraDataService.queryKuzuGraph("recall", query);
+      if (seqId !== recallSeqRef.current) return;
       const matchedNodeIds = new Set<string>();
       if (res.matches && res.matches.length > 0) {
         for (const m of res.matches) {
@@ -107,7 +113,55 @@ export function KuzuQueryBar({
         `Semantic Recall: "${query}" (${res.count} results in ${res.latency_ms}ms)`
       );
     } catch (e: any) {
-      console.warn("Recall error:", e);
+      if (seqId === recallSeqRef.current) {
+        console.warn("Recall error:", e);
+      }
+    }
+  };
+
+  const handleRunRecall = async (query: string) => {
+    soundEngine.playTick();
+    setQueryString(query);
+    setActivePreset(null);
+    if (debounceRef.current) clearTimeout(debounceRef.current);
+    await executeRecall(query);
+  };
+
+  const handleRunCypherText = async (cypher: string) => {
+    const clean = cypher.trim();
+    if (!clean) {
+      onFilterResults(null, null);
+      setExecTelemetry(null);
+      return;
+    }
+    const seqId = ++recallSeqRef.current;
+    soundEngine.playTick();
+    try {
+      const res = await extraDataService.queryKuzuGraph("cypher", clean);
+      if (seqId !== recallSeqRef.current) return;
+      const matchedNodeIds = new Set<string>();
+      if (Array.isArray(res.rows)) {
+        for (const row of res.rows) {
+          for (const cell of row || []) {
+            if (typeof cell === "string") {
+              for (const n of graph.nodes) {
+                if (n.id === cell || n.label.toLowerCase() === cell.toLowerCase()) {
+                  matchedNodeIds.add(n.id);
+                }
+              }
+            }
+          }
+        }
+      }
+      setExecTelemetry({ latencyMs: res.latency_ms, matchCount: res.count });
+      onFilterResults(
+        matchedNodeIds.size > 0 ? matchedNodeIds : null,
+        `Cypher Query (${res.count} rows in ${res.latency_ms}ms)`
+      );
+    } catch (e: any) {
+      if (seqId === recallSeqRef.current) {
+        console.warn("Cypher query error:", e);
+      }
     }
   };
 
@@ -198,7 +252,24 @@ export function KuzuQueryBar({
             onChange={(e) => {
               const val = e.target.value;
               setQueryString(val);
-              if (mode === "recall") handleRunRecall(val);
+              setActivePreset(null);
+              if (mode === "recall") {
+                if (debounceRef.current) clearTimeout(debounceRef.current);
+                debounceRef.current = setTimeout(() => {
+                  void executeRecall(val);
+                }, 220);
+              }
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault();
+                if (debounceRef.current) clearTimeout(debounceRef.current);
+                if (mode === "cypher") {
+                  void handleRunCypherText(queryString);
+                } else {
+                  void executeRecall(queryString);
+                }
+              }
             }}
             placeholder={
               mode === "recall"

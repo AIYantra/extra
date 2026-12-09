@@ -51,11 +51,11 @@ interface EngineState {
 
   // Actions
   init: () => Promise<() => void>;
-  panicStop: () => Promise<void>;
-  resumePilot: () => Promise<void>;
+  panicStop: () => Promise<boolean>;
+  resumePilot: () => Promise<boolean>;
   setTheme: (theme: "dark" | "light" | "system") => void;
   setActiveMode: (mode: "chat" | "work") => void;
-  setSpeedMode: (mode: SpeedMode) => Promise<void>;
+  setSpeedMode: (mode: SpeedMode) => Promise<boolean>;
   refreshTelemetry: () => Promise<void>;
   fetchRuns: () => Promise<void>;
   fetchLineage: () => Promise<void>;
@@ -267,6 +267,7 @@ export const useEngineStore = create<EngineState>((set, get) => ({
   },
 
   panicStop: async () => {
+    const prevPanic = get().isPanicActive;
     set({
       isPanicActive: true,
       isExecuting: false,
@@ -275,18 +276,37 @@ export const useEngineStore = create<EngineState>((set, get) => ({
       activeStep: null,
       lastPanicTimestamp: Date.now(),
     });
-    await Promise.allSettled([
-      ipcPanicAbort(),
+    const isT = checkIsTauri();
+    const [ipcRes, httpRes] = await Promise.allSettled([
+      isT ? ipcPanicAbort() : Promise.resolve(false),
       telemetryClient.sendPanicStop(),
     ]);
+    const confirmed =
+      (ipcRes.status === "fulfilled" && ipcRes.value === true) ||
+      (httpRes.status === "fulfilled" && httpRes.value === true);
+    if (!confirmed) {
+      set({ isPanicActive: prevPanic });
+      return false;
+    }
+    return true;
   },
 
   resumePilot: async () => {
-    set({ isPanicActive: false, lastPanicTimestamp: null });
-    await Promise.allSettled([
-      ipcResumePilot(),
+    const prevPanic = get().isPanicActive;
+    const isT = checkIsTauri();
+    const [ipcRes, httpRes] = await Promise.allSettled([
+      isT ? ipcResumePilot() : Promise.resolve(false),
       telemetryClient.sendResume(),
     ]);
+    const confirmed =
+      (ipcRes.status === "fulfilled" && ipcRes.value === true) ||
+      (httpRes.status === "fulfilled" && httpRes.value === true);
+    if (!confirmed) {
+      set({ isPanicActive: prevPanic });
+      return false;
+    }
+    set({ isPanicActive: false, lastPanicTimestamp: null });
+    return true;
   },
 
   setActiveMode: (mode: "chat" | "work") => {
@@ -304,11 +324,21 @@ export const useEngineStore = create<EngineState>((set, get) => ({
   },
 
   setSpeedMode: async (mode: SpeedMode) => {
+    const prevMode = get().speedMode;
     set({ speedMode: mode });
-    await Promise.allSettled([
-      ipcSetSpeedMode(mode),
+    const isT = checkIsTauri();
+    const [ipcRes, httpRes] = await Promise.allSettled([
+      isT ? ipcSetSpeedMode(mode) : Promise.resolve(""),
       telemetryClient.setSpeedMode(mode),
     ]);
+    const confirmed =
+      (ipcRes.status === "fulfilled" && ipcRes.value === mode) ||
+      (httpRes.status === "fulfilled" && httpRes.value === true);
+    if (!confirmed) {
+      set({ speedMode: prevMode });
+      return false;
+    }
+    return true;
   },
 
   refreshTelemetry: async () => {

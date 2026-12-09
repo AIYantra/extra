@@ -21,13 +21,14 @@ import {
 import { soundEngine } from "../../utils/sound";
 import { getClientLogo } from "../../utils/clientLogos";
 import { useAuthStore } from "../../store/useAuthStore";
+import { TOTAL_NATIVE_TOOLS } from "./McpToolsView";
 
 interface ReferenceDashboardViewProps {
   onNavigateTab?: (tab: string) => void;
 }
 
 export function ReferenceDashboardView({ onNavigateTab }: ReferenceDashboardViewProps) {
-  const { isAuthenticated, relayToken } = useAuthStore();
+  const { isAuthenticated, relayToken, isLocalOfflineMode } = useAuthStore();
   const [telemetry, setTelemetry] = useState<RealTelemetry | null>(null);
   const [clients, setClients] = useState<ConnectedClient[]>([]);
   const [sessions, setSessions] = useState<RealSessionRow[]>([]);
@@ -39,8 +40,8 @@ export function ReferenceDashboardView({ onNavigateTab }: ReferenceDashboardView
   useEffect(() => {
     let isMounted = true;
 
-    // Ensure relay is automatically running for logged in users unless explicitly paused
-    if (isAuthenticated && localStorage.getItem("extra_relay_user_stopped") !== "true") {
+    // Ensure relay is automatically running for logged in users unless local offline mode is active
+    if (isAuthenticated && !isLocalOfflineMode) {
       extraDataService.startRelay(relayToken || undefined).catch(() => {});
     }
 
@@ -68,7 +69,7 @@ export function ReferenceDashboardView({ onNavigateTab }: ReferenceDashboardView
       isMounted = false;
       clearInterval(interval);
     };
-  }, [isAuthenticated, relayToken]);
+  }, [isAuthenticated, isLocalOfflineMode, relayToken]);
 
   const handleRefresh = async () => {
     setIsRefreshing(true);
@@ -92,7 +93,7 @@ export function ReferenceDashboardView({ onNavigateTab }: ReferenceDashboardView
   const primaryStats = [
     {
       id: "latency",
-      value: telemetry ? `${telemetry.capture_latency_ms.toFixed(1)}ms` : "—",
+      value: telemetry ? `${Number(telemetry.capture_latency_ms ?? 0).toFixed(1)}ms` : "—",
       title: "Optical Settle Latency",
       caption: "DXGI Desktop Duplication",
       icon: Zap,
@@ -100,15 +101,15 @@ export function ReferenceDashboardView({ onNavigateTab }: ReferenceDashboardView
     },
     {
       id: "actions",
-      value: telemetry ? telemetry.actions_dispatched.toLocaleString() : "—",
+      value: telemetry ? Number(telemetry.actions_dispatched ?? 0).toLocaleString() : "—",
       title: "Hardware Dispatches",
-      caption: telemetry ? `${telemetry.tasks_completed} completed missions` : "Connecting to engine...",
+      caption: telemetry ? `${Number(telemetry.tasks_completed ?? 0)} completed missions` : "Connecting to engine...",
       icon: Terminal,
       tab: "sessions",
     },
     {
       id: "tools",
-      value: telemetry ? `${telemetry.native_tools_count}` : "40",
+      value: telemetry ? `${telemetry.native_tools_count}` : String(TOTAL_NATIVE_TOOLS),
       title: "Native MCP Tools",
       caption: telemetry ? `${telemetry.active_skills_count} hardened playbooks` : "MCP playbooks",
       icon: Wrench,
@@ -118,7 +119,7 @@ export function ReferenceDashboardView({ onNavigateTab }: ReferenceDashboardView
       id: "memory",
       value: telemetry ? telemetry.kuzu_facts_count.toLocaleString() : "—",
       title: "Memory Graph Nodes",
-      caption: "KùzuDB vector topology",
+      caption: "Hybrid SQLite + FastEmbed",
       icon: Database,
       tab: "memory",
     },
@@ -159,8 +160,16 @@ export function ReferenceDashboardView({ onNavigateTab }: ReferenceDashboardView
                 Operational Telemetry
               </h2>
               <span className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-[#f8f9fb] border border-[#dfe4eb] text-[11px] font-mono text-[#525866]">
-                <span className="size-1.5 rounded-full bg-[#0e8345]" />
-                <span>Nominal · 100% Health</span>
+                <span
+                  className={`size-1.5 rounded-full ${
+                    telemetry?.server_online ? "bg-[#0e8345]" : "bg-[#868c98]"
+                  }`}
+                />
+                <span>
+                  {telemetry?.server_online
+                    ? `Nominal · ${telemetry.health_score || "100%"} Health`
+                    : "Engine Standby"}
+                </span>
               </span>
             </div>
             <p className="text-xs text-[#525866] mt-0.5">
@@ -169,6 +178,7 @@ export function ReferenceDashboardView({ onNavigateTab }: ReferenceDashboardView
           </div>
 
           <button
+            type="button"
             onClick={handleRefresh}
             className="self-start sm:self-auto flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-[#dfe4eb] bg-white text-xs font-medium text-[#1a1a1c] hover:bg-[#f8f9fb] hover:border-[#ccd2dc] transition-colors duration-150 cursor-pointer shadow-2xs"
             title="Resync telemetry"
@@ -182,18 +192,19 @@ export function ReferenceDashboardView({ onNavigateTab }: ReferenceDashboardView
           {primaryStats.map((stat) => {
             const Icon = stat.icon;
             return (
-              <div
+              <button
                 key={stat.id}
+                type="button"
                 onClick={() => {
                   if (onNavigateTab && stat.tab) {
                     soundEngine.playTick();
                     onNavigateTab(stat.tab);
                   }
                 }}
-                className="group relative flex flex-col justify-between p-4.5 rounded-xl bg-white border border-[#dfe4eb] shadow-2xs hover:border-[#1677ff]/60 hover:shadow-xs transition-[border-color,box-shadow] duration-150 cursor-pointer text-left min-h-[120px]"
+                className="group relative flex flex-col justify-between p-4.5 rounded-xl bg-white border border-[#dfe4eb] shadow-2xs hover:border-[#1677ff]/60 hover:shadow-xs transition-[border-color,box-shadow] duration-150 cursor-pointer text-left min-h-[120px] w-full focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#1677ff]"
               >
                 {/* Header: Label + Quiet Line Icon */}
-                <div className="flex items-center justify-between">
+                <div className="flex items-center justify-between w-full">
                   <span className="text-xs font-medium text-[#525866] tracking-tight">
                     {stat.title}
                   </span>
@@ -201,7 +212,7 @@ export function ReferenceDashboardView({ onNavigateTab }: ReferenceDashboardView
                 </div>
 
                 {/* Primary Metric: Tabular Monospace Hero */}
-                <div className="mt-2 space-y-1">
+                <div className="mt-2 space-y-1 w-full">
                   <div className="text-2xl sm:text-[26px] font-bold font-mono tracking-tight text-[#1a1a1c] tabular-nums">
                     {stat.value}
                   </div>
@@ -209,7 +220,7 @@ export function ReferenceDashboardView({ onNavigateTab }: ReferenceDashboardView
                     {stat.caption}
                   </div>
                 </div>
-              </div>
+              </button>
             );
           })}
         </div>
@@ -456,44 +467,51 @@ export function ReferenceDashboardView({ onNavigateTab }: ReferenceDashboardView
         </div>
 
         <div className="divide-y divide-[#eceff4] border border-[#eceff4] rounded-xl overflow-hidden">
-          {sessions.slice(0, 4).map((row) => {
-            const Icon = getAppIcon(row.app);
-            const isSuccess = row.status === "Success";
-            return (
-              <div
-                key={row.id}
-                onClick={() => onNavigateTab?.("sessions")}
-                className="flex items-center justify-between p-3.5 hover:bg-[#f8f9fb] transition-colors duration-150 cursor-pointer group"
-              >
-                <div className="flex items-center gap-3 min-w-0">
-                  <div className="size-8 rounded-lg bg-[#f0f2f6] border border-[#dfe4eb] flex items-center justify-center shrink-0">
-                    <Icon className="size-4 text-[#525866]" />
+          {sessions.length === 0 ? (
+            <div className="p-6 text-center text-xs text-[#868c98]">
+              No autonomous desktop missions recorded yet.
+            </div>
+          ) : (
+            sessions.slice(0, 4).map((row) => {
+              const Icon = getAppIcon(row.app);
+              const isSuccess = row.status === "Success";
+              return (
+                <button
+                  key={row.id}
+                  type="button"
+                  onClick={() => onNavigateTab?.("sessions")}
+                  className="w-full text-left flex items-center justify-between p-3.5 hover:bg-[#f8f9fb] transition-colors duration-150 cursor-pointer group focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-[#1677ff]"
+                >
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="size-8 rounded-lg bg-[#f0f2f6] border border-[#dfe4eb] flex items-center justify-center shrink-0">
+                      <Icon className="size-4 text-[#525866]" />
+                    </div>
+                    <div className="min-w-0">
+                      <p className="text-xs font-semibold text-[#1a1a1c] group-hover:text-[#1677ff] transition-colors truncate">
+                        {row.title.replace(/^Mission:\s*/i, "")}
+                      </p>
+                      <p className="text-[11px] text-[#868c98] font-mono truncate mt-0.5">
+                        {row.app} · {row.location}
+                      </p>
+                    </div>
                   </div>
-                  <div className="min-w-0">
-                    <p className="text-xs font-semibold text-[#1a1a1c] group-hover:text-[#1677ff] transition-colors truncate">
-                      {row.title.replace(/^Mission:\s*/i, "")}
-                    </p>
-                    <p className="text-[11px] text-[#868c98] font-mono truncate mt-0.5">
-                      {row.app} · {row.location}
-                    </p>
-                  </div>
-                </div>
 
-                <div className="flex items-center gap-4 shrink-0 text-xs">
-                  <span className="font-mono text-[11px] text-[#868c98] tabular-nums hidden sm:inline">
-                    {row.date}
-                  </span>
-                  <span className="font-mono text-xs text-[#1a1a1c] tabular-nums font-medium">
-                    {row.duration}
-                  </span>
-                  <span className="inline-flex items-center gap-1.5 text-xs text-[#525866]">
-                    <span className={`size-1.5 rounded-full ${isSuccess ? "bg-[#0e8345]" : "bg-[#d93025]"}`} />
-                    <span>{row.status}</span>
-                  </span>
-                </div>
-              </div>
-            );
-          })}
+                  <div className="flex items-center gap-4 shrink-0 text-xs">
+                    <span className="font-mono text-[11px] text-[#868c98] tabular-nums hidden sm:inline">
+                      {row.date}
+                    </span>
+                    <span className="font-mono text-xs text-[#1a1a1c] tabular-nums font-medium">
+                      {row.duration}
+                    </span>
+                    <span className="inline-flex items-center gap-1.5 text-xs text-[#525866]">
+                      <span className={`size-1.5 rounded-full ${isSuccess ? "bg-[#0e8345]" : "bg-[#d93025]"}`} />
+                      <span>{row.status}</span>
+                    </span>
+                  </div>
+                </button>
+              );
+            })
+          )}
         </div>
       </section>
     </div>

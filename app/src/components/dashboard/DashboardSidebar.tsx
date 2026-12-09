@@ -17,6 +17,7 @@ import { ExtraAvatar } from "../ExtraAvatar";
 import { Tooltip, TooltipTrigger, TooltipContent } from "@/components/ui/tooltip";
 import { useAuthStore } from "../../store/useAuthStore";
 import { extraDataService, type OperatorInfo } from "../../services/extraDataService";
+import { TOTAL_NATIVE_TOOLS } from "./McpToolsView";
 import { soundEngine } from "../../utils/sound";
 
 interface DashboardSidebarProps {
@@ -46,8 +47,8 @@ export function DashboardSidebar({
 
   const navItems: NavItem[] = [
     { id: "overview", label: "Dashboard", icon: LayoutDashboard },
-    { id: "tools", label: "Tools & Skills", icon: Wrench, badge: "43" },
-    { id: "memory", label: "Memory Graph", icon: Network, badge: "Kùzu" },
+    { id: "tools", label: "Tools & Skills", icon: Wrench, badge: String(TOTAL_NATIVE_TOOLS) },
+    { id: "memory", label: "Memory Graph", icon: Network, badge: "SQLite" },
     { id: "sessions", label: "History", icon: FileCheck2 },
     { id: "integrations", label: "Integrations", icon: Cable },
     { id: "settings", label: "Settings & Health", icon: Settings },

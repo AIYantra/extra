@@ -34,7 +34,7 @@ interface ToolItem {
   example: string;
 }
 
-const NATIVE_TOOLS: ToolItem[] = [
+export const NATIVE_TOOLS: ToolItem[] = [
   {
     id: "extra_launch",
     name: "extra_launch",
@@ -175,7 +175,7 @@ const NATIVE_TOOLS: ToolItem[] = [
     name: "extra_recall_memory",
     category: "Reasoning",
     latency: "< 3ms",
-    description: "KùzuDB vector graph recall for verified past quirks.",
+    description: "Hybrid SQLite + FastEmbed RRF recall for verified past quirks.",
     icon: Database,
     example: '{"query": "calculator paste quirk", "top_k": 3}',
   },
@@ -366,7 +366,7 @@ const NATIVE_TOOLS: ToolItem[] = [
     latency: "< 3ms",
     description: "Monitors background child worker sessions and health telemetry.",
     icon: Monitor,
-    example: '{"action": "list"}',
+    example: '{}',
   },
   {
     id: "extra_form_fill",
@@ -413,7 +413,36 @@ const NATIVE_TOOLS: ToolItem[] = [
     icon: Terminal,
     example: '{"tool_name": "extra_stats", "arguments": {}}',
   },
+  {
+    id: "extra_request_approval",
+    name: "extra_request_approval",
+    category: "System",
+    latency: "< 10s",
+    description: "Requests or polls out-of-band HITL approval or CAPTCHA handoff via Cockpit & Mobile Bridge.",
+    icon: Check,
+    example: '{"reason": "Confirm destructive deletion", "risk_level": "high", "wait_sec": 10}',
+  },
+  {
+    id: "extra_workflow_record",
+    name: "extra_workflow_record",
+    category: "Reasoning",
+    latency: "< 5ms",
+    description: "Controls privacy-safe record-once workflow capture (start, stop, status, list) with secret suppression.",
+    icon: Layers,
+    example: '{"action": "start", "slug": "monthly-invoice", "name": "Monthly Invoice"}',
+  },
+  {
+    id: "extra_workflow_run",
+    name: "extra_workflow_run",
+    category: "Actuation",
+    latency: "< 20ms",
+    description: "Replays a compiled deterministic workflow (flow.json) at $0 Tier-1 cost with firewall gate & pre-run snapshot.",
+    icon: Play,
+    example: '{"slug": "monthly-invoice", "dry_run": false, "create_snapshot": true}',
+  },
 ];
+
+export const TOTAL_NATIVE_TOOLS = NATIVE_TOOLS.length;
 
 export function McpToolsView() {
   const [activeSection, setActiveSection] = useState<"tools" | "skills">("tools");
@@ -464,10 +493,16 @@ export function McpToolsView() {
 
   const handleCopyExample = (tool: ToolItem) => {
     soundEngine.playTick();
-    navigator.clipboard.writeText(tool.example);
-    setCopiedId(tool.id);
-    toast.success(`Copied schema for ${tool.name}`);
-    setTimeout(() => setCopiedId(null), 1800);
+    void navigator.clipboard
+      .writeText(tool.example)
+      .then(() => {
+        setCopiedId(tool.id);
+        toast.success(`Copied schema for ${tool.name}`);
+        setTimeout(() => setCopiedId(null), 1800);
+      })
+      .catch(() => {
+        toast.error("Clipboard write blocked");
+      });
   };
 
   return (
@@ -488,7 +523,7 @@ export function McpToolsView() {
         >
           <Zap className="size-3.5" />
           <span>Native MCP Tools</span>
-          <span className={`text-[10px] font-mono px-1.5 py-0.2 rounded ${activeSection === "tools" ? "bg-white/20 text-white" : "bg-[#f4f5f8] text-[#868c98]"}`}>
+          <span className={`text-[10px] font-mono px-1.5 py-0.5 rounded ${activeSection === "tools" ? "bg-white/20 text-white" : "bg-[#f4f5f8] text-[#868c98]"}`}>
             {NATIVE_TOOLS.length}
           </span>
         </button>
@@ -525,8 +560,8 @@ export function McpToolsView() {
               {filteredTools.length} active
             </span>
           </div>
-          <p className="text-xs text-[#525866] mt-0.5">
-            43 native desktop primitives · default <code className="font-mono text-[#1677ff]">--profile core</code> loads 13 essentials + dynamic discovery via <code className="font-mono text-[#1677ff]">extra_tool_search</code>
+          <p className="text-xs text-[#525866] mt-0.5 tabular-nums">
+            {TOTAL_NATIVE_TOOLS} native desktop primitives · default <code className="font-mono text-[#1677ff]">--profile core</code> loads 13 essentials + dynamic discovery via <code className="font-mono text-[#1677ff]">extra_tool_search</code>
           </p>
         </div>
 

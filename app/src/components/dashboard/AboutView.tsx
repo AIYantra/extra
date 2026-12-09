@@ -76,7 +76,7 @@ function UpdatesTab() {
               </p>
             </div>
             <p className="mt-1">
-              On-Device 3-Tier Privacy Shield, 13-Tool MCP Progressive Disclosure (43 tools total), Private Ephemeral S3 Frames, SHA-256 Chained Execution Receipts, Unattended Wake Guard, 10s RFC 8628 QR Connect, Action Firewall &amp; 1-Click Workspace Snapshot Rollback.
+              On-Device 3-Tier Privacy Shield, 13-Tool MCP Progressive Disclosure (42 tools total), Private Ephemeral S3 Frames, SHA-256 Chained Execution Receipts, Unattended Wake Guard, 10s RFC 8628 QR Connect, Action Firewall &amp; 1-Click Workspace Snapshot Rollback.
             </p>
             <div className="mt-2 flex flex-wrap items-center gap-4">
               <WebsiteLink

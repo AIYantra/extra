@@ -31,7 +31,7 @@ def test_all_server_tools_are_cleanly_partitioned() -> None:
     live_names = {t.name for t in tools}
     catalog_names = set(get_catalog_names())
 
-    assert len(live_names) == 42
+    assert len(live_names) == 45
     assert live_names == catalog_names
 
     seen: set[str] = set()
@@ -69,8 +69,14 @@ def test_apply_profile_core_browser_and_full() -> None:
 
     full_summary = apply_tool_profile(mcp_server_mod.server, "full")
     full_tools = {t.name for t in asyncio.run(mcp_server_mod.server.list_tools())}
-    assert full_summary["active_count"] == 42
-    assert len(full_tools) == 42
+    assert full_summary["active_count"] == 45
+    assert len(full_tools) == 45
+    assert "extra_request_approval" not in core_tools
+    assert "extra_request_approval" in full_tools
+    assert "extra_workflow_record" not in core_tools
+    assert "extra_workflow_run" not in core_tools
+    assert "extra_workflow_record" in full_tools
+    assert "extra_workflow_run" in full_tools
 
 
 def test_resolve_profile_rejects_unknown_group() -> None:
@@ -168,3 +174,67 @@ def test_main_defaults_to_core_profile_and_cli_passes_profile(monkeypatch: pytes
 
     assert exc.value.code == 0
     assert captured["profile"] == "core,browser"
+
+
+def test_removed_ghost_and_pip_tools_stay_absent() -> None:
+    apply_tool_profile(mcp_server_mod.server, "full")
+    live_names = {t.name for t in asyncio.run(mcp_server_mod.server.list_tools())}
+    catalog_names = set(get_catalog_names())
+
+    assert "extra_pip_control" not in live_names
+    assert "extra_pip_control" not in catalog_names
+    assert not any("pip_control" in name or "ghost_mode" in name for name in live_names)
+
+    pip_search = asyncio.run(mcp_server_mod.extra_tool_search(query="pip"))
+    pip_matches = {item["name"] for item in pip_search.get("matches", [])}
+    assert "extra_pip_control" not in pip_matches
+    assert not pip_matches
+
+
+def test_r7_approval_tool_discovered_and_called_via_extra_call_tool() -> None:
+    from extra.core.security.approval_gate import get_approval_gate, reset_approval_gate
+
+    reset_approval_gate()
+    apply_tool_profile(mcp_server_mod.server, "core")
+    try:
+        search_res = asyncio.run(mcp_server_mod.extra_tool_search(query="approval", activate=True))
+        matches = {item["name"] for item in search_res.get("matches", [])}
+        assert "extra_request_approval" in matches
+
+        gate = get_approval_gate()
+        res = asyncio.run(
+            mcp_server_mod.extra_call_tool(
+                "extra_request_approval",
+                {"reason": "R7 integration test", "wait_sec": 0},
+            )
+        )
+        assert res["status"] == "pending_approval"
+        assert res["approval_id"]
+        assert gate.resolve(res["approval_id"], "approved", resolved_via="cockpit") is True
+
+        res2 = asyncio.run(
+            mcp_server_mod.extra_call_tool(
+                "extra_request_approval",
+                {"approval_id": res["approval_id"], "wait_sec": 0},
+            )
+        )
+        assert res2["status"] == "approved"
+        assert res2["approved"] is True
+    finally:
+        reset_approval_gate()
+        apply_tool_profile(mcp_server_mod.server, "full")
+
+
+def test_w4_call_catalog_tool_negative_guards() -> None:
+    apply_tool_profile(mcp_server_mod.server, "core")
+    try:
+        empty_res = asyncio.run(mcp_server_mod.extra_call_tool("", {}))
+        assert empty_res["success"] is False
+
+        search_self = asyncio.run(mcp_server_mod.extra_call_tool("extra_tool_search", {"query": "click"}))
+        assert search_self["success"] is False
+
+        unknown_res = asyncio.run(mcp_server_mod.extra_call_tool("extra_nonexistent_tool", {}))
+        assert unknown_res["success"] is False
+    finally:
+        apply_tool_profile(mcp_server_mod.server, "full")

@@ -24,6 +24,8 @@ import {
   extraDataService,
   type LiveRelayStatus,
   type AutostartInfo,
+  type SyncStatusResponse,
+  type RealSkill,
 } from "../../services/extraDataService";
 import { telemetryClient } from "../../services/telemetryClient";
 import { toast } from "sonner";
@@ -87,27 +89,45 @@ export function SettingsView({ onNavigateTab }: SettingsViewProps = {}) {
   const [fwDomains, setFwDomains] = useState<string>("");
   const [fwDeleteThreshold, setFwDeleteThreshold] = useState<number>(5);
   const [savingFirewall, setSavingFirewall] = useState<boolean>(false);
+  const [syncStatus, setSyncStatus] = useState<SyncStatusResponse | null>(null);
+  const [syncingNow, setSyncingNow] = useState<boolean>(false);
+  const [autoSyncEvolution, setAutoSyncEvolution] = useState<boolean>(false);
+  const [syncOsFilter, setSyncOsFilter] = useState<"all" | "windows" | "macos" | "linux">("all");
+  const [e2eePassphrase, setE2eePassphrase] = useState<string>("");
+  const [updatingE2ee, setUpdatingE2ee] = useState<boolean>(false);
+  const [skillsForFilter, setSkillsForFilter] = useState<RealSkill[]>([]);
+  const [healingProvider, setHealingProvider] = useState<
+    "none" | "ollama" | "byok_openai" | "byok_anthropic" | "byok_gemini"
+  >("none");
+  const [healingModel, setHealingModel] = useState<string>("");
+  const [healingOllamaUrl, setHealingOllamaUrl] = useState<string>("http://127.0.0.1:11434/api/generate");
+  const [healingByokConfigured, setHealingByokConfigured] = useState<boolean>(false);
+  const [healingByokMask, setHealingByokMask] = useState<string>("");
+  const [healingByokInput, setHealingByokInput] = useState<string>("");
+  const [savingHealing, setSavingHealing] = useState<boolean>(false);
 
   useEffect(() => {
+    let mounted = true;
     extraDataService.fetchDoctor().then((doc) => {
-      if (doc?.controlled_folder_access?.safe_workspace) {
+      if (mounted && doc?.controlled_folder_access?.safe_workspace) {
         setWorkspacePath(doc.controlled_folder_access.safe_workspace);
       }
     }).catch(() => {});
     telemetryClient.fetchEngineStatus().then((s) => {
-      if (s) {
+      if (mounted && s) {
         setEngineState(s.state);
         setEnginePid(s.pid);
         setEngineLogTail(s.log_tail || []);
       }
     }).catch(() => {});
     extraDataService.fetchAutostartStatus().then((info) => {
-      setAutostartInfo(info);
+      if (mounted) setAutostartInfo(info);
     }).catch(() => {});
     extraDataService.fetchRelayStatus().then((rStat) => {
-      setRelayStatus(rStat);
+      if (mounted) setRelayStatus(rStat);
     }).catch(() => {});
     extraDataService.fetchConfig().then((cfg) => {
+      if (!mounted) return;
       const mode = String(cfg?.privacy_shield || "standard").toLowerCase();
       if (mode === "standard" || mode === "strict" || mode === "off") {
         setPrivacyShield(mode);
@@ -122,9 +142,39 @@ export function SettingsView({ onNavigateTab }: SettingsViewProps = {}) {
       if (typeof cfg?.keep_awake_relay === "boolean") {
         setKeepAwakeRelay(cfg.keep_awake_relay);
       }
+      if (typeof cfg?.sync_auto_after_evolution === "boolean") {
+        setAutoSyncEvolution(cfg.sync_auto_after_evolution);
+      }
+      const osF = String(cfg?.sync_os_filter || "all").toLowerCase();
+      if (osF === "all" || osF === "windows" || osF === "macos" || osF === "linux") {
+        setSyncOsFilter(osF);
+      }
+      const wh = cfg?.workflow_healing;
+      if (wh && typeof wh === "object") {
+        const prov = String(wh.provider || "none").toLowerCase();
+        if (
+          prov === "none" ||
+          prov === "ollama" ||
+          prov === "byok_openai" ||
+          prov === "byok_anthropic" ||
+          prov === "byok_gemini"
+        ) {
+          setHealingProvider(prov);
+        }
+        setHealingModel(String(wh.model || ""));
+        if (wh.ollama_url) setHealingOllamaUrl(String(wh.ollama_url));
+        setHealingByokConfigured(Boolean(wh.byok_configured));
+        setHealingByokMask(String(wh.byok_key_mask || ""));
+      }
+    }).catch(() => {});
+    extraDataService.fetchSyncStatus(false).then((st) => {
+      if (mounted && st && st.success !== false) setSyncStatus(st);
+    }).catch(() => {});
+    extraDataService.fetchSkills().then((sk) => {
+      if (mounted && Array.isArray(sk)) setSkillsForFilter(sk);
     }).catch(() => {});
     extraDataService.fetchFirewallConfig().then((fw) => {
-      if (fw) {
+      if (mounted && fw) {
         setFwMode(fw.mode || "enforce");
         setFwProcesses((fw.blocked_processes || []).join(", "));
         setFwTitles((fw.blocked_title_patterns || []).join(", "));
@@ -132,6 +182,9 @@ export function SettingsView({ onNavigateTab }: SettingsViewProps = {}) {
         setFwDeleteThreshold(fw.confirm_delete_threshold || 5);
       }
     }).catch(() => {});
+    return () => {
+      mounted = false;
+    };
   }, []);
 
   const testPing = async () => {
@@ -159,9 +212,17 @@ export function SettingsView({ onNavigateTab }: SettingsViewProps = {}) {
 
   const handleSpeedModeChange = async (mode: SpeedMode) => {
     soundEngine.playTick();
-    setSpeedMode(mode);
-    await extraDataService.updateConfig({ speed_mode: mode });
-    toast.success(`Speed mode set to ${mode.toUpperCase()}`);
+    const prev = speedMode;
+    const [okEngine, okCfg] = await Promise.all([
+      setSpeedMode(mode),
+      extraDataService.updateConfig({ speed_mode: mode }),
+    ]);
+    if (okEngine || okCfg) {
+      toast.success(`Speed mode set to ${mode.toUpperCase()}`);
+    } else {
+      await setSpeedMode(prev);
+      toast.error("Failed to persist speed mode change");
+    }
   };
 
   const handlePrivacyShieldChange = async (mode: "standard" | "strict" | "off") => {
@@ -203,6 +264,39 @@ export function SettingsView({ onNavigateTab }: SettingsViewProps = {}) {
       setKeepAwakeMode(prev.keepAwakeMode);
       setKeepAwakeRelay(prev.keepAwakeRelay);
       toast.error("Failed to save Wake Guard setting");
+    }
+  };
+
+  const handleSaveWorkflowHealing = async (clearKey = false) => {
+    soundEngine.playTick();
+    setSavingHealing(true);
+    try {
+      const ok = await extraDataService.updateConfig({
+        workflow_healing: {
+          level1_fuzzy: true,
+          provider: healingProvider,
+          model: healingModel.trim(),
+          ollama_url: healingOllamaUrl.trim(),
+          ...(clearKey
+            ? { clear_byok_key: true }
+            : healingByokInput.trim()
+            ? { byok_api_key: healingByokInput.trim() }
+            : {}),
+        },
+      });
+      if (ok) {
+        setHealingByokInput("");
+        const fresh = await extraDataService.fetchConfig().catch(() => null);
+        if (fresh?.workflow_healing) {
+          setHealingByokConfigured(Boolean(fresh.workflow_healing.byok_configured));
+          setHealingByokMask(String(fresh.workflow_healing.byok_key_mask || ""));
+        }
+        toast.success(`Workflow healing saved (${healingProvider === "none" ? "$0 Strict Offline" : healingProvider})`);
+      } else {
+        toast.error("Failed to save healing configuration");
+      }
+    } finally {
+      setSavingHealing(false);
     }
   };
 
@@ -340,7 +434,7 @@ export function SettingsView({ onNavigateTab }: SettingsViewProps = {}) {
     try {
       const nextEnabled = !autostartInfo.enabled;
       const res = await extraDataService.setAutostart(nextEnabled, true);
-      if (res.enabled === nextEnabled || res.success) {
+      if (res.success === true) {
         setAutostartInfo({
           ...autostartInfo,
           enabled: res.enabled,
@@ -488,7 +582,7 @@ export function SettingsView({ onNavigateTab }: SettingsViewProps = {}) {
             </span>
           </div>
 
-          <div className="divide-y divide-[#dfe4eb]">
+          <div role="radiogroup" aria-label="Execution speed mode" className="divide-y divide-[#dfe4eb]">
             {[
               {
                 mode: "turbo",
@@ -518,10 +612,13 @@ export function SettingsView({ onNavigateTab }: SettingsViewProps = {}) {
               const isSelected = speedMode === item.mode;
               const Icon = item.icon;
               return (
-                <div
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={isSelected}
                   key={item.mode}
                   onClick={() => handleSpeedModeChange(item.mode as SpeedMode)}
-                  className={`px-5 py-3.5 flex items-center justify-between gap-4 cursor-pointer transition-colors ${
+                  className={`w-full text-left px-5 py-3.5 flex items-center justify-between gap-4 cursor-pointer transition-colors ${
                     isSelected ? "bg-[#f8f9fb]" : "hover:bg-[#fafbfc]"
                   }`}
                 >
@@ -542,11 +639,11 @@ export function SettingsView({ onNavigateTab }: SettingsViewProps = {}) {
                           {item.title}
                         </span>
                         {item.recommended && (
-                          <span className="text-[10px] font-medium text-[#1677ff] bg-[#eff6ff] border border-[#bfdbfe] px-1.5 py-0.2 rounded">
+                          <span className="text-[10px] font-medium text-[#1677ff] bg-[#eff6ff] border border-[#bfdbfe] px-1.5 py-0.5 rounded">
                             Recommended
                           </span>
                         )}
-                        <span className="text-[10px] font-mono text-[#525866] bg-white border border-[#dfe4eb] px-1.5 py-0.2 rounded">
+                        <span className="text-[10px] font-mono text-[#525866] bg-white border border-[#dfe4eb] px-1.5 py-0.5 rounded">
                           {item.latency}
                         </span>
                       </div>
@@ -567,7 +664,7 @@ export function SettingsView({ onNavigateTab }: SettingsViewProps = {}) {
                       {isSelected && <span className="size-1.5 rounded-full bg-white" />}
                     </div>
                   </div>
-                </div>
+                </button>
               );
             })}
           </div>
@@ -584,7 +681,7 @@ export function SettingsView({ onNavigateTab }: SettingsViewProps = {}) {
             </p>
           </div>
 
-          <div className="divide-y divide-[#dfe4eb]">
+          <div role="radiogroup" aria-label="On-device privacy shield" className="divide-y divide-[#dfe4eb]">
             {[
               {
                 mode: "standard" as const,
@@ -614,10 +711,13 @@ export function SettingsView({ onNavigateTab }: SettingsViewProps = {}) {
               const isSelected = privacyShield === item.mode;
               const Icon = item.icon;
               return (
-                <div
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={isSelected}
                   key={item.mode}
                   onClick={() => handlePrivacyShieldChange(item.mode)}
-                  className={`px-5 py-3.5 flex items-center justify-between gap-4 cursor-pointer transition-colors ${
+                  className={`w-full text-left px-5 py-3.5 flex items-center justify-between gap-4 cursor-pointer transition-colors ${
                     isSelected ? "bg-[#f8f9fb]" : "hover:bg-[#fafbfc]"
                   }`}
                 >
@@ -638,11 +738,11 @@ export function SettingsView({ onNavigateTab }: SettingsViewProps = {}) {
                           {item.title}
                         </span>
                         {item.recommended && (
-                          <span className="text-[10px] font-medium text-[#1677ff] bg-[#eff6ff] border border-[#bfdbfe] px-1.5 py-0.2 rounded">
+                          <span className="text-[10px] font-medium text-[#1677ff] bg-[#eff6ff] border border-[#bfdbfe] px-1.5 py-0.5 rounded">
                             Recommended
                           </span>
                         )}
-                        <span className="text-[10px] font-mono text-[#525866] bg-white border border-[#dfe4eb] px-1.5 py-0.2 rounded">
+                        <span className="text-[10px] font-mono text-[#525866] bg-white border border-[#dfe4eb] px-1.5 py-0.5 rounded">
                           {item.badge}
                         </span>
                       </div>
@@ -663,7 +763,7 @@ export function SettingsView({ onNavigateTab }: SettingsViewProps = {}) {
                       {isSelected && <span className="size-1.5 rounded-full bg-white" />}
                     </div>
                   </div>
-                </div>
+                </button>
               );
             })}
           </div>
@@ -694,75 +794,84 @@ export function SettingsView({ onNavigateTab }: SettingsViewProps = {}) {
           </div>
 
           <div className="divide-y divide-[#dfe4eb]">
-            {[
-              {
-                mode: "running" as const,
-                icon: Power,
-                title: "Keep System Awake (Allow Screen Lock)",
-                desc: "Keeps CPU and active tasks running while permitting screen dimming/lock.",
-                recommended: true,
-              },
-              {
-                mode: "presenting" as const,
-                icon: Zap,
-                title: "Keep System & Display Awake",
-                desc: "Also prevents screen blanking/lock during live visual captures and demos.",
-                recommended: false,
-              },
-            ].map((opt) => {
-              const isSelected = keepAwake && keepAwakeMode === opt.mode;
-              const Icon = opt.icon;
-              return (
-                <div
-                  key={opt.mode}
-                  onClick={() => handleWakeGuardSave(true, opt.mode, keepAwakeRelay)}
-                  className={`px-5 py-3.5 flex items-center justify-between gap-4 cursor-pointer transition-colors ${
-                    isSelected ? "bg-[#f8f9fb]" : "hover:bg-[#fafbfc]"
-                  }`}
-                >
-                  <div className="flex items-start gap-3.5 min-w-0">
-                    <div
-                      className={`size-8 rounded-lg flex items-center justify-center shrink-0 border ${
-                        isSelected
-                          ? "bg-white border-[#1677ff]/30 text-[#1677ff]"
-                          : "bg-[#f0f2f6] border-[#dfe4eb] text-[#525866]"
-                      }`}
-                    >
-                      <Icon className="size-4" />
-                    </div>
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2">
-                        <span className="text-xs font-semibold text-[#1a1a1c]">{opt.title}</span>
-                        {opt.recommended && (
-                          <span className="text-[10px] font-medium text-[#1677ff] bg-[#eff6ff] border border-[#bfdbfe] px-1.5 py-0.2 rounded">
-                            Recommended
-                          </span>
-                        )}
+            <div role="radiogroup" aria-label="Wake guard mode" className="divide-y divide-[#dfe4eb]">
+              {[
+                {
+                  mode: "running" as const,
+                  icon: Power,
+                  title: "Keep System Awake (Allow Screen Lock)",
+                  desc: "Keeps CPU and active tasks running while permitting screen dimming/lock.",
+                  recommended: true,
+                },
+                {
+                  mode: "presenting" as const,
+                  icon: Zap,
+                  title: "Keep System & Display Awake",
+                  desc: "Also prevents screen blanking/lock during live visual captures and demos.",
+                  recommended: false,
+                },
+              ].map((opt) => {
+                const isSelected = keepAwake && keepAwakeMode === opt.mode;
+                const Icon = opt.icon;
+                return (
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={isSelected}
+                    key={opt.mode}
+                    onClick={() => handleWakeGuardSave(true, opt.mode, keepAwakeRelay)}
+                    className={`w-full text-left px-5 py-3.5 flex items-center justify-between gap-4 cursor-pointer transition-colors ${
+                      isSelected ? "bg-[#f8f9fb]" : "hover:bg-[#fafbfc]"
+                    }`}
+                  >
+                    <div className="flex items-start gap-3.5 min-w-0">
+                      <div
+                        className={`size-8 rounded-lg flex items-center justify-center shrink-0 border ${
+                          isSelected
+                            ? "bg-white border-[#1677ff]/30 text-[#1677ff]"
+                            : "bg-[#f0f2f6] border-[#dfe4eb] text-[#525866]"
+                        }`}
+                      >
+                        <Icon className="size-4" />
                       </div>
-                      <p className="text-[11px] text-[#525866] mt-0.5 line-clamp-1">{opt.desc}</p>
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <span className="text-xs font-semibold text-[#1a1a1c]">{opt.title}</span>
+                          {opt.recommended && (
+                            <span className="text-[10px] font-medium text-[#1677ff] bg-[#eff6ff] border border-[#bfdbfe] px-1.5 py-0.5 rounded">
+                              Recommended
+                            </span>
+                          )}
+                        </div>
+                        <p className="text-[11px] text-[#525866] mt-0.5 line-clamp-1">{opt.desc}</p>
+                      </div>
                     </div>
-                  </div>
-                  <div className="flex items-center shrink-0">
-                    <div
-                      className={`size-4 rounded-full border flex items-center justify-center transition-colors ${
-                        isSelected ? "border-[#1677ff] bg-[#1677ff]" : "border-[#ccd2dc] bg-white"
-                      }`}
-                    >
-                      {isSelected && <span className="size-1.5 rounded-full bg-white" />}
+                    <div className="flex items-center shrink-0">
+                      <div
+                        className={`size-4 rounded-full border flex items-center justify-center transition-colors ${
+                          isSelected ? "border-[#1677ff] bg-[#1677ff]" : "border-[#ccd2dc] bg-white"
+                        }`}
+                      >
+                        {isSelected && <span className="size-1.5 rounded-full bg-white" />}
+                      </div>
                     </div>
-                  </div>
-                </div>
-              );
-            })}
+                  </button>
+                );
+              })}
+            </div>
 
             <div className="px-5 py-3 flex items-center justify-between gap-4 bg-[#fafbfc]">
               <div>
-                <div className="text-xs font-medium text-[#1a1a1c]">Keep Awake While Cloud Relay Idles</div>
+                <label htmlFor="keep-awake-relay" className="block text-xs font-medium text-[#1a1a1c] cursor-pointer">
+                  Keep Awake While Cloud Relay Idles
+                </label>
                 <div className="text-[11px] text-[#525866]">
                   Stay awake whenever Cloud Relay is connected, even between active tasks
                 </div>
               </div>
               <input
+                id="keep-awake-relay"
+                aria-label="Keep system awake while Cloud Relay idles"
                 type="checkbox"
                 checked={keepAwakeRelay}
                 disabled={!keepAwake}
@@ -810,10 +919,11 @@ export function SettingsView({ onNavigateTab }: SettingsViewProps = {}) {
 
           <div className="p-5 space-y-3.5 text-xs">
             <div>
-              <label className="block text-[11px] font-medium text-[#1a1a1c] mb-1">
+              <label htmlFor="fw-processes" className="block text-[11px] font-medium text-[#1a1a1c] mb-1">
                 Blocked Processes (comma-separated)
               </label>
               <input
+                id="fw-processes"
                 type="text"
                 value={fwProcesses}
                 onChange={(e) => setFwProcesses(e.target.value)}
@@ -823,10 +933,11 @@ export function SettingsView({ onNavigateTab }: SettingsViewProps = {}) {
             </div>
 
             <div>
-              <label className="block text-[11px] font-medium text-[#1a1a1c] mb-1">
+              <label htmlFor="fw-titles" className="block text-[11px] font-medium text-[#1a1a1c] mb-1">
                 Blocked Window Title Patterns (comma-separated)
               </label>
               <input
+                id="fw-titles"
                 type="text"
                 value={fwTitles}
                 onChange={(e) => setFwTitles(e.target.value)}
@@ -837,10 +948,11 @@ export function SettingsView({ onNavigateTab }: SettingsViewProps = {}) {
 
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
               <div className="sm:col-span-2">
-                <label className="block text-[11px] font-medium text-[#1a1a1c] mb-1">
+                <label htmlFor="fw-domains" className="block text-[11px] font-medium text-[#1a1a1c] mb-1">
                   Blocked Domains (IDN-normalized, comma-separated)
                 </label>
                 <input
+                  id="fw-domains"
                   type="text"
                   value={fwDomains}
                   onChange={(e) => setFwDomains(e.target.value)}
@@ -849,10 +961,11 @@ export function SettingsView({ onNavigateTab }: SettingsViewProps = {}) {
                 />
               </div>
               <div>
-                <label className="block text-[11px] font-medium text-[#1a1a1c] mb-1">
+                <label htmlFor="fw-delete-threshold" className="block text-[11px] font-medium text-[#1a1a1c] mb-1">
                   Bulk Delete Gate (&ge; items)
                 </label>
                 <input
+                  id="fw-delete-threshold"
                   type="number"
                   min={1}
                   value={fwDeleteThreshold}
@@ -870,6 +983,126 @@ export function SettingsView({ onNavigateTab }: SettingsViewProps = {}) {
                 className="px-3.5 py-1.5 rounded-lg bg-[#1677ff] hover:bg-[#0958d9] text-white text-xs font-medium transition-colors cursor-pointer disabled:opacity-60"
               >
                 {savingFirewall ? "Saving..." : "Save Guardrails"}
+              </button>
+            </div>
+          </div>
+        </section>
+
+        {/* Section 1E: Local Ollama & User BYOK Workflow Healing */}
+        <section className="bg-white rounded-xl border border-[#dfe4eb] overflow-hidden">
+          <div className="px-5 py-4 border-b border-[#dfe4eb] flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h3 className="text-xs font-semibold text-[#1a1a1c] tracking-tight">
+                Workflow Self-Healing Fallback (Level 2)
+              </h3>
+              <p className="text-[11px] text-[#525866] mt-0.5">
+                Level 1 fuzzy UIA matching always runs locally at $0. Configure optional Level 2 fallback when selectors drift — keys stay write-only and masked.
+              </p>
+            </div>
+            <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-[#f8f9fb] border border-[#dfe4eb] text-[#525866]">
+              {healingProvider === "none" ? "$0 Offline Strict" : healingProvider.toUpperCase()}
+            </span>
+          </div>
+
+          <div className="p-5 space-y-3">
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+              <div>
+                <label htmlFor="healing-provider" className="block text-[11px] font-medium text-[#525866] mb-1">
+                  Level 2 Provider
+                </label>
+                <select
+                  id="healing-provider"
+                  value={healingProvider}
+                  onChange={(e) =>
+                    setHealingProvider(
+                      e.target.value as "none" | "ollama" | "byok_openai" | "byok_anthropic" | "byok_gemini"
+                    )
+                  }
+                  className="w-full px-3 py-1.5 rounded-lg border border-[#dfe4eb] bg-[#f8f9fb] text-xs text-[#1a1a1c] outline-none focus:border-[#1677ff]"
+                >
+                  <option value="none">None ($0 Strict Offline — fail closed)</option>
+                  <option value="ollama">Local Ollama (127.0.0.1)</option>
+                  <option value="byok_openai">User BYOK OpenAI</option>
+                  <option value="byok_anthropic">User BYOK Anthropic</option>
+                  <option value="byok_gemini">User BYOK Gemini</option>
+                </select>
+              </div>
+
+              <div>
+                <label htmlFor="healing-model" className="block text-[11px] font-medium text-[#525866] mb-1">
+                  Model Identifier (Optional)
+                </label>
+                <input
+                  id="healing-model"
+                  type="text"
+                  value={healingModel}
+                  onChange={(e) => setHealingModel(e.target.value)}
+                  placeholder={healingProvider === "ollama" ? "llama3.2:3b" : "default"}
+                  className="w-full px-3 py-1.5 rounded-lg border border-[#dfe4eb] bg-[#f8f9fb] text-xs font-mono text-[#1a1a1c] outline-none focus:border-[#1677ff]"
+                />
+              </div>
+            </div>
+
+            {healingProvider === "ollama" && (
+              <div>
+                <label htmlFor="healing-ollama-url" className="block text-[11px] font-medium text-[#525866] mb-1">
+                  Local Ollama Endpoint
+                </label>
+                <input
+                  id="healing-ollama-url"
+                  type="url"
+                  value={healingOllamaUrl}
+                  onChange={(e) => setHealingOllamaUrl(e.target.value)}
+                  placeholder="http://127.0.0.1:11434/api/generate"
+                  className="w-full px-3 py-1.5 rounded-lg border border-[#dfe4eb] bg-[#f8f9fb] text-xs font-mono text-[#1a1a1c] outline-none focus:border-[#1677ff]"
+                />
+              </div>
+            )}
+
+            {healingProvider.startsWith("byok_") && (
+              <div>
+                <div className="flex items-center justify-between mb-1">
+                  <label htmlFor="healing-byok-key" className="text-[11px] font-medium text-[#525866]">
+                    User BYOK API Key (Write-Only)
+                  </label>
+                  {healingByokConfigured && (
+                    <span className="text-[10px] font-mono text-[#0e8345]">
+                      Stored {healingByokMask || "***"}
+                    </span>
+                  )}
+                </div>
+                <div className="flex items-center gap-2">
+                  <input
+                    id="healing-byok-key"
+                    type="password"
+                    autoComplete="new-password"
+                    value={healingByokInput}
+                    onChange={(e) => setHealingByokInput(e.target.value)}
+                    placeholder={healingByokConfigured ? "Enter new key to replace stored key" : "Paste your own API key"}
+                    className="flex-1 px-3 py-1.5 rounded-lg border border-[#dfe4eb] bg-[#f8f9fb] text-xs font-mono text-[#1a1a1c] outline-none focus:border-[#1677ff]"
+                  />
+                  {healingByokConfigured && (
+                    <button
+                      type="button"
+                      disabled={savingHealing}
+                      onClick={() => void handleSaveWorkflowHealing(true)}
+                      className="px-2.5 py-1.5 rounded-lg border border-[#dfe4eb] bg-white hover:bg-[#f8f9fb] text-xs text-[#e11d48] cursor-pointer"
+                    >
+                      Clear Key
+                    </button>
+                  )}
+                </div>
+              </div>
+            )}
+
+            <div className="flex justify-end pt-1">
+              <button
+                type="button"
+                disabled={savingHealing}
+                onClick={() => void handleSaveWorkflowHealing(false)}
+                className="px-3.5 py-1.5 rounded-lg bg-[#1677ff] hover:bg-[#0958d9] text-white text-xs font-medium transition-colors cursor-pointer disabled:opacity-60"
+              >
+                {savingHealing ? "Saving..." : "Save Healing Config"}
               </button>
             </div>
           </div>
@@ -1084,17 +1317,17 @@ export function SettingsView({ onNavigateTab }: SettingsViewProps = {}) {
                     </span>
                     {isAuthenticated && relayStatus?.connected && !isLocalOfflineMode ? (
                       <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium bg-[#edfcf2] text-[#0e8345] border border-[#bbf0cf]">
-                        <span className="size-1.5 rounded-full bg-[#0e8345] animate-ping" />
+                        <span className="size-1.5 rounded-full bg-[#0e8345]" />
                         Online (AWS ap-south-1)
                       </span>
                     ) : isAuthenticated && relayStatus?.status === "stopping" ? (
                       <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium bg-[#fff8e6] text-[#b7791f] border border-[#f5dfa8]">
-                        <span className="size-1.5 rounded-full bg-amber-500 animate-pulse" />
+                        <span className="size-1.5 rounded-full bg-amber-500" />
                         Stopping...
                       </span>
                     ) : isAuthenticated && (relayStatus?.status === "connecting" || relayStatus?.status === "reconnecting") && !isLocalOfflineMode ? (
                       <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium bg-[#fff8e6] text-[#b7791f] border border-[#f5dfa8]">
-                        <span className="size-1.5 rounded-full bg-amber-500 animate-pulse" />
+                        <span className="size-1.5 rounded-full bg-amber-500" />
                         {relayStatus?.status === "reconnecting" ? "Reconnecting..." : "Connecting..."}
                       </span>
                     ) : isAuthenticated && (isLocalOfflineMode || relayStatus?.status === "disabled") ? (
@@ -1104,7 +1337,7 @@ export function SettingsView({ onNavigateTab }: SettingsViewProps = {}) {
                       </span>
                     ) : (
                       <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium bg-[#fff8e6] text-[#b7791f] border border-[#f5dfa8]">
-                        <span className="size-1.5 rounded-full bg-amber-500 animate-pulse" />
+                        <span className="size-1.5 rounded-full bg-amber-500" />
                         Standby
                       </span>
                     )}
@@ -1194,6 +1427,221 @@ export function SettingsView({ onNavigateTab }: SettingsViewProps = {}) {
                   </button>
                 </div>
               )}
+            </div>
+          </div>
+        </section>
+
+        {/* Section 2B: Cloud Brain Sync & Encrypted Vault */}
+        <section className="bg-white rounded-xl border border-[#dfe4eb] overflow-hidden">
+          <div className="px-5 py-4 border-b border-[#dfe4eb] flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <div className="flex items-center gap-2">
+                <h3 className="text-xs font-semibold text-[#1a1a1c] tracking-tight">
+                  Cloud Brain Sync &amp; Zero-Knowledge E2EE
+                </h3>
+                {syncStatus?.e2ee_unlocked ? (
+                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium bg-[#edfcf2] text-[#0e8345] border border-[#bbf0cf]">
+                    <Lock className="size-2.5" />
+                    E2EE Unlocked
+                  </span>
+                ) : (
+                  <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] font-medium bg-[#f0f2f6] text-[#525866] border border-[#dfe4eb]">
+                    Standard TLS
+                  </span>
+                )}
+              </div>
+              <p className="text-[11px] text-[#525866] mt-0.5">
+                Sync OS-tagged playbooks and sanitized memory deltas across devices with optional client-side AES-256-GCM encryption
+              </p>
+            </div>
+
+            <button
+              type="button"
+              onClick={async () => {
+                setSyncingNow(true);
+                soundEngine.playTick();
+                try {
+                  const res = await extraDataService.runCloudSync({ push: true, pull: true });
+                  const latest = await extraDataService.fetchSyncStatus(false);
+                  if (latest && latest.success !== false) setSyncStatus(latest);
+                  if (res.success) {
+                    soundEngine.playSuccessChime();
+                    const deltasCnt = res.uploaded_deltas ?? 0;
+                    const skillsCnt = res.uploaded_skills ?? 0;
+                    toast.success(
+                      `Cloud Brain synced (${deltasCnt} deltas, ${skillsCnt} skills pushed)`
+                    );
+                  } else {
+                    const msg = res.error || (Array.isArray(res.errors) && res.errors[0]) || "Sign in or configure Cloud Hub token to sync";
+                    toast.error(String(msg));
+                  }
+                } finally {
+                  setSyncingNow(false);
+                }
+              }}
+              disabled={syncingNow}
+              className="px-3 py-1.5 rounded-lg bg-[#1677ff] hover:bg-[#0958d9] text-white text-xs font-medium flex items-center gap-1.5 cursor-pointer shrink-0 transition-colors disabled:opacity-50"
+            >
+              <RefreshCw className={`size-3.5 ${syncingNow ? "animate-spin" : ""}`} />
+              <span>{syncingNow ? "Syncing..." : "Sync Now"}</span>
+            </button>
+          </div>
+
+          <div className="divide-y divide-[#dfe4eb]">
+            {/* Telemetry Strip */}
+            <div className="px-5 py-3 bg-[#f8f9fb] flex flex-wrap items-center gap-4 text-[11px] font-mono text-[#525866] tabular-nums">
+              <span>Device: <strong className="text-[#1a1a1c]">{syncStatus?.device_id || "local"}</strong></span>
+              <span>OS: <strong className="text-[#1a1a1c]">{syncStatus?.os_family || "windows"}</strong></span>
+              <span>Pending Deltas: <strong className="text-[#1a1a1c]">{syncStatus?.pending_deltas ?? 0}</strong></span>
+              <span>Local Vault: <strong className="text-[#1a1a1c]">{syncStatus?.local_vault_files ?? 0} files</strong></span>
+            </div>
+
+            {/* Auto-Sync Toggle */}
+            <div className="px-5 py-3.5 flex items-center justify-between gap-4">
+              <div>
+                <div className="text-xs font-semibold text-[#1a1a1c]">
+                  Auto-Sync After Skill Evolution
+                </div>
+                <p className="text-[11px] text-[#525866] mt-0.5">
+                  Automatically push newly crystallized playbooks and sanitized memory deltas when Cloud Hub is linked
+                </p>
+              </div>
+              <input
+                id="sync-auto-evolution"
+                aria-label="Auto-sync after skill evolution"
+                type="checkbox"
+                checked={autoSyncEvolution}
+                onChange={async (e) => {
+                  const nextVal = e.target.checked;
+                  soundEngine.playTick();
+                  setAutoSyncEvolution(nextVal);
+                  const ok = await extraDataService.updateConfig({ sync_auto_after_evolution: nextVal });
+                  if (ok) {
+                    toast.success(nextVal ? "Auto-sync after evolution enabled" : "Auto-sync paused");
+                  } else {
+                    setAutoSyncEvolution(!nextVal);
+                    toast.error("Failed to save sync preference");
+                  }
+                }}
+                className="size-4 accent-[#1677ff] cursor-pointer"
+              />
+            </div>
+
+            {/* OS Filter */}
+            <div className="px-5 py-3.5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div>
+                <div className="text-xs font-semibold text-[#1a1a1c]">
+                  Synced Skill OS-Family Filter
+                </div>
+                <p className="text-[11px] text-[#525866] mt-0.5 tabular-nums">
+                  Choose which OS playbooks synchronize ({skillsForFilter.length} local playbooks indexed)
+                </p>
+              </div>
+              <div className="inline-flex rounded-lg border border-[#dfe4eb] bg-[#f8f9fb] p-0.5 text-[11px]">
+                {(
+                  [
+                    { id: "all", label: "All" },
+                    { id: "windows", label: "Windows" },
+                    { id: "macos", label: "macOS" },
+                    { id: "linux", label: "Linux" },
+                  ] as const
+                ).map((osOpt) => (
+                  <button
+                    key={osOpt.id}
+                    type="button"
+                    onClick={async () => {
+                      soundEngine.playTick();
+                      const prev = syncOsFilter;
+                      setSyncOsFilter(osOpt.id);
+                      const ok = await extraDataService.updateConfig({ sync_os_filter: osOpt.id });
+                      if (ok) {
+                        toast.success(`Skill sync filter set to ${osOpt.label}`);
+                      } else {
+                        setSyncOsFilter(prev);
+                      }
+                    }}
+                    className={`px-2.5 py-1 rounded-md font-medium transition-colors cursor-pointer ${
+                      syncOsFilter === osOpt.id
+                        ? "bg-white text-[#1677ff] shadow-2xs border border-[#dfe4eb]"
+                        : "text-[#525866] hover:text-[#1a1a1c]"
+                    }`}
+                  >
+                    {osOpt.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {/* Zero-Knowledge E2EE Passphrase */}
+            <div className="px-5 py-4 space-y-2.5">
+              <div>
+                <div className="text-xs font-semibold text-[#1a1a1c]">
+                  Zero-Knowledge E2EE Passphrase (Memory-Only)
+                </div>
+                <p className="text-[11px] text-[#525866] mt-0.5">
+                  Passphrase derives an in-process AES-256-GCM key via PBKDF2-HMAC-SHA256 (480k iterations) and is never saved to config.json or sent to AWS.
+                </p>
+              </div>
+
+              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                <input
+                  id="e2ee-passphrase"
+                  aria-label="Zero-Knowledge E2EE Passphrase"
+                  type="password"
+                  autoComplete="new-password"
+                  value={e2eePassphrase}
+                  onChange={(e) => setE2eePassphrase(e.target.value)}
+                  placeholder="Enter E2EE passphrase (min 8 chars) to encrypt sync uploads..."
+                  className="flex-1 rounded-lg border border-[#dfe4eb] bg-[#fafbfc] px-3 py-1.5 text-xs text-[#1a1a1c] focus:bg-white focus:border-[#1677ff] focus:outline-none"
+                />
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    disabled={updatingE2ee || e2eePassphrase.length < 8}
+                    onClick={async () => {
+                      setUpdatingE2ee(true);
+                      soundEngine.playTick();
+                      try {
+                        const res = await extraDataService.setE2eeLock("unlock", e2eePassphrase);
+                        const latest = await extraDataService.fetchSyncStatus(false);
+                        if (latest && latest.success !== false) setSyncStatus(latest);
+                        if (res.success && res.e2ee_unlocked) {
+                          setE2eePassphrase("");
+                          soundEngine.playSuccessChime();
+                          toast.success("E2EE key unlocked in session memory");
+                        } else {
+                          toast.error(res.error || "Failed to unlock E2EE passphrase");
+                        }
+                      } finally {
+                        setUpdatingE2ee(false);
+                      }
+                    }}
+                    className="px-3 py-1.5 rounded-lg bg-[#1a1a1c] hover:bg-[#2c3038] text-white text-xs font-medium cursor-pointer disabled:opacity-50"
+                  >
+                    Unlock E2EE
+                  </button>
+                  {syncStatus?.e2ee_unlocked && (
+                    <button
+                      type="button"
+                      disabled={updatingE2ee}
+                      onClick={async () => {
+                        setUpdatingE2ee(true);
+                        try {
+                          await extraDataService.setE2eeLock("lock");
+                          const latest = await extraDataService.fetchSyncStatus(false);
+                          if (latest && latest.success !== false) setSyncStatus(latest);
+                          toast.info("E2EE session key cleared from memory");
+                        } finally {
+                          setUpdatingE2ee(false);
+                        }
+                      }}
+                      className="px-3 py-1.5 rounded-lg border border-[#fecdd3] bg-[#fff1f2] hover:bg-[#ffe4e6] text-[#e11d48] text-xs font-medium cursor-pointer"
+                    >
+                      Lock
+                    </button>
+                  )}
+                </div>
+              </div>
             </div>
           </div>
         </section>

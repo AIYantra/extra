@@ -4,16 +4,21 @@ Crystallizes discovered fast-paths, workarounds, and anti-stall guardrails
 into versioned, permanent SKILL.md playbooks and updates the KùzuDB memory graph.
 """
 
-import os
+import logging
 import re
 import time
-import logging
 from pathlib import Path
-from typing import Dict, Any, List, Optional
+from typing import Any, Dict, List, Optional
 
-from extra.core.scout.synthesizer import _slugify, scout_and_generate_skill
-from extra.core.memory.ingest import record_action_quirk, record_action_app
 from extra.core.evolution.curator import get_default_skill_directories
+from extra.core.evolution.os_tags import (
+    get_current_os_family,
+    normalize_os_family,
+    parse_skill_frontmatter_text,
+    upsert_skill_frontmatter,
+)
+from extra.core.memory.ingest import record_action_app, record_action_quirk
+from extra.core.scout.synthesizer import _slugify, scout_and_generate_skill
 
 logger = logging.getLogger("extra.evolution.crystallizer")
 
@@ -79,7 +84,6 @@ def _find_existing_skill(slug: str, search_roots: Optional[List[Path]] = None) -
     return None
 
 
-
 def _patch_skill_content(
     content: str,
     workflow_summary: str,
@@ -119,9 +123,7 @@ def _patch_skill_content(
     if friction_points or solutions_found:
         guardrails_header = "## 5. Anti-Stall Guardrails & Caveats"
         existing_normalized = {
-            re.sub(r"\s+", " ", line.strip().lower())
-            for line in content.splitlines()
-            if line.strip()
+            re.sub(r"\s+", " ", line.strip().lower()) for line in content.splitlines() if line.strip()
         }
 
         new_guards = []
@@ -158,7 +160,9 @@ def _patch_skill_content(
 
     # Only append evolution metadata comment if actual new content was injected
     if has_changes:
-        evolution_meta = f"\n<!-- Evolved by Extra Evolution Engine: {evolve_timestamp} | Focus: {workflow_summary} -->\n"
+        evolution_meta = (
+            f"\n<!-- Evolved by Extra Evolution Engine: {evolve_timestamp} | Focus: {workflow_summary} -->\n"
+        )
         content = content.rstrip() + evolution_meta
 
     return content
@@ -174,12 +178,13 @@ def crystallize_skill_evolution(
     fastpath_file: Optional[str] = None,
     is_golden_path: bool = True,
     target_dirs: Optional[List[Path]] = None,
+    os_family: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
     Crystallizes a verified workflow into a permanent skill.
     If the skill already exists, patches it with the newly learned fast path.
     If the skill does not exist, scaffolds it via Extra Scout first, then patches it.
-    
+
     Args:
         app_name: Name of the application (e.g. 'canva', 'blender', 'photoshop').
         workflow_summary: Short summary of what was accomplished (e.g. 'Instagram Poster Direct Injection').
@@ -213,6 +218,9 @@ def crystallize_skill_evolution(
             "summary": f"Evolution for {target_skill_name} was rejected by security guardrails: {violation}",
         }
 
+    # 0. Track whether delta emission should run (skip isolated test target_dirs and mock/test apps)
+    emit_sync_delta = target_dirs is None and not clean_name.startswith(("mock", "test"))
+
     # Target output directories
     if target_dirs is None:
         target_dirs = [d / target_skill_name for d in get_default_skill_directories()]
@@ -233,7 +241,7 @@ def crystallize_skill_evolution(
         else:
             base_content = f"---\nname: {target_skill_name}\ndescription: Automation playbook for {clean_name}.\n---\n# {clean_name.capitalize()} Automation Protocol\n\n## 2. Zero-Stall Fast Paths\n"
 
-    # Patch with evolved intelligence
+    # Patch with evolved intelligence and stamp canonical OS-family + version metadata
     updated_content = _patch_skill_content(
         content=base_content,
         workflow_summary=workflow_summary,
@@ -243,6 +251,17 @@ def crystallize_skill_evolution(
         fastpath_file=fastpath_file,
         is_golden_path=is_golden_path,
     )
+    resolved_os = normalize_os_family(os_family, default=get_current_os_family())
+    updated_content = upsert_skill_frontmatter(
+        updated_content,
+        {
+            "name": target_skill_name,
+            "os_family": resolved_os,
+        },
+        bump_version=True,
+    )
+    fm_after = parse_skill_frontmatter_text(updated_content)
+    skill_ver = int(fm_after.get("skill_version") or "1")
 
     # Save to all target skill directories
     written_paths: List[str] = []
@@ -255,7 +274,7 @@ def crystallize_skill_evolution(
         except Exception as e:
             logger.warning("Could not write evolved skill to %s: %s", d, e)
 
-    # Record in KùzuDB memory (skip for test/mock apps)
+    # Record in Hybrid SQLite memory & local sync delta stream (skip for test/mock apps)
     if not clean_name.startswith("mock") and not clean_name.startswith("test"):
         try:
             record_action_app(app_name=clean_name)
@@ -270,15 +289,58 @@ def crystallize_skill_evolution(
         except Exception as e:
             logger.debug("Memory ingestion during evolution skipped or deferred: %s", e)
 
+        if emit_sync_delta:
+            try:
+                from extra.core.sync.delta_log import append_delta_event
+
+                append_delta_event(
+                    event_type="skill.upsert",
+                    entity_key=target_skill_name,
+                    os_family=resolved_os,
+                    payload={
+                        "app_name": clean_name,
+                        "skill_name": target_skill_name,
+                        "workflow_summary": workflow_summary,
+                        "os_family": resolved_os,
+                        "skill_version": skill_ver,
+                        "updated_at": fm_after.get("updated_at", ""),
+                        "content": updated_content,
+                    },
+                )
+            except Exception as delta_ex:
+                logger.debug("Sync delta emission skipped for evolved skill: %s", delta_ex)
+
+            # Trigger non-blocking push when operator opted in via Cockpit auto-sync toggle
+            try:
+                import json as _json
+
+                cfg_file = Path.home() / ".extra" / "config.json"
+                if cfg_file.exists():
+                    cfg_data = _json.loads(cfg_file.read_text(encoding="utf-8"))
+                    if isinstance(cfg_data, dict) and cfg_data.get("sync_auto_after_evolution"):
+                        import threading
+
+                        from extra.core.sync.cloud_sync import resolve_sync_auth, sync_now
+
+                        _, tok, _ = resolve_sync_auth()
+                        if tok:
+                            threading.Thread(
+                                target=lambda: sync_now(push=True, pull=False),
+                                daemon=True,
+                            ).start()
+            except Exception:
+                pass
 
     return {
         "status": "evolved",
         "app_name": app_name,
         "skill_name": target_skill_name,
+        "os_family": resolved_os,
+        "skill_version": skill_ver,
         "patch_type": patch_type,
         "workflow_summary": workflow_summary,
         "skill_paths": written_paths,
-        "summary": f"Evolved {target_skill_name} ({patch_type}). Injected zero-stall fast path for '{workflow_summary}'.",
+        "summary": f"Evolved {target_skill_name} ({patch_type}, os={resolved_os}, v{skill_ver}). Injected zero-stall fast path for '{workflow_summary}'.",
     }
 
 
@@ -304,4 +366,3 @@ def crystallize_soul_fastpath(
         friction_points=friction_points or [f"Intermittent trigger: {trigger_condition}"],
         solutions_found=solutions_found or [f"Auto-resolved with {resolved_action}"],
     )
-

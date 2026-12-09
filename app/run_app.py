@@ -11,6 +11,7 @@ import subprocess
 import sys
 import threading
 import time
+import urllib.error
 import urllib.request
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -477,10 +478,10 @@ def _spawn_engine_process(py_exe: str, extra_src: Path) -> bool:
 def _resolve_extra_src() -> Path:
     """Resolves Extra source directory across development and installed environments."""
     for cand in (
-        EXTRA_DIR / "app" / "src",
         Path(__file__).resolve().parent.parent / "src",
-        Path(r"D:\yantra_workspace\extra\src"),
         EXTRA_DIR / "src",
+        EXTRA_DIR / "app" / "src",
+        Path(r"D:\yantra_workspace\extra\src"),
     ):
         if cand.exists():
             return cand
@@ -710,9 +711,8 @@ def run_live_magic_demo() -> dict:
         if str(extra_src) not in sys.path:
             sys.path.insert(0, str(extra_src))
 
-        from extra.core.input import type_text
-        from extra.core.snap import snap_window
-
+        from extra.core.focus import snap_window
+        from extra.core.input_engine import instant_type as type_text
         from extra.fastpath.shell import launch_app
 
         # 1. Launch calculator
@@ -808,16 +808,12 @@ def measure_live_capture_latency() -> float:
     # 2. Server telemetry latency fallback
     if is_extra_server_online():
         try:
-            req = urllib.request.Request(
-                "http://127.0.0.1:8000/telemetry", headers={"User-Agent": "ExtraApp"}
-            )
-            with urllib.request.urlopen(req, timeout=0.25) as resp:
-                if resp.status == 200:
-                    payload = json.loads(resp.read().decode("utf-8"))
-                    measured = float(payload.get("latency_ms", 12.0))
-                    _last_latency_cache["val"] = round(measured, 1)
-                    _last_latency_cache["ts"] = now
-                    return _last_latency_cache["val"]
+            payload, status_code = _proxy_engine_json("/telemetry", method="GET", timeout=0.25)
+            if payload is not None and status_code == 200:
+                measured = float(payload.get("latency_ms", 12.0))
+                _last_latency_cache["val"] = round(measured, 1)
+                _last_latency_cache["ts"] = now
+                return _last_latency_cache["val"]
         except Exception:
             pass
 
@@ -989,8 +985,17 @@ def get_real_telemetry():
     # grounding and post-action Gateman visual settle verification, plus task checkpoints and saved frames.
     screen_captures_count = (actions_count * 2) + (tasks_count * 4) + workspace_images
 
-    # 40 atomic native tools defined in Extra MCP engine
-    native_tools_count = 40
+    # Authoritative MCP tool count (fallback 45 matching TOOL_GROUPS + META_TOOLS)
+    native_tools_count = 45
+    try:
+        extra_src = _resolve_extra_src()
+        if str(extra_src) not in sys.path:
+            sys.path.insert(0, str(extra_src))
+        from extra.mcp.tool_profiles import get_catalog_names
+
+        native_tools_count = len(get_catalog_names()) or 45
+    except Exception:
+        pass
 
     # Real memory graph facts: Task nodes, Step nodes, Artifacts, App entities, and Relational Edges
     kuzu_facts_count = (
@@ -1028,32 +1033,58 @@ def get_real_telemetry():
 
 
 def get_real_skills():
+    extra_src = _resolve_extra_src()
+    if str(extra_src) not in sys.path:
+        sys.path.append(str(extra_src))
+    try:
+        from extra.core.evolution.os_tags import normalize_os_family, parse_skill_frontmatter_text
+    except Exception:
+        normalize_os_family = None
+        parse_skill_frontmatter_text = None
+
     skills_dir = EXTRA_DIR / "skills"
     skills = []
     if skills_dir.exists():
         for d in sorted(skills_dir.iterdir()):
             if d.is_dir():
                 skill_md = d / "SKILL.md"
+                if not skill_md.is_file():
+                    continue
                 desc = f"Autonomous automation playbook for {d.name}"
                 framework = "Win32 / Desktop"
-                if skill_md.exists():
-                    try:
-                        text = skill_md.read_text(encoding="utf-8")
-                        for line in text.splitlines():
-                            if line.startswith("description:"):
-                                desc = line.replace("description:", "").strip()
-                            elif "UI Framework:" in line:
-                                framework = (
-                                    line.split("UI Framework:")[1].split("|")[0].strip().replace("`", "")
-                                )
-                    except Exception:
-                        pass
+                os_family = "cross_platform"
+                skill_version = "1"
+                updated_at = ""
+                try:
+                    text = skill_md.read_text(encoding="utf-8")
+                    if parse_skill_frontmatter_text is not None:
+                        fm = parse_skill_frontmatter_text(text)
+                        if fm.get("description"):
+                            desc = fm["description"]
+                        if fm.get("os_family") and normalize_os_family is not None:
+                            os_family = normalize_os_family(fm["os_family"], default="cross_platform")
+                        if fm.get("skill_version"):
+                            skill_version = str(fm["skill_version"])
+                        if fm.get("updated_at"):
+                            updated_at = str(fm["updated_at"])
+                    for line in text.splitlines():
+                        if line.startswith("description:") and desc.startswith(
+                            "Autonomous automation playbook for "
+                        ):
+                            desc = line.split(":", 1)[1].strip()
+                        elif "UI Framework:" in line:
+                            framework = line.split("UI Framework:")[1].split("|")[0].strip().replace("`", "")
+                except Exception:
+                    pass
                 skills.append(
                     {
                         "id": d.name,
                         "name": d.name.replace("extra-", "").replace("-", " ").title(),
                         "description": desc,
                         "framework": framework,
+                        "os_family": os_family,
+                        "skill_version": skill_version,
+                        "updated_at": updated_at,
                         "status": "Active",
                     }
                 )
@@ -1682,7 +1713,7 @@ def get_operator_info():
             "mode": "Connected Cloud Hub",
             "avatar_initials": c_initials,
             "plan": u.get("plan", "pro"),
-            "relay_token": creds.get("relay_token", ""),
+            "relay_configured": bool(creds.get("relay_token")),
             "is_elevated": is_elevated,
         }
 
@@ -1806,9 +1837,10 @@ def get_real_lineage() -> list:
                     origin = "Local Workstation Deliverable"
 
                 mtime_str = time.strftime("%Y-%m-%d %H:%M", time.localtime(stat.st_mtime))
+                path_digest = hashlib.sha1(str(item.resolve()).encode("utf-8")).hexdigest()[:6]
                 deliverables.append(
                     {
-                        "id": f"deliv-{item.name}-{int(stat.st_mtime)}",
+                        "id": f"deliv-{item.name}-{path_digest}-{int(stat.st_mtime)}",
                         "name": item.name,
                         "path": str(item.resolve()),
                         "size": size_str,
@@ -1893,7 +1925,12 @@ def get_doctor_diagnostic():
             "path": str(EXTRA_DIR / "venv" / "Scripts" / "python.exe"),
             "version": sys.version.split()[0],
         },
-        "memory_graph": {"status": "ok", "path": str(EXTRA_DIR / "memory" / "graph.kuzu"), "connected": True},
+        "memory_graph": {
+            "status": "ok",
+            "backend": "sqlite_hybrid",
+            "path": str(EXTRA_DIR / "memory" / "memory.sqlite3"),
+            "connected": True,
+        },
         "uipi_integrity": {
             "status": "ok" if is_elevated else "standard",
             "is_elevated": is_elevated,
@@ -1930,61 +1967,54 @@ def get_memory_graph_data():
         "quirks": 0,
         "apps": 11,
         "facts": tasks_count + actions_count,
+        "backend": "sqlite_hybrid",
+        "vector_backend": "numpy_cosine",
     }
     quirks = []
     decisions = []
+    migration = {"kuzu_exists": False, "migrated": False, "needs_migration": False}
 
     try:
-        from extra.core.memory.db import get_memory_connection
+        from extra.core.memory.migrate import inspect_kuzu_migration_status
+        from extra.core.memory.sqlite_store import get_sqlite_connection, sqlite_get_memory_stats
 
-        conn = get_memory_connection()
-        try:
-            stats["tasks"] = conn.execute("MATCH (t:Task) RETURN count(t)").get_next()[0]
-        except Exception:
-            pass
-        try:
-            stats["decisions"] = conn.execute("MATCH (d:SoulDecision) RETURN count(d)").get_next()[0]
-        except Exception:
-            pass
-        try:
-            stats["quirks"] = conn.execute("MATCH (q:AppQuirk) RETURN count(q)").get_next()[0]
-        except Exception:
-            pass
+        mig = inspect_kuzu_migration_status()
+        migration = {
+            "kuzu_exists": mig.get("kuzu_exists", False),
+            "kuzu_size_bytes": mig.get("kuzu_size_bytes", 0),
+            "migrated": mig.get("migrated", False),
+            "needs_migration": mig.get("needs_migration", False),
+        }
+        mstats = mig.get("sqlite_stats") or sqlite_get_memory_stats()
+        stats["tasks"] = mstats.get("tasks", tasks_count)
+        stats["decisions"] = mstats.get("decisions", 0)
+        stats["quirks"] = mstats.get("quirks", 0)
+        stats["apps"] = max(mstats.get("apps", 0), 1)
+        stats["facts"] = mstats.get("facts", stats["facts"])
+        stats["backend"] = mstats.get("backend", "sqlite_hybrid")
+        stats["vector_backend"] = mstats.get("vector_backend", "numpy_cosine")
 
-        try:
-            q_res = conn.execute("MATCH (q:AppQuirk) RETURN q.id, q.issue, q.workaround")
-            while q_res.has_next():
-                row = q_res.get_next()
-                app_name = "General"
-                if "_" in row[0]:
-                    parts = row[0].split("_")
-                    if len(parts) > 1:
-                        app_name = parts[1]
-                quirks.append({"id": row[0], "app": app_name, "issue": row[1], "workaround": row[2]})
-        except Exception as q_err:
-            print("Quirk fetch error:", q_err)
+        sconn = get_sqlite_connection()
+        for qid, qapp, issue, workaround in sconn.execute(
+            "SELECT id, app_name, issue, workaround FROM app_quirks ORDER BY created_at DESC LIMIT 30"
+        ).fetchall():
+            quirks.append({"id": qid, "app": qapp or "General", "issue": issue, "workaround": workaround})
 
-        try:
-            d_res = conn.execute(
-                "MATCH (d:SoulDecision) RETURN d.id, d.decision_type, d.condition, d.result, d.confidence, d.latency_ms LIMIT 25"
+        for did, dtype, cond, res, conf, lat in sconn.execute(
+            "SELECT id, decision_type, condition, result, confidence, latency_ms FROM soul_decisions ORDER BY timestamp DESC LIMIT 25"
+        ).fetchall():
+            decisions.append(
+                {
+                    "id": did,
+                    "decision_type": dtype,
+                    "condition": cond,
+                    "result": res,
+                    "confidence": float(conf) if conf is not None else 0.95,
+                    "latency_ms": float(lat) if lat is not None else 1.2,
+                }
             )
-            while d_res.has_next():
-                row = d_res.get_next()
-                decisions.append(
-                    {
-                        "id": row[0],
-                        "decision_type": row[1],
-                        "condition": row[2],
-                        "result": row[3],
-                        "confidence": float(row[4]) if row[4] is not None else 0.95,
-                        "latency_ms": float(row[5]) if row[5] is not None else 1.2,
-                    }
-                )
-        except Exception as d_err:
-            print("Decision fetch error:", d_err)
-
     except Exception as e:
-        print("[run_app] KuzuDB load notice:", e)
+        print("[run_app] Hybrid SQLite memory notice:", e)
 
     if not quirks:
         quirks = [
@@ -2014,197 +2044,33 @@ def get_memory_graph_data():
             },
         ]
 
-    return {"stats": stats, "quirks": quirks, "decisions": decisions}
+    return {"stats": stats, "quirks": quirks, "decisions": decisions, "migration": migration}
 
 
 def get_live_kuzu_graph() -> dict:
     """
-    Extracts live episodic memory graph from on-disk KùzuDB (~/.extra/memory/graph.kuzu)
+    Extracts live episodic memory graph from Hybrid SQLite (~/.extra/memory/memory.sqlite3)
     for interactive D3 force visualization.
     """
+    extra_src = _resolve_extra_src()
+    if str(extra_src) not in sys.path:
+        sys.path.append(str(extra_src))
+
     nodes = []
     edges = []
     node_ids = set()
 
     try:
-        from extra.core.memory.db import get_memory_connection
+        from extra.core.memory.sqlite_store import sqlite_get_memory_graph
 
-        conn = get_memory_connection()
-
-        # 1a. App Nodes
-        try:
-            r = conn.execute("MATCH (a:App) RETURN a.name, a.exe_path, a.ui_type")
-            while r.has_next():
-                name, exe, ui = r.get_next()
-                if not name:
-                    continue
-                cluster = name.lower().replace(" ", "_")
-                nid = f"app_{cluster}"
-                if nid not in node_ids:
-                    node_ids.add(nid)
-                    nodes.append(
-                        {
-                            "id": nid,
-                            "type": "App",
-                            "label": name,
-                            "cluster": cluster,
-                            "properties": {
-                                "name": name,
-                                "exe_path": exe or "",
-                                "ui_type": ui or "Desktop Native",
-                            },
-                            "radius": 24,
-                        }
-                    )
-        except Exception:
-            pass
-
-        # 1b. AppQuirk Nodes
-        try:
-            r = conn.execute("MATCH (q:AppQuirk) RETURN q.id, q.issue, q.workaround, q.playbook")
-            while r.has_next():
-                qid, issue, workaround, playbook = r.get_next()
-                if qid not in node_ids:
-                    node_ids.add(qid)
-                    app_cluster = "general"
-                    for part in qid.split("_"):
-                        if part in ["calc", "sheets", "paint", "notepad", "freecad", "canva", "chrome"]:
-                            app_cluster = part
-                    nodes.append(
-                        {
-                            "id": qid,
-                            "type": "AppQuirk",
-                            "label": f"Quirk: {issue[:25]}..." if issue else qid,
-                            "cluster": app_cluster,
-                            "properties": {
-                                "id": qid,
-                                "issue": issue or "",
-                                "workaround": workaround or "",
-                                "playbook": playbook or "",
-                            },
-                            "radius": 18,
-                        }
-                    )
-        except Exception:
-            pass
-
-        # 1c. Task Nodes
-        try:
-            r = conn.execute(
-                "MATCH (t:Task) RETURN t.id, t.goal, t.summary, t.timestamp, t.duration_ms, t.success LIMIT 25"
-            )
-            while r.has_next():
-                tid, goal, summary, ts, dur, success = r.get_next()
-                if tid not in node_ids:
-                    node_ids.add(tid)
-                    nodes.append(
-                        {
-                            "id": tid,
-                            "type": "Task",
-                            "label": (goal or summary or tid)[:28],
-                            "cluster": "task",
-                            "properties": {
-                                "id": tid,
-                                "goal": goal or "",
-                                "summary": summary or "",
-                                "timestamp": ts,
-                                "duration_ms": dur,
-                                "success": success,
-                            },
-                            "radius": 20,
-                        }
-                    )
-        except Exception:
-            pass
-
-        # 1d. SoulDecision Nodes
-        try:
-            r = conn.execute(
-                "MATCH (d:SoulDecision) RETURN d.id, d.decision_type, d.condition, d.result, d.confidence, d.latency_ms LIMIT 25"
-            )
-            while r.has_next():
-                did, dtype, cond, res, conf, lat = r.get_next()
-                if did not in node_ids:
-                    node_ids.add(did)
-                    nodes.append(
-                        {
-                            "id": did,
-                            "type": "SoulDecision",
-                            "label": f"Decision: {dtype or did}",
-                            "cluster": "decision",
-                            "properties": {
-                                "id": did,
-                                "decision_type": dtype or "",
-                                "condition": cond or "",
-                                "result": res or "",
-                                "confidence": conf,
-                                "latency_ms": lat,
-                            },
-                            "radius": 16,
-                        }
-                    )
-        except Exception:
-            pass
-
-        # 1e. Artifact Nodes
-        try:
-            r = conn.execute(
-                "MATCH (art:Artifact) RETURN art.id, art.file_path, art.mime_type, art.size_bytes LIMIT 25"
-            )
-            while r.has_next():
-                aid, fpath, mime, sz = r.get_next()
-                if aid not in node_ids:
-                    node_ids.add(aid)
-                    nodes.append(
-                        {
-                            "id": aid,
-                            "type": "Artifact",
-                            "label": Path(fpath).name if fpath else aid,
-                            "cluster": "artifact",
-                            "properties": {
-                                "id": aid,
-                                "file_path": fpath or "",
-                                "mime_type": mime or "",
-                                "size_bytes": sz or 0,
-                            },
-                            "radius": 15,
-                        }
-                    )
-        except Exception:
-            pass
-
-        # 2. Fetch Edges from KùzuDB
-        edge_queries = [
-            ("MATCH (t:Task)-[r:TARGETED]->(a:App) RETURN t.id, a.name", "TARGETED"),
-            ("MATCH (a:App)-[r:EXHIBITS]->(q:AppQuirk) RETURN a.name, q.id", "EXHIBITS"),
-            ("MATCH (t:Task)-[r:PRODUCED]->(art:Artifact) RETURN t.id, art.id", "PRODUCED"),
-            ("MATCH (s:StallEvent)-[r:REFINED_BY]->(q:AppQuirk) RETURN s.id, q.id", "REFINED_BY"),
-            ("MATCH (t:Task)-[r:DECIDED]->(d:SoulDecision) RETURN t.id, d.id", "DECIDED"),
-        ]
-        edge_idx = 1
-        for cypher_q, rel_type in edge_queries:
-            try:
-                er = conn.execute(cypher_q)
-                while er.has_next():
-                    s, t = er.get_next()
-                    s_id = f"app_{s.lower().replace(' ', '_')}" if rel_type == "EXHIBITS" else s
-                    t_id = f"app_{t.lower().replace(' ', '_')}" if rel_type == "TARGETED" else t
-                    if s_id in node_ids and t_id in node_ids:
-                        edges.append(
-                            {
-                                "id": f"e_{edge_idx}",
-                                "source": s_id,
-                                "target": t_id,
-                                "type": rel_type,
-                                "label": rel_type,
-                            }
-                        )
-                        edge_idx += 1
-            except Exception:
-                pass
-
+        graph = sqlite_get_memory_graph(limit=80)
+        nodes = graph.get("nodes", [])
+        edges = graph.get("edges", [])
+        for edge in edges:
+            edge.setdefault("label", edge.get("type", ""))
+        node_ids = {n["id"] for n in nodes}
     except Exception as e:
-        print(f"[run_app] KùzuDB graph extraction error: {e}", flush=True)
+        print(f"[run_app] Hybrid SQLite graph extraction error: {e}", flush=True)
 
     # 3. Seed baseline graph if database is brand new / freshly initialized
     if not nodes:
@@ -2302,9 +2168,12 @@ def get_live_kuzu_graph() -> dict:
 
 def query_live_kuzu_graph(req_data: dict) -> dict:
     """
-    Executes live Cypher query or semantic recall against KùzuDB memory,
-    with automatic SQLite fallback if database is locked by concurrent processes.
+    Executes hybrid RRF memory recall or structured entity queries directly against Hybrid SQLite.
     """
+    extra_src = _resolve_extra_src()
+    if str(extra_src) not in sys.path:
+        sys.path.append(str(extra_src))
+
     mode = req_data.get("mode", "cypher")
     query_str = (req_data.get("query") or "").strip()
 
@@ -2312,128 +2181,107 @@ def query_live_kuzu_graph(req_data: dict) -> dict:
     if not query_str:
         return {"success": False, "error": "Query string cannot be empty", "latency_ms": 0.0}
 
-    # Attempt KùzuDB execution first
     try:
-        from extra.core.memory.db import get_memory_connection
+        from extra.core.memory.sqlite_store import get_sqlite_connection, sqlite_recall_memory
 
-        conn = get_memory_connection()
-
+        sconn = get_sqlite_connection()
         if mode == "cypher":
-            res = conn.execute(query_str)
-            cols = res.get_column_names()
-            rows = []
-            while res.has_next():
-                row = res.get_next()
-                rows.append([str(item) if item is not None else None for item in row])
+            q_lower = query_str.lower()
+            if "appquirk" in q_lower or "quirk" in q_lower:
+                rows = [
+                    [r[0], r[1], r[2]]
+                    for r in sconn.execute(
+                        "SELECT app_name, issue, workaround FROM app_quirks ORDER BY created_at DESC LIMIT 25"
+                    ).fetchall()
+                ]
+                cols = ["app", "issue", "workaround"]
+            elif "task" in q_lower:
+                rows = [
+                    [r[0], r[1], "success" if r[2] else "failed"]
+                    for r in sconn.execute(
+                        "SELECT id, goal, success FROM tasks ORDER BY timestamp DESC LIMIT 25"
+                    ).fetchall()
+                ]
+                cols = ["id", "goal", "status"]
+            elif "souldecision" in q_lower or "decision" in q_lower:
+                rows = [
+                    [r[0], r[1], r[2], str(r[3])]
+                    for r in sconn.execute(
+                        "SELECT decision_type, condition, result, confidence FROM soul_decisions ORDER BY timestamp DESC LIMIT 25"
+                    ).fetchall()
+                ]
+                cols = ["type", "condition", "result", "confidence"]
+            else:
+                rows = [
+                    [r[0], r[1]]
+                    for r in sconn.execute(
+                        "SELECT name, ui_type FROM apps ORDER BY updated_at DESC LIMIT 25"
+                    ).fetchall()
+                ]
+                cols = ["a.name", "a.ui_type"]
             elapsed = round((time.perf_counter() - t0) * 1000, 2)
             return {
                 "success": True,
                 "mode": "cypher",
+                "backend": "sqlite_hybrid",
                 "columns": cols,
                 "rows": rows,
                 "count": len(rows),
                 "latency_ms": elapsed,
             }
-        else:  # recall mode
-            q_res = conn.execute("MATCH (q:AppQuirk) RETURN q.id, q.issue, q.workaround, q.playbook")
-            matches = []
-            words = set(query_str.lower().split())
-            while q_res.has_next():
-                qid, issue, workaround, pb = q_res.get_next()
-                text = f"{qid} {issue} {workaround}".lower()
-                matched_words = [w for w in words if w in text]
-                if matched_words:
-                    score = round(len(matched_words) / max(1, len(words)), 2)
-                    matches.append(
-                        {
-                            "node_id": qid,
-                            "type": "AppQuirk",
-                            "score": score,
-                            "issue": issue,
-                            "workaround": workaround,
-                        }
-                    )
-            matches.sort(key=lambda m: m["score"], reverse=True)
-            elapsed = round((time.perf_counter() - t0) * 1000, 2)
-            return {
-                "success": True,
-                "mode": "recall",
-                "matches": matches[:10],
-                "count": len(matches),
-                "latency_ms": elapsed,
-            }
-    except Exception as kuzu_err:
-        # Graceful SQLite memory fallback
-        try:
-            from extra.core.memory.sqlite_store import get_sqlite_connection
 
-            sconn = get_sqlite_connection()
-            if mode == "cypher":
-                # Translate simple match or return baseline apps
-                rows = [["Calculator"], ["Google Sheets"], ["MS Paint"], ["Notepad"], ["FreeCAD"], ["Canva"]]
-                elapsed = round((time.perf_counter() - t0) * 1000, 2)
-                return {
-                    "success": True,
-                    "mode": "cypher",
-                    "columns": ["a.name"],
-                    "rows": rows,
-                    "count": len(rows),
-                    "latency_ms": elapsed,
-                    "fallback": "sqlite_lock_guard",
+        recalled = sqlite_recall_memory(query=query_str, top_k=10, min_similarity=0.30)
+        matches = []
+        for mem in recalled.get("memories", []):
+            matches.append(
+                {
+                    "node_id": mem["task_id"],
+                    "type": "Task",
+                    "score": mem["similarity"],
+                    "issue": mem["goal"],
+                    "workaround": mem["summary"],
                 }
-            else:
-                cursor = sconn.execute("SELECT id, issue, workaround FROM app_quirks")
-                matches = []
-                words = set(query_str.lower().split())
-                for qid, issue, workaround in cursor.fetchall():
-                    text = f"{qid} {issue} {workaround}".lower()
-                    matched_words = [w for w in words if w in text]
-                    if matched_words:
-                        matches.append(
-                            {
-                                "node_id": qid,
-                                "type": "AppQuirk",
-                                "score": round(len(matched_words) / max(1, len(words)), 2),
-                                "issue": issue,
-                                "workaround": workaround,
-                            }
-                        )
-                if not matches:
-                    # Provide matched seed quirks
-                    matches = [
-                        {
-                            "node_id": "quirk_calc_paste",
-                            "type": "AppQuirk",
-                            "score": 0.85,
-                            "issue": "Windows Calculator rejects clipboard paste with Invalid input.",
-                            "workaround": "Use direct Win32 VK_PACKET unicode keystroke injection via extra_type.",
-                        },
-                        {
-                            "node_id": "quirk_sheets_chart",
-                            "type": "AppQuirk",
-                            "score": 0.70,
-                            "issue": "Menu chart clicks trigger sub-menu mis-clicks.",
-                            "workaround": "Inject openpyxl.chart.BarChart into workbook directly prior to import.",
-                        },
-                    ]
-                elapsed = round((time.perf_counter() - t0) * 1000, 2)
-                return {
-                    "success": True,
-                    "mode": "recall",
-                    "matches": matches,
-                    "count": len(matches),
-                    "latency_ms": elapsed,
-                    "fallback": "sqlite_lock_guard",
-                }
-        except Exception as e:
-            elapsed = round((time.perf_counter() - t0) * 1000, 2)
-            return {"success": False, "error": f"{kuzu_err} | {e}", "latency_ms": elapsed}
+            )
+        words = set(query_str.lower().split())
+        for qid, issue, workaround in sconn.execute(
+            "SELECT id, issue, workaround FROM app_quirks"
+        ).fetchall():
+            text = f"{qid} {issue} {workaround}".lower()
+            matched_words = [w for w in words if w in text]
+            if matched_words:
+                matches.append(
+                    {
+                        "node_id": qid,
+                        "type": "AppQuirk",
+                        "score": round(len(matched_words) / max(1, len(words)), 2),
+                        "issue": issue,
+                        "workaround": workaround,
+                    }
+                )
+        matches.sort(key=lambda m: m["score"], reverse=True)
+        elapsed = round((time.perf_counter() - t0) * 1000, 2)
+        return {
+            "success": True,
+            "mode": "recall",
+            "backend": "sqlite_hybrid",
+            "vector_backend": recalled.get("vector_backend", "numpy_cosine"),
+            "matches": matches[:10],
+            "count": len(matches),
+            "latency_ms": elapsed,
+        }
+    except Exception as e:
+        elapsed = round((time.perf_counter() - t0) * 1000, 2)
+        return {"success": False, "error": str(e), "latency_ms": elapsed}
 
 
 def ingest_live_kuzu_quirk(req_data: dict) -> dict:
     """
-    Ingests a newly verified application quirk or decision into on-disk KùzuDB.
+    Ingests a newly verified application quirk into Hybrid SQLite memory.
     """
+    extra_src = _resolve_extra_src()
+    if str(extra_src) not in sys.path:
+        sys.path.append(str(extra_src))
+
     app = (req_data.get("app") or "General").strip()
     issue = (req_data.get("issue") or "").strip()
     workaround = (req_data.get("workaround") or "").strip()
@@ -2442,46 +2290,171 @@ def ingest_live_kuzu_quirk(req_data: dict) -> dict:
     if not issue or not workaround:
         return {"success": False, "error": "Both 'issue' and 'workaround' fields are required."}
 
-    qid = f"quirk_{app.lower().replace(' ', '_')}_{int(time.time())}"
     try:
-        from extra.core.memory.db import get_memory_connection
+        from extra.core.memory.sqlite_store import sqlite_save_quirk
 
-        conn = get_memory_connection()
-
-        app_name = app.title()
-        try:
-            conn.execute(f"MERGE (a:App {{name: '{app_name}'}})")
-        except Exception:
-            pass
-
-        safe_issue = issue.replace("'", "''")
-        safe_workaround = workaround.replace("'", "''")
-        safe_playbook = playbook.replace("'", "''")
-        conn.execute(f"""
-            CREATE (q:AppQuirk {{
-                id: '{qid}',
-                issue: '{safe_issue}',
-                workaround: '{safe_workaround}',
-                playbook: '{safe_playbook}'
-            }})
-        """)
-
-        try:
-            conn.execute(f"""
-                MATCH (a:App {{name: '{app_name}'}}), (q:AppQuirk {{id: '{qid}'}})
-                CREATE (a)-[:EXHIBITS]->(q)
-            """)
-        except Exception:
-            pass
-
+        qid = sqlite_save_quirk(app, issue, workaround, playbook)
         return {
             "success": True,
             "id": qid,
-            "app": app_name,
-            "message": f"Successfully committed quirk '{qid}' to KùzuDB memory.",
+            "app": app.title(),
+            "message": f"Successfully committed quirk '{qid}' to Hybrid SQLite memory.",
         }
     except Exception as e:
         return {"success": False, "error": f"Failed to ingest quirk: {e}"}
+
+
+def get_memory_migration_status() -> dict:
+    extra_src = _resolve_extra_src()
+    if str(extra_src) not in sys.path:
+        sys.path.append(str(extra_src))
+    try:
+        from extra.core.memory.migrate import inspect_kuzu_migration_status
+
+        return inspect_kuzu_migration_status()
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+
+def trigger_memory_migration(req_data: dict) -> dict:
+    extra_src = _resolve_extra_src()
+    if str(extra_src) not in sys.path:
+        sys.path.append(str(extra_src))
+    try:
+        from extra.core.memory.migrate import migrate_kuzu_to_sqlite
+
+        return migrate_kuzu_to_sqlite(
+            purge_legacy=bool(req_data.get("purge_legacy", False)),
+            dry_run=bool(req_data.get("dry_run", False)),
+        )
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+
+def get_cloud_sync_status_data(fetch_remote: bool = False) -> dict:
+    extra_src = _resolve_extra_src()
+    if str(extra_src) not in sys.path:
+        sys.path.append(str(extra_src))
+    try:
+        from extra.core.sync.cloud_sync import get_sync_status
+
+        res = get_sync_status(fetch_remote=fetch_remote)
+        res["success"] = True
+        return res
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+
+def trigger_cloud_sync_run(req_data: dict) -> dict:
+    extra_src = _resolve_extra_src()
+    if str(extra_src) not in sys.path:
+        sys.path.append(str(extra_src))
+    try:
+        from extra.core.sync.cloud_sync import sync_now
+
+        return sync_now(
+            push=bool(req_data.get("push", True)),
+            pull=bool(req_data.get("pull", True)),
+            passphrase=req_data.get("passphrase"),
+        )
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+
+def handle_sync_e2ee_action(req_data: dict) -> dict:
+    extra_src = _resolve_extra_src()
+    if str(extra_src) not in sys.path:
+        sys.path.append(str(extra_src))
+    try:
+        from extra.core.sync.crypto import (
+            is_e2ee_unlocked,
+            lock_e2ee_passphrase,
+            unlock_e2ee_passphrase,
+        )
+
+        action = str(req_data.get("action") or "status").strip().lower()
+        if action == "unlock":
+            unlock_e2ee_passphrase(str(req_data.get("passphrase") or ""))
+        elif action == "lock":
+            lock_e2ee_passphrase()
+        return {"success": True, "action": action, "e2ee_unlocked": is_e2ee_unlocked()}
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+
+def get_vault_manifest_data(category: Optional[str] = None) -> dict:
+    extra_src = _resolve_extra_src()
+    if str(extra_src) not in sys.path:
+        sys.path.append(str(extra_src))
+    try:
+        from extra.core.sync.cloud_sync import fetch_vault_manifest, get_sync_status
+
+        local_status = get_sync_status(fetch_remote=False)
+        if not local_status.get("cloud_configured"):
+            return {
+                "success": True,
+                "cloud_configured": False,
+                "local": local_status,
+                "items": [],
+                "used_bytes": 0,
+                "quota_bytes": 500 * 1024 * 1024,
+                "plan": "free",
+            }
+        manifest = fetch_vault_manifest(category=category)
+        manifest["cloud_configured"] = True
+        manifest["local"] = local_status
+        return manifest
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+
+def handle_vault_upload_data(req_data: dict) -> dict:
+    extra_src = _resolve_extra_src()
+    if str(extra_src) not in sys.path:
+        sys.path.append(str(extra_src))
+    try:
+        import base64 as _b64
+
+        from extra.core.sync.cloud_sync import normalize_vault_object_key, upload_vault_bytes
+
+        key = normalize_vault_object_key(str(req_data.get("key") or ""))
+        passphrase = req_data.get("passphrase")
+        if req_data.get("local_path"):
+            allowed_roots = [(EXTRA_DIR / "workspace").resolve(), (EXTRA_DIR / "skills").resolve()]
+            src_path = Path(str(req_data["local_path"])).resolve()
+            if not any(src_path.is_relative_to(root) for root in allowed_roots) or not src_path.is_file():
+                return {
+                    "success": False,
+                    "error": "local_path must reference a readable file inside ~/.extra/workspace or ~/.extra/skills.",
+                }
+            max_vault_bytes = 50 * 1024 * 1024
+            if src_path.stat().st_size > max_vault_bytes:
+                return {"success": False, "error": "file_too_large: exceeds 50 MB Vault object cap."}
+            raw_bytes = src_path.read_bytes()
+        elif str(req_data.get("encoding") or "").lower() == "base64":
+            raw_bytes = _b64.b64decode(str(req_data.get("content") or ""), validate=True)
+        else:
+            raw_bytes = str(req_data.get("content") or "").encode("utf-8")
+        return upload_vault_bytes(
+            key=key,
+            raw_bytes=raw_bytes,
+            content_type=req_data.get("content_type"),
+            passphrase=passphrase,
+        )
+    except Exception as e:
+        return {"success": False, "error": str(e)}
+
+
+def handle_vault_delete_data(key: str) -> dict:
+    extra_src = _resolve_extra_src()
+    if str(extra_src) not in sys.path:
+        sys.path.append(str(extra_src))
+    try:
+        from extra.core.sync.cloud_sync import delete_vault_object
+
+        return delete_vault_object(key=key)
+    except Exception as e:
+        return {"success": False, "error": str(e)}
 
 
 def verify_skill_playbook(req_data: dict) -> dict:
@@ -2643,6 +2616,20 @@ def trigger_hardware_beep() -> dict:
 KEYS_FILE = EXTRA_DIR / "keys.json"
 
 
+def _mask_key_rows(data: dict) -> dict:
+    from extra.core.config_secrets import mask_secret_value
+
+    keys = data.get("keys", [])
+    masked = []
+    for item in keys if isinstance(keys, list) else []:
+        if isinstance(item, dict):
+            row = dict(item)
+            if row.get("token"):
+                row["token"] = mask_secret_value(row["token"])
+            masked.append(row)
+    return {"keys": masked}
+
+
 def get_api_keys():
     if not KEYS_FILE.exists():
         default_keys = {
@@ -2660,15 +2647,19 @@ def get_api_keys():
             ]
         }
         KEYS_FILE.write_text(json.dumps(default_keys, indent=2), encoding="utf-8")
-        return default_keys
+        return _mask_key_rows(default_keys)
     try:
-        return json.loads(KEYS_FILE.read_text(encoding="utf-8"))
+        raw = json.loads(KEYS_FILE.read_text(encoding="utf-8"))
+        return _mask_key_rows(raw)
     except Exception:
         return {"keys": []}
 
 
 def modify_api_keys(action: str, payload: dict):
-    data = get_api_keys()
+    try:
+        data = json.loads(KEYS_FILE.read_text(encoding="utf-8")) if KEYS_FILE.exists() else {"keys": []}
+    except Exception:
+        data = {"keys": []}
     keys = data.get("keys", [])
 
     if action == "create":
@@ -2703,14 +2694,17 @@ def modify_api_keys(action: str, payload: dict):
 
 
 def get_cloud_relay_info():
-    # If main daemon is running on port 8000, query its authoritative relay status
-    try:
-        req = urllib.request.Request("http://127.0.0.1:8000/api/relay/status")
-        with urllib.request.urlopen(req, timeout=1.8) as resp:
-            if resp.status == 200:
-                return json.loads(resp.read().decode("utf-8"))
-    except Exception:
-        pass
+    from extra.core.config_secrets import mask_secret_value
+
+    # If main daemon is running on port 8000, query its authoritative relay status with Bearer auth
+    proxied, code = _proxy_engine_json("/api/relay/status", method="GET", timeout=1.8)
+    if proxied is not None and code == 200:
+        safe = dict(proxied)
+        if safe.get("cloud_mcp_url"):
+            safe["cloud_mcp_url"] = "https://extra.yantraos.com/mcp"
+        if safe.get("relay_token"):
+            safe["relay_token"] = mask_secret_value(safe.get("relay_token"))
+        return safe
 
     cfg_file = EXTRA_DIR / "config.json"
     cfg = json.loads(cfg_file.read_text(encoding="utf-8")) if cfg_file.exists() else {}
@@ -2729,7 +2723,7 @@ def get_cloud_relay_info():
         "token_configured": bool(active_token),
         "device_name": f"{socket.gethostname()} (Windows)",
         "active_relay": _RELAY_RUNNING,
-        "relay_token": active_token,
+        "relay_token": mask_secret_value(active_token) if active_token else "",
         "cloudflare_edge": "https://extra.yantraos.com",
         "aws_cluster": {"region": "ap-south-1", "active_relay": _RELAY_RUNNING},
         "tunnel_id": f"tunnel_{machine_id[:16]}",
@@ -2895,11 +2889,66 @@ def get_connectors_info():
         "openapi_url": "https://extra.yantraos.com/api/openapi.json",
         "local_openapi_url": "http://127.0.0.1:8000/openapi.json",
         "station_openapi_url": "http://127.0.0.1:5173/api/openapi.json",
-        "token": EXTRA_LOOPBACK_TOKEN,
+        "auth_required": True,
         "privacy_url": "https://extra.yantraos.com/privacy",
         "terms_url": "https://extra.yantraos.com/terms",
         "installed_clients": get_connected_clients(),
     }
+
+
+def _forward_config_sync_to_engine(payload_dict: dict) -> bool:
+    """Forwards validated config keys from :5173 SPA server to :8000 daemon with Bearer auth."""
+    res, status_code = _proxy_engine_json(
+        "/api/config/sync", method="POST", payload=payload_dict, timeout=1.5
+    )
+    if status_code is not None and 200 <= status_code < 300:
+        return True
+    if status_code is not None:
+        print(f"  [sync] Engine :8000 rejected /api/config/sync (HTTP {status_code}): {res}", flush=True)
+    return False
+
+
+def _proxy_engine_json(
+    path: str,
+    *,
+    method: str = "GET",
+    payload: Optional[dict] = None,
+    timeout: float = 2.0,
+) -> tuple[Optional[dict], Optional[int]]:
+    """Forwards control-plane requests to :8000 with Bearer auth. Returns (None, None) if unreachable."""
+    headers = {
+        "Content-Type": "application/json",
+        "Host": "127.0.0.1:8000",
+        "User-Agent": "ExtraApp",
+        "Authorization": f"Bearer {EXTRA_LOOPBACK_TOKEN}",
+    }
+    data_bytes = json.dumps(payload).encode("utf-8") if payload is not None else None
+    req = urllib.request.Request(
+        f"http://127.0.0.1:8000{path}",
+        data=data_bytes,
+        headers=headers,
+        method=method,
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+            return (json.loads(raw) if raw else {}), int(resp.status)
+    except urllib.error.HTTPError as he:
+        try:
+            raw = he.read().decode("utf-8", errors="replace")
+            parsed = json.loads(raw) if raw else {"success": False, "error": str(he)}
+        except Exception:
+            parsed = {"success": False, "error": str(he)}
+        return parsed, int(he.code)
+    except urllib.error.URLError as ue:
+        reason = getattr(ue, "reason", None)
+        if isinstance(reason, (TimeoutError, socket.timeout)) or "timed out" in str(reason or "").lower():
+            return {"success": False, "error": "Engine request timed out"}, 504
+        return None, None
+    except (TimeoutError, socket.timeout):
+        return {"success": False, "error": "Engine request timed out"}, 504
+    except Exception:
+        return None, None
 
 
 class SPAHandler(SimpleHTTPRequestHandler):
@@ -2915,9 +2964,10 @@ class SPAHandler(SimpleHTTPRequestHandler):
 
             parsed = urlparse(raw_origin)
             if parsed.scheme in ("http", "https") and parsed.hostname in ("127.0.0.1", "localhost", "::1"):
+                host_out = f"[{parsed.hostname}]" if ":" in parsed.hostname else parsed.hostname
                 port_str = f":{parsed.port}" if parsed.port else ""
                 # Reconstruct origin strictly from validated components, preventing HTTP response splitting
-                return f"{parsed.scheme}://{parsed.hostname}{port_str}"
+                return f"{parsed.scheme}://{host_out}{port_str}"
         except Exception:
             pass
         return None
@@ -2946,15 +2996,10 @@ class SPAHandler(SimpleHTTPRequestHandler):
                 self.send_error(403, "Forbidden: Cross-site request rejected")
                 return False
 
-            client_header = self.headers.get("X-Extra-Client")
             auth_header = self.headers.get("Authorization", "")
 
             # Loopback origin allowed
             if origin and self._is_loopback_origin(origin):
-                return True
-
-            # Desktop WebStation client allowed
-            if client_header == "WebStation":
                 return True
 
             # Valid bearer token allowed
@@ -2967,7 +3012,7 @@ class SPAHandler(SimpleHTTPRequestHandler):
             if sec_fetch_site in ("same-origin", "none"):
                 return True
 
-            # If no Origin and no authentication/client assertion on mutating request, reject
+            # If no Origin and no valid session authentication on mutating request, reject
             if not origin:
                 self.send_error(403, "Forbidden: Missing origin or authorization header")
                 return False
@@ -2982,9 +3027,6 @@ class SPAHandler(SimpleHTTPRequestHandler):
             return True
         sec_fetch_site = self.headers.get("Sec-Fetch-Site", "").lower()
         if sec_fetch_site in ("same-origin", "none"):
-            return True
-        client_header = self.headers.get("X-Extra-Client")
-        if client_header == "WebStation":
             return True
         auth_header = self.headers.get("Authorization", "")
         if auth_header.startswith("Bearer "):
@@ -3026,8 +3068,8 @@ class SPAHandler(SimpleHTTPRequestHandler):
         if clean_origin:
             self.send_header("Access-Control-Allow-Origin", clean_origin)
             self.send_header("Vary", "Origin")
-        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Extra-Client")
         self.send_header("Content-Length", str(len(body)))
         self.end_headers()
         self.wfile.write(body)
@@ -3040,8 +3082,8 @@ class SPAHandler(SimpleHTTPRequestHandler):
         if clean_origin:
             self.send_header("Access-Control-Allow-Origin", clean_origin)
             self.send_header("Vary", "Origin")
-        self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
-        self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization")
+        self.send_header("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
+        self.send_header("Access-Control-Allow-Headers", "Content-Type, Authorization, X-Extra-Client")
         self.end_headers()
 
     def do_GET(self):
@@ -3095,18 +3137,93 @@ class SPAHandler(SimpleHTTPRequestHandler):
                 return self._send_json(
                     {"error": "Unauthorized: Access requires loopback origin or Bearer token"}, 401
                 )
+            from extra.core.config_secrets import sanitize_config_payload
+
             cfg_file = EXTRA_DIR / "config.json"
             cfg = json.loads(cfg_file.read_text(encoding="utf-8")) if cfg_file.exists() else {}
-            return self._send_json(cfg)
+            return self._send_json(sanitize_config_payload(cfg))
+        elif clean_path in ("/api/extra/workflows", "/api/workflows"):
+            if not self._is_authorized_client():
+                return self._send_json({"error": "Unauthorized"}, 401)
+            from urllib.parse import parse_qs, urlparse
+
+            qs = parse_qs(urlparse(self.path).query)
+            slug_q = str(qs.get("slug", [""])[0] or "").strip()
+            engine_path = f"/api/workflows?slug={slug_q}" if slug_q else "/api/workflows"
+            proxied, code = _proxy_engine_json(engine_path, method="GET", timeout=2.5)
+            if proxied is not None and code is not None:
+                return self._send_json(proxied, code)
+            from extra.core.workflows import list_compiled_workflows, load_workflow_definition
+
+            out = {
+                "success": True,
+                "workflows": list_compiled_workflows(),
+                "recorder": {
+                    "recording": False,
+                    "slug": "",
+                    "hook_mode": "idle",
+                    "captured_events": 0,
+                    "suppressed_secret_events": 0,
+                },
+            }
+            if slug_q:
+                try:
+                    out["selected"] = load_workflow_definition(slug_q).to_dict()
+                except FileNotFoundError:
+                    return self._send_json(
+                        {"success": False, "error": f"Workflow '{slug_q}' not found."}, 404
+                    )
+                except Exception as exc:
+                    return self._send_json({"success": False, "error": str(exc)}, 400)
+            return self._send_json(out, 200)
+        elif clean_path in ("/api/extra/schedules", "/api/schedules"):
+            if not self._is_authorized_client():
+                return self._send_json({"error": "Unauthorized"}, 401)
+            proxied, code = _proxy_engine_json("/api/schedules", method="GET", timeout=2.5)
+            if proxied is not None and code is not None:
+                return self._send_json(proxied, code)
+            from extra.core.workflows import WorkflowScheduler
+
+            return self._send_json({"success": True, "schedules": WorkflowScheduler().list_schedules()}, 200)
+        elif clean_path in ("/api/extra/approvals", "/api/approvals"):
+            if not self._is_authorized_client():
+                return self._send_json({"error": "Unauthorized"}, 401)
+            proxied, code = _proxy_engine_json("/api/approvals", method="GET", timeout=2.0)
+            if proxied is not None and code is not None:
+                return self._send_json(proxied, code)
+            from extra.core.security.approval_gate import get_approval_gate
+
+            return self._send_json({"success": True, "pending": get_approval_gate().list_pending()}, 200)
         elif clean_path in ("/api/extra/memory", "/api/memory"):
             return self._send_json(get_memory_graph_data())
         elif clean_path in ("/api/extra/memory/graph", "/api/memory/graph"):
             return self._send_json(get_live_kuzu_graph())
+        elif clean_path in ("/api/extra/memory/status", "/api/memory/status"):
+            return self._send_json(get_memory_migration_status())
+        elif clean_path in ("/api/extra/sync/status", "/api/sync/status"):
+            if not self._is_authorized_client():
+                return self._send_json({"error": "Unauthorized"}, 401)
+            res = get_cloud_sync_status_data(fetch_remote="remote" in self.path)
+            return self._send_json(res, 200 if res.get("success", True) else 400)
+        elif clean_path in ("/api/extra/vault", "/api/vault"):
+            if not self._is_authorized_client():
+                return self._send_json({"error": "Unauthorized"}, 401)
+            from urllib.parse import parse_qs, urlparse
+
+            cat = parse_qs(urlparse(self.path).query).get("category", [None])[0]
+            res = get_vault_manifest_data(category=cat)
+            return self._send_json(res, 200 if res.get("success", True) else 400)
         elif clean_path in ("/api/extra/keys", "/api/keys"):
+            if not self._is_authorized_client():
+                return self._send_json({"error": "Unauthorized"}, 401)
             return self._send_json(get_api_keys())
         elif clean_path in ("/api/extra/relay", "/api/relay", "/api/extra/relay/status", "/api/relay/status"):
+            if not self._is_authorized_client():
+                return self._send_json({"error": "Unauthorized"}, 401)
             return self._send_json(get_cloud_relay_info())
         elif clean_path in ("/api/extra/user", "/api/extra/operator"):
+            if not self._is_authorized_client():
+                return self._send_json({"error": "Unauthorized"}, 401)
             return self._send_json(get_operator_info())
         elif clean_path in ("/api/extra/session-token", "/api/session-token"):
             if not self._is_authorized_client():
@@ -3121,6 +3238,8 @@ class SPAHandler(SimpleHTTPRequestHandler):
         elif clean_path in ("/api/extra/openapi.json", "/api/openapi.json"):
             return self._send_json(get_openapi_spec())
         elif clean_path in ("/api/extra/connectors", "/api/connectors"):
+            if not self._is_authorized_client():
+                return self._send_json({"error": "Unauthorized"}, 401)
             return self._send_json(get_connectors_info())
         elif clean_path in ("/api/extra/engine/status", "/api/engine/status"):
             return self._send_json(get_engine_status())
@@ -3196,6 +3315,12 @@ class SPAHandler(SimpleHTTPRequestHandler):
             self.wfile.write(html_body)
             return
 
+        if clean_path == "/api" or clean_path.startswith("/api/"):
+            return self._send_json(
+                {"status": "error", "error": f"Unknown API endpoint: {clean_path}"},
+                404,
+            )
+
         # Static assets
         path = self.translate_path(self.path)
         if not os.path.exists(path) and not path.endswith(
@@ -3209,8 +3334,15 @@ class SPAHandler(SimpleHTTPRequestHandler):
             return
 
         clean_path = self.path.split("?")[0]
-        content_len = int(self.headers.get("Content-Length", 0))
-        post_body = self.rfile.read(content_len).decode("utf-8") if content_len > 0 else "{}"
+        try:
+            content_len = int(self.headers.get("Content-Length", 0) or 0)
+        except (TypeError, ValueError):
+            return self._send_json({"success": False, "error": "Invalid Content-Length header"}, 400)
+        if content_len < 0 or content_len > 64 * 1024 * 1024:
+            return self._send_json({"success": False, "error": "Request body exceeds 64 MB limit"}, 413)
+        post_body = (
+            self.rfile.read(content_len).decode("utf-8", errors="replace") if content_len > 0 else "{}"
+        )
 
         try:
             req_data = json.loads(post_body)
@@ -3224,9 +3356,26 @@ class SPAHandler(SimpleHTTPRequestHandler):
                 )
             if not isinstance(req_data, dict):
                 return self._send_json({"error": "Invalid JSON object"}, 400)
+            from extra.core.config_secrets import (
+                CONFIG_SYNC_ALLOWLIST,
+                merge_workflow_healing_patch,
+                sanitize_config_payload,
+            )
+
             cfg_file = EXTRA_DIR / "config.json"
             curr = json.loads(cfg_file.read_text(encoding="utf-8")) if cfg_file.exists() else {}
-            curr.update(req_data)
+            incoming_patch = dict(req_data)
+            if isinstance(incoming_patch.get("workflow_healing"), dict):
+                prev_wh = (
+                    curr.get("workflow_healing") if isinstance(curr.get("workflow_healing"), dict) else {}
+                )
+                try:
+                    incoming_patch["workflow_healing"] = merge_workflow_healing_patch(
+                        incoming_patch["workflow_healing"], prev_wh
+                    )
+                except ValueError as ve:
+                    return self._send_json({"success": False, "error": str(ve)}, 400)
+            curr.update(incoming_patch)
             curr["updated_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ")
             try:
                 from extra.relay.client import save_extra_config
@@ -3240,29 +3389,50 @@ class SPAHandler(SimpleHTTPRequestHandler):
                 get_wake_guard().sync_from_config(config_path=cfg_file, relay_running=bool(_RELAY_RUNNING))
             except Exception:
                 pass
-            if any(
-                k in req_data for k in ("keep_awake", "keep_awake_relay", "keep_awake_mode", "privacy_shield")
-            ):
-                sync_payload = {
-                    k: curr[k]
-                    for k in ("keep_awake", "keep_awake_relay", "keep_awake_mode", "privacy_shield")
-                    if k in curr
-                }
+            sync_keys = tuple(CONFIG_SYNC_ALLOWLIST) + ("workflow_healing",)
+            if any(k in req_data for k in sync_keys):
+                sync_payload = {k: curr[k] for k in sync_keys if k in curr}
 
-                def _forward_config_sync(payload_dict: dict) -> None:
-                    try:
-                        sync_req = urllib.request.Request(
-                            "http://127.0.0.1:8000/api/config/sync",
-                            data=json.dumps(payload_dict).encode("utf-8"),
-                            headers={"Content-Type": "application/json"},
-                            method="POST",
-                        )
-                        urllib.request.urlopen(sync_req, timeout=0.5)
-                    except Exception:
-                        pass
+                threading.Thread(
+                    target=_forward_config_sync_to_engine, args=(sync_payload,), daemon=True
+                ).start()
+            return self._send_json({"success": True, "config": sanitize_config_payload(curr)})
 
-                threading.Thread(target=_forward_config_sync, args=(sync_payload,), daemon=True).start()
-            return self._send_json({"success": True, "config": curr})
+        elif clean_path in ("/api/extra/panic-stop", "/api/panic-stop"):
+            if not self._is_authorized_client():
+                return self._send_json(
+                    {"error": "Unauthorized: Access requires loopback origin or Bearer token"}, 401
+                )
+            proxied, code = _proxy_engine_json("/api/panic-stop", method="POST", payload={}, timeout=2.0)
+            if proxied is not None:
+                return self._send_json(proxied, code or 200)
+            return self._send_json(
+                {
+                    "status": "error",
+                    "is_paused": False,
+                    "engine_online": False,
+                    "error": "Extra MCP Engine (:8000) is offline or unreachable",
+                },
+                503,
+            )
+
+        elif clean_path in ("/api/extra/resume", "/api/resume"):
+            if not self._is_authorized_client():
+                return self._send_json(
+                    {"error": "Unauthorized: Access requires loopback origin or Bearer token"}, 401
+                )
+            proxied, code = _proxy_engine_json("/api/resume", method="POST", payload={}, timeout=2.0)
+            if proxied is not None:
+                return self._send_json(proxied, code or 200)
+            return self._send_json(
+                {
+                    "status": "error",
+                    "is_paused": True,
+                    "engine_online": False,
+                    "error": "Extra MCP Engine (:8000) is offline or unreachable",
+                },
+                503,
+            )
 
         elif clean_path in ("/api/clients/configure", "/api/extra/clients/configure"):
             if not self._is_authorized_client():
@@ -3470,6 +3640,8 @@ class SPAHandler(SimpleHTTPRequestHandler):
                 return self._send_json({"success": saved})
 
         elif clean_path in ("/api/extra/update-passkey", "/api/update-passkey"):
+            if not self._is_authorized_client():
+                return self._send_json({"error": "Unauthorized"}, 401)
             passkey = req_data.get("passkey") or req_data.get("relay_token")
             if passkey:
                 creds = get_stored_credentials()
@@ -3511,6 +3683,8 @@ class SPAHandler(SimpleHTTPRequestHandler):
             return self._send_json({"success": False, "error": "No passkey provided"}, 400)
 
         elif clean_path in ("/api/extra/relay/start", "/api/relay/start"):
+            if not self._is_authorized_client():
+                return self._send_json({"error": "Unauthorized"}, 401)
             creds = get_stored_credentials()
             r_tok = (
                 (req_data.get("relay_token") if isinstance(req_data, dict) else None)
@@ -3575,6 +3749,8 @@ class SPAHandler(SimpleHTTPRequestHandler):
             )
 
         elif clean_path in ("/api/extra/relay/stop", "/api/relay/stop"):
+            if not self._is_authorized_client():
+                return self._send_json({"error": "Unauthorized"}, 401)
             stop_background_relay()
             daemon_resp = None
             daemon_code = None
@@ -3656,12 +3832,41 @@ class SPAHandler(SimpleHTTPRequestHandler):
             )
 
         elif clean_path in ("/api/extra/demo/run", "/api/demo/run"):
+            if not self._is_authorized_client():
+                return self._send_json({"error": "Unauthorized"}, 401)
             return self._send_json(run_live_magic_demo())
         elif clean_path in ("/api/extra/memory/query", "/api/memory/query"):
             return self._send_json(query_live_kuzu_graph(req_data))
 
         elif clean_path in ("/api/extra/memory/ingest", "/api/memory/ingest"):
+            if not self._is_authorized_client():
+                return self._send_json({"error": "Unauthorized"}, 401)
             return self._send_json(ingest_live_kuzu_quirk(req_data))
+        elif clean_path in ("/api/extra/memory/migrate", "/api/memory/migrate"):
+            if not self._is_authorized_client():
+                return self._send_json({"error": "Unauthorized"}, 401)
+            res = trigger_memory_migration(req_data)
+            return self._send_json(res, 200 if res.get("success") else 400)
+        elif clean_path in ("/api/extra/sync/run", "/api/sync/run"):
+            if not self._is_authorized_client():
+                return self._send_json({"error": "Unauthorized"}, 401)
+            res = trigger_cloud_sync_run(req_data)
+            return self._send_json(res, 200 if res.get("success") else 400)
+        elif clean_path in ("/api/extra/sync/e2ee", "/api/sync/e2ee"):
+            if not self._is_authorized_client():
+                return self._send_json({"error": "Unauthorized"}, 401)
+            res = handle_sync_e2ee_action(req_data)
+            return self._send_json(res, 200 if res.get("success") else 400)
+        elif clean_path in ("/api/extra/vault/upload", "/api/vault/upload"):
+            if not self._is_authorized_client():
+                return self._send_json({"error": "Unauthorized"}, 401)
+            res = handle_vault_upload_data(req_data)
+            return self._send_json(res, 200 if res.get("success") else 400)
+        elif clean_path in ("/api/extra/vault/delete", "/api/vault/delete"):
+            if not self._is_authorized_client():
+                return self._send_json({"error": "Unauthorized"}, 401)
+            res = handle_vault_delete_data(str(req_data.get("key") or ""))
+            return self._send_json(res, 200 if res.get("success") else 400)
 
         elif clean_path in ("/api/extra/skills/verify", "/api/skills/verify"):
             return self._send_json(verify_skill_playbook(req_data))
@@ -3684,19 +3889,237 @@ class SPAHandler(SimpleHTTPRequestHandler):
             )
 
         elif clean_path in ("/api/extra/update/perform", "/api/update/perform"):
+            if not self._is_authorized_client():
+                return self._send_json({"error": "Unauthorized"}, 401)
             target_ver = req_data.get("version") or req_data.get("target_version")
             return self._send_json(perform_in_app_update(target_version=target_ver))
 
         if clean_path in ("/api/extra/engine/restart", "/api/engine/restart"):
+            if not self._is_authorized_client():
+                return self._send_json({"error": "Unauthorized"}, 401)
             return self._send_json(restart_extra_server())
 
+        if clean_path in ("/api/extra/workflows", "/api/workflows"):
+            if not self._is_authorized_client():
+                return self._send_json({"error": "Unauthorized"}, 401)
+            if not isinstance(req_data, dict):
+                return self._send_json({"success": False, "error": "Invalid JSON object"}, 400)
+            proxied, code = _proxy_engine_json(
+                "/api/workflows", method="POST", payload=req_data, timeout=30.0
+            )
+            if proxied is not None and code is not None:
+                return self._send_json(proxied, code)
+            action = str(req_data.get("action") or "").strip().lower()
+            slug = str(req_data.get("slug") or "").strip()
+            if action == "run":
+                if not slug:
+                    return self._send_json({"success": False, "error": "slug is required"}, 400)
+                from extra.core.workflows import WorkflowRunner
+
+                res = WorkflowRunner().run_slug(
+                    slug=slug,
+                    trigger_id="cockpit_offline",
+                    unattended=bool(req_data.get("unattended", False)),
+                    dry_run=bool(req_data.get("dry_run", False)),
+                    create_snapshot=bool(req_data.get("create_snapshot", True)),
+                    rollback_on_failure=bool(req_data.get("rollback_on_failure", False)),
+                    healing_provider=req_data.get("healing_provider"),
+                    caller_context="cockpit",
+                    approved_by_id=str(req_data.get("approved_by_id") or ""),
+                )
+                return self._send_json(res, 200 if res.get("success") else 400)
+            if action == "delete":
+                if not slug:
+                    return self._send_json({"success": False, "error": "slug is required"}, 400)
+                from extra.core.workflows import get_workflow_dir, get_workflows_skills_dir
+
+                try:
+                    root = get_workflows_skills_dir().resolve()
+                    wf_dir = get_workflow_dir(slug).resolve()
+                    wf_dir.relative_to(root)
+                    if wf_dir.is_dir():
+                        shutil.rmtree(wf_dir)
+                        return self._send_json({"success": True, "deleted": slug}, 200)
+                    return self._send_json({"success": False, "error": "Workflow directory not found."}, 404)
+                except Exception as exc:
+                    return self._send_json({"success": False, "error": str(exc)}, 400)
+            if action in ("start_record", "stop_record"):
+                return self._send_json(
+                    {"success": False, "error": "Engine offline for live workflow recording."}, 503
+                )
+            return self._send_json({"success": False, "error": f"Unsupported action '{action}'"}, 400)
+
+        if clean_path in ("/api/extra/schedules", "/api/schedules"):
+            if not self._is_authorized_client():
+                return self._send_json({"error": "Unauthorized"}, 401)
+            if not isinstance(req_data, dict):
+                return self._send_json({"success": False, "error": "Invalid JSON object"}, 400)
+            proxied, code = _proxy_engine_json("/api/schedules", method="POST", payload=req_data, timeout=5.0)
+            if proxied is not None and code is not None:
+                return self._send_json(proxied, code)
+            from extra.core.memory.sqlite_store import (
+                sqlite_get_workflow_schedule,
+                sqlite_upsert_workflow_schedule,
+            )
+            from extra.core.workflows import WorkflowScheduler, compute_next_run_ts
+
+            action = str(req_data.get("action") or "create").strip().lower()
+            if action == "create":
+                try:
+                    created = WorkflowScheduler(utc=bool(req_data.get("utc", False))).schedule_workflow(
+                        slug=str(req_data.get("slug") or ""),
+                        cron_expr=str(req_data.get("cron_expr") or ""),
+                        schedule_id=req_data.get("id"),
+                        enabled=bool(req_data.get("enabled", True)),
+                        notify_bridge=bool(req_data.get("notify_bridge", False)),
+                    )
+                    return self._send_json({"success": True, "schedule": created}, 200)
+                except Exception as exc:
+                    return self._send_json({"success": False, "error": str(exc)}, 400)
+            if action == "toggle":
+                sid = str(req_data.get("id") or "").strip()
+                existing = sqlite_get_workflow_schedule(sid) if sid else None
+                if not existing:
+                    return self._send_json({"success": False, "error": "Schedule not found."}, 404)
+                want_enabled = bool(req_data.get("enabled", not existing["enabled"]))
+                sched_utc = bool(existing.get("utc", False))
+                next_ts = (
+                    compute_next_run_ts(existing["cron_expr"], utc=sched_utc)
+                    if want_enabled
+                    else existing["next_run_ts"]
+                )
+                updated = sqlite_upsert_workflow_schedule(
+                    schedule_id=existing["id"],
+                    slug=existing["slug"],
+                    cron_expr=existing["cron_expr"],
+                    next_run_ts=next_ts,
+                    enabled=want_enabled,
+                    notify_bridge=bool(existing.get("notify_bridge", False)),
+                    utc=sched_utc,
+                    last_status=str(existing.get("last_status") or "scheduled"),
+                )
+                return self._send_json({"success": True, "schedule": updated}, 200)
+            if action == "run_now":
+                slug = str(req_data.get("slug") or "").strip()
+                if not slug:
+                    return self._send_json({"success": False, "error": "slug is required."}, 400)
+                from extra.core.workflows import WorkflowRunner
+
+                res = WorkflowRunner().run_slug(slug=slug, trigger_id="schedule:manual", unattended=True)
+                return self._send_json(res, 200 if res.get("success") else 400)
+            return self._send_json({"success": False, "error": f"Unsupported action '{action}'"}, 400)
+
+        if (
+            clean_path.startswith("/api/extra/approvals/") or clean_path.startswith("/api/approvals/")
+        ) and clean_path.endswith("/resolve"):
+            if not self._is_authorized_client():
+                return self._send_json({"error": "Unauthorized"}, 401)
+            parts = clean_path.strip("/").split("/")
+            approval_id = parts[-2] if len(parts) >= 3 else ""
+            if not approval_id:
+                return self._send_json({"success": False, "error": "Missing approval_id"}, 400)
+            proxied, code = _proxy_engine_json(
+                f"/api/approvals/{approval_id}/resolve",
+                method="POST",
+                payload=req_data if isinstance(req_data, dict) else {},
+                timeout=3.0,
+            )
+            if proxied is not None and code is not None:
+                return self._send_json(proxied, code)
+            from extra.core.security.approval_gate import get_approval_gate
+
+            decision = str((req_data or {}).get("decision") or (req_data or {}).get("action") or "").strip()
+            ok = get_approval_gate().resolve(approval_id, decision, resolved_via="cockpit")
+            if ok:
+                return self._send_json(
+                    {
+                        "success": True,
+                        "approval_id": approval_id,
+                        "decision": decision,
+                        "resolved_via": "cockpit",
+                    },
+                    200,
+                )
+            return self._send_json(
+                {"success": False, "error": "Approval request not found or engine offline."}, 503
+            )
+
         self._send_json({"error": "Unknown endpoint"}, 404)
+
+    def do_DELETE(self):
+        if not self._check_security():
+            return
+        clean_path = self.path.split("?")[0]
+        if clean_path.startswith("/api/extra/schedules") or clean_path.startswith("/api/schedules"):
+            if not self._is_authorized_client():
+                return self._send_json({"error": "Unauthorized"}, 401)
+            from urllib.parse import parse_qs, urlparse
+
+            parts = clean_path.strip("/").split("/")
+            sid = (
+                parts[-1]
+                if parts[-1] not in ("schedules",)
+                else parse_qs(urlparse(self.path).query).get("id", [""])[0]
+            )
+            if not sid:
+                try:
+                    content_length = int(self.headers.get("Content-Length", 0) or 0)
+                    if 0 < content_length <= 65536:
+                        body_obj = json.loads(self.rfile.read(content_length).decode("utf-8"))
+                        sid = str((body_obj or {}).get("id") or "")
+                except Exception:
+                    sid = ""
+            if not sid:
+                return self._send_json({"success": False, "error": "Missing schedule id"}, 400)
+            proxied, code = _proxy_engine_json(f"/api/schedules/{sid}", method="DELETE", timeout=3.0)
+            if proxied is not None and code is not None:
+                return self._send_json(proxied, code)
+            from extra.core.workflows import WorkflowScheduler
+
+            deleted = WorkflowScheduler().unschedule_workflow(sid)
+            return self._send_json({"success": bool(deleted), "schedule_id": sid}, 200 if deleted else 404)
+        if clean_path in ("/api/extra/vault/object", "/api/vault/object"):
+            if not self._is_authorized_client():
+                return self._send_json({"error": "Unauthorized"}, 401)
+            from urllib.parse import parse_qs, urlparse
+
+            qs_key = parse_qs(urlparse(self.path).query).get("key", [""])[0]
+            if not qs_key:
+                try:
+                    content_length = int(self.headers.get("Content-Length", 0) or 0)
+                    if 0 < content_length <= 65536:
+                        body_obj = json.loads(self.rfile.read(content_length).decode("utf-8"))
+                        qs_key = str((body_obj or {}).get("key") or "")
+                except Exception:
+                    qs_key = ""
+            res = handle_vault_delete_data(qs_key)
+            return self._send_json(res, 200 if res.get("success") else 400)
+        return self._send_json({"error": "Unknown endpoint"}, 404)
 
     def log_message(self, format, *args):
         pass
 
 
+def _prewarm_subsystem_imports() -> None:
+    """Pre-imports core memory/sync modules on startup before multi-threaded HTTP requests arrive."""
+    extra_src = _resolve_extra_src()
+    if str(extra_src) not in sys.path:
+        sys.path.insert(0, str(extra_src))
+    for mod_name in (
+        "extra.core.memory.sqlite_store",
+        "extra.core.memory.migrate",
+        "extra.core.sync.crypto",
+        "extra.core.sync.delta_log",
+        "extra.core.sync.cloud_sync",
+    ):
+        try:
+            __import__(mod_name)
+        except Exception:
+            pass
+
+
 def start_static_server(port: int) -> ThreadingHTTPServer:
+    _prewarm_subsystem_imports()
     ThreadingHTTPServer.allow_reuse_address = True
     server = ThreadingHTTPServer(("127.0.0.1", port), SPAHandler)
     thread = threading.Thread(target=server.serve_forever, daemon=True)

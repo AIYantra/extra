@@ -398,3 +398,113 @@ def check_destructive_delete_allowed(
     )
     _record_firewall_audit("extra_fs_batch", decision, audit_path=audit_path)
     return decision
+
+
+def evaluate_or_request_approval(
+    tool_name: str,
+    target_app: str = "",
+    target_url: str = "",
+    fg_window: Any = None,
+    delete_count: int = 0,
+    confirm: bool = False,
+    requires_approval: bool = False,
+    approval_reason: str = "",
+    risk_level: str = "medium",
+    kind: str = "approval",
+    include_preview: bool = False,
+    caller_context: str = "local",
+    unattended: bool = False,
+    has_secret_placeholder: bool = False,
+    wait_sec: float = 300.0,
+    cloud_dispatch: bool = True,
+    abort_check: Any = None,
+    config_path: Optional[Path] = None,
+    audit_path: Optional[Path] = None,
+) -> FirewallDecision:
+    """
+    Unified shared chokepoint (R6) across MCP tools, StallBreaker handoffs,
+    WorkflowRunner, and WorkflowScheduler.
+
+    1. Evaluates hard static firewall blocks (`check_action_allowed`).
+    2. Fails closed (`secret_input_required`) on unattended secret placeholders.
+    3. Escalates bulk deletions or `requires_approval=True` into `PendingApprovalGate`.
+    """
+    base_decision = check_action_allowed(
+        tool_name=tool_name,
+        target_app=target_app,
+        target_url=target_url,
+        fg_window=fg_window,
+        config_path=config_path,
+        audit_path=audit_path,
+    )
+    if not base_decision.allowed:
+        return base_decision
+
+    cfg = get_firewall_config(config_path=config_path)
+    mode = cfg["mode"]
+
+    if unattended and has_secret_placeholder:
+        secret_decision = FirewallDecision(
+            allowed=False,
+            mode=mode,
+            reason="Unattended workflow halted: interactive secret input required.",
+            matched_rule="secret_input_required",
+            action_taken="secret_input_required",
+        )
+        _record_firewall_audit(tool_name, secret_decision, audit_path=audit_path)
+        return secret_decision
+
+    if delete_count > 0:
+        del_decision = check_destructive_delete_allowed(
+            delete_count=delete_count,
+            confirm=confirm,
+            config_path=config_path,
+            audit_path=audit_path,
+        )
+        if not del_decision.allowed:
+            requires_approval = True
+            if not approval_reason:
+                approval_reason = del_decision.reason
+            risk_level = "high"
+
+    if not requires_approval:
+        return base_decision
+
+    from extra.core.security.approval_gate import get_approval_gate
+
+    gate = get_approval_gate()
+    rec = gate.create_request(
+        reason=approval_reason or f"Confirmation required for {tool_name}.",
+        risk_level=risk_level,
+        tool_name=tool_name,
+        kind=kind,
+        include_preview=include_preview,
+        cloud_dispatch=cloud_dispatch,
+    )
+    wait_mode = "mcp_inline" if str(caller_context or "").strip().lower() == "mcp" else "blocking"
+    outcome = gate.wait_for_decision(
+        rec.approval_id,
+        timeout_sec=wait_sec,
+        mode=wait_mode,
+        abort_check=abort_check,
+    )
+    if outcome.approved:
+        approved_dec = FirewallDecision(
+            allowed=True,
+            mode=mode,
+            reason=f"Authorized via {outcome.resolved_via or 'hitl'}",
+            matched_rule=f"approval:{outcome.approval_id}",
+            action_taken="hitl_approved",
+        )
+        _record_firewall_audit(tool_name, approved_dec, audit_path=audit_path)
+        return approved_dec
+
+    denied_dec = FirewallDecision(
+        allowed=False,
+        mode=mode,
+        reason=outcome.error or outcome.resume_poll_hint or outcome.reason or "Action requires approval.",
+        matched_rule=f"approval:{outcome.approval_id}",
+        action_taken=outcome.status,
+    )
+    _record_firewall_audit(tool_name, denied_dec, audit_path=audit_path)
+    return denied_dec

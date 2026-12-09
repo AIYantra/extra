@@ -105,18 +105,18 @@ export function CommandPaletteModal({ isOpen, onClose, onRunAction }: CommandPal
           </CommandItem>
 
           <CommandItem
-            onSelect={() => handleSelect("memory", "KùzuDB Memory Graph Simulation")}
+            onSelect={() => handleSelect("memory", "Hybrid Memory Graph")}
             className="group flex items-center justify-between py-2 px-2.5 rounded-xl text-xs cursor-pointer transition-colors duration-120 data-[selected=true]:bg-[#f4f5f8] dark:data-[selected=true]:bg-[#1e2025]"
           >
             <div className="flex items-center gap-3 min-w-0">
               <Network className="size-4 text-[#868c98] group-hover:text-[#1677ff] group-data-[selected=true]:text-[#1677ff] shrink-0 transition-colors" />
               <div className="min-w-0">
-                <span className="font-medium text-[#1a1a1c] dark:text-[#f4f5f8] block">KùzuDB Memory Graph</span>
-                <span className="text-[11px] text-[#868c98] truncate block">Interactive episodic vector topology & Cypher simulator</span>
+                <span className="font-medium text-[#1a1a1c] dark:text-[#f4f5f8] block">Hybrid Memory Graph</span>
+                <span className="text-[11px] text-[#868c98] truncate block">Interactive SQLite + Vector topology &amp; RRF recall</span>
               </div>
             </div>
             <span className="text-[10px] font-mono font-medium px-1.5 py-0.5 rounded border border-[#dfe4eb] dark:border-[#2c3038] bg-[#f8f9fb] dark:bg-[#1a1c20] text-[#1677ff]">
-              Kùzu
+              SQLite
             </span>
           </CommandItem>
 

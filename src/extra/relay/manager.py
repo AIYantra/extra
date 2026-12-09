@@ -45,6 +45,7 @@ class RelayManager:
         self._offline_requested: bool = False
         self._offline_persisted: Optional[bool] = None
         self._join_timeout: float = 2.0
+        self._ws_sender: Optional[Any] = None
 
     @staticmethod
     def _thread_is_alive(thread_obj: Optional[Any]) -> bool:
@@ -63,6 +64,27 @@ class RelayManager:
             if _MANAGER_INSTANCE is None:
                 _MANAGER_INSTANCE = cls()
             return _MANAGER_INSTANCE
+
+    def _set_sender(
+        self,
+        sender_fn: Optional[Any],
+        source_thread: Optional[threading.Thread] = None,
+    ) -> None:
+        with self._lock:
+            if source_thread is not None and self._thread is not None and source_thread is not self._thread:
+                return
+            self._ws_sender = sender_fn
+
+    def send_json_nonblocking(self, payload: Dict[str, Any]) -> bool:
+        """Thread-safely schedules an outbound JSON frame onto the live WebSocket loop."""
+        with self._lock:
+            sender = self._ws_sender
+        if not callable(sender):
+            return False
+        try:
+            return bool(sender(payload))
+        except Exception:
+            return False
 
     def _state_callback(
         self,
@@ -276,6 +298,7 @@ class RelayManager:
                                 st, err, source_thread=worker_thread
                             ),
                             stop_event=current_stop_event,
+                            on_sender_change=lambda fn: self._set_sender(fn, source_thread=worker_thread),
                         )
                     )
                 except Exception as ex:
@@ -295,6 +318,7 @@ class RelayManager:
                         if self._thread is None or self._thread is worker_thread:
                             self._running = False
                             self._thread = None
+                            self._ws_sender = None
                             self._status = "disabled" if self._offline_requested else "stopped"
                     if self._loop and not self._loop.is_closed():
                         try:
@@ -417,10 +441,6 @@ class RelayManager:
             connected = is_alive and effective_status == "connected"
             has_token = bool(self._token and self._token != "anonymous")
 
-            cloud_mcp_url = None
-            if has_token:
-                cloud_mcp_url = f"https://extra.yantraos.com/mcp?key={self._token}"
-
             return {
                 "running": is_alive,
                 "status": effective_status,
@@ -430,7 +450,7 @@ class RelayManager:
                 "token_configured": has_token,
                 "device_name": self._device_name,
                 "hub_url": self._hub_url,
-                "cloud_mcp_url": cloud_mcp_url,
+                "cloud_mcp_url": None,
                 "cloud_sse_url": "https://extra.yantraos.com/sse",
                 "last_heartbeat": self._last_heartbeat,
                 "last_error": self._last_error,

@@ -136,8 +136,224 @@ DEFAULT_ALLOWED_RELAY_TOOLS = frozenset(
         "extra_launch",
         "extra_confirm_modal",
         "extra_verify_state",
+        "extra_request_approval",
     }
 )
+
+
+_BRIDGE_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+
+
+def handle_bridge_approval_frame(data: Dict[str, Any]) -> Dict[str, Any]:
+    """Handles inbound `bridge.approval_decision` / `bridge.approval_resolved` WS frames."""
+    from extra.core.security.approval_gate import get_approval_gate
+
+    approval_id = str(data.get("approval_id") or "").strip()
+    if not approval_id:
+        return {"handled": False, "error": "missing_approval_id"}
+    raw_decision = data.get("decision")
+    if not raw_decision and "approved" in data:
+        raw_decision = "approved" if bool(data.get("approved")) else "denied"
+    resolved_via = str(data.get("resolved_via") or "telegram").strip() or "telegram"
+    resolved = get_approval_gate().resolve(approval_id, str(raw_decision or ""), resolved_via=resolved_via)
+    return {
+        "handled": True,
+        "approval_id": approval_id,
+        "decision": str(raw_decision or ""),
+        "resolved_via": resolved_via,
+        "resolved": resolved,
+    }
+
+
+_MAX_BRIDGE_WS_FRAME_BYTES = 30000
+
+
+def _build_bridge_workflow_result_frame(outcome: Dict[str, Any], device_id: str) -> str:
+    """Serializes bridge.workflow_result strictly within API Gateway's 32KB WebSocket limit."""
+    ts_ms = int(time.time() * 1000)
+    payload: Dict[str, Any] = {
+        "action": "bridge.workflow_result",
+        "trigger_id": outcome.get("trigger_id"),
+        "slug": outcome.get("slug"),
+        "device_id": device_id,
+        "result": outcome,
+        "timestamp": ts_ms,
+    }
+    raw = json.dumps(payload, default=str)
+    if len(raw.encode("utf-8")) <= _MAX_BRIDGE_WS_FRAME_BYTES:
+        return raw
+
+    compact_receipt = outcome.get("execution_receipt")
+    if isinstance(compact_receipt, dict):
+        compact_receipt = {
+            "receipt_hash": compact_receipt.get("receipt_hash"),
+            "status": compact_receipt.get("status"),
+            "actions_count": compact_receipt.get("actions_count"),
+        }
+    compact_result: Dict[str, Any] = {
+        "success": bool(outcome.get("success", False)),
+        "trigger_id": outcome.get("trigger_id"),
+        "slug": outcome.get("slug"),
+        "status": str(outcome.get("status") or ""),
+        "llm_tokens_used": int(outcome.get("llm_tokens_used", 0) or 0),
+        "truncated": True,
+    }
+    if outcome.get("error"):
+        compact_result["error"] = str(outcome["error"])[:500]
+    if compact_receipt:
+        compact_result["execution_receipt"] = compact_receipt
+
+    compact_payload = {
+        "action": "bridge.workflow_result",
+        "trigger_id": outcome.get("trigger_id"),
+        "slug": outcome.get("slug"),
+        "device_id": device_id,
+        "result": compact_result,
+        "timestamp": ts_ms,
+    }
+    return json.dumps(compact_payload, default=str)
+
+
+_BRIDGE_TRIGGER_LOCK = threading.Lock()
+
+
+def execute_bridge_workflow_trigger_sync(
+    data: Dict[str, Any],
+    workflow_runner: Optional[Any] = None,
+) -> Dict[str, Any]:
+    """
+    Executes a deterministic $0 workflow trigger from Cloud Messaging Bridge on a worker thread
+    and emits a single P1.1 Chained Execution Receipt.
+    """
+    from pathlib import Path
+
+    from extra.core.metrics.receipts import finalize_execution_receipt, start_task_receipt_baseline
+
+    trigger_id = str(data.get("trigger_id") or f"trg_{secrets.token_hex(6)}")
+    slug = str(data.get("slug") or "").strip().lower()
+    is_byok_prompt = bool(data.get("byok_mode")) and bool(str(data.get("prompt") or "").strip()) and not slug
+    if is_byok_prompt:
+        if workflow_runner is None:
+            return {
+                "success": False,
+                "trigger_id": trigger_id,
+                "slug": "",
+                "status": "byok_runner_unavailable",
+                "error": "BYOK prompt runner is not configured on this workstation.",
+                "llm_tokens_used": 0,
+            }
+    elif not slug or not _BRIDGE_SLUG_RE.fullmatch(slug):
+        return {
+            "success": False,
+            "trigger_id": trigger_id,
+            "status": "invalid_workflow_slug",
+            "error": "Workflow trigger requires a valid deterministic workflow slug.",
+            "llm_tokens_used": 0,
+        }
+
+    start_ts = time.monotonic()
+
+    def _emit_fallback_receipt(
+        summary: str, success: bool, status_code: str, actions_count: int
+    ) -> Dict[str, Any]:
+        start_task_receipt_baseline(
+            task_name=f"Workflow: {slug}",
+            task_objective=f"Deterministic bridge trigger ({slug})",
+        )
+        return finalize_execution_receipt(
+            summary=summary,
+            success=success,
+            status=status_code,
+            duration_sec=round(time.monotonic() - start_ts, 3),
+            actions_count=actions_count,
+            tools_used=["bridge.trigger_workflow"],
+        )
+
+    with _BRIDGE_TRIGGER_LOCK:
+        try:
+            runner_obj = workflow_runner
+            if runner_obj is None:
+                try:
+                    from extra.core.workflows.runner import WorkflowRunner  # type: ignore[import-not-found]
+
+                    runner_obj = WorkflowRunner()
+                except ImportError:
+                    runner_obj = None
+
+            if runner_obj is None:
+                flow_path = Path.home() / ".extra" / "skills" / slug / "flow.json"
+                status_code = "workflow_not_found" if not flow_path.is_file() else "workflows_unavailable"
+                err_msg = (
+                    f"Workflow '{slug}' not found at {flow_path}."
+                    if not flow_path.is_file()
+                    else "Deterministic WorkflowRunner module is not available."
+                )
+                receipt = _emit_fallback_receipt(
+                    f"Workflow '{slug}' did not execute ({status_code})",
+                    False,
+                    status_code,
+                    0,
+                )
+                return {
+                    "success": False,
+                    "trigger_id": trigger_id,
+                    "slug": slug,
+                    "status": status_code,
+                    "error": err_msg,
+                    "llm_tokens_used": 0,
+                    "execution_receipt": receipt,
+                }
+
+            if callable(runner_obj):
+                run_out = runner_obj(
+                    slug=slug, trigger_id=trigger_id, source=str(data.get("source") or "bridge")
+                )
+            else:
+                run_out = runner_obj.run_slug(slug, trigger_id=trigger_id)
+
+            ok = bool(run_out.get("success", True)) if isinstance(run_out, dict) else bool(run_out)
+            status_label = (
+                str(run_out.get("status") or ("completed" if ok else "failed"))
+                if isinstance(run_out, dict)
+                else ("completed" if ok else "failed")
+            )
+            out: Dict[str, Any] = dict(run_out) if isinstance(run_out, dict) else {"success": ok}
+            receipt = out.get("execution_receipt")
+            if not isinstance(receipt, dict):
+                if out.get("receipt_hash"):
+                    receipt = {
+                        "receipt_hash": str(out.get("receipt_hash") or ""),
+                        "status": status_label,
+                        "actions_count": int(out.get("steps_executed", 1) or 0),
+                    }
+                else:
+                    receipt = _emit_fallback_receipt(
+                        f"Deterministic workflow '{slug}' ({status_label})",
+                        ok,
+                        status_label,
+                        int(run_out.get("steps_executed", 1)) if isinstance(run_out, dict) else 1,
+                    )
+            out.setdefault("success", ok)
+            out["trigger_id"] = trigger_id
+            out["slug"] = slug
+            out["status"] = status_label
+            out["llm_tokens_used"] = 0
+            out["execution_receipt"] = receipt
+            if not out.get("receipt_hash") and isinstance(receipt, dict) and receipt.get("receipt_hash"):
+                out["receipt_hash"] = receipt["receipt_hash"]
+            return out
+        except Exception as exc:
+            receipt = _emit_fallback_receipt(f"Workflow '{slug}' failed: {exc}", False, "failed", 0)
+            return {
+                "success": False,
+                "trigger_id": trigger_id,
+                "slug": slug,
+                "status": "failed",
+                "error": str(exc),
+                "llm_tokens_used": 0,
+                "execution_receipt": receipt,
+            }
+
 
 DANGEROUS_REMOTE_TOOLS = frozenset(
     {
@@ -468,7 +684,7 @@ async def execute_local_tool(
 
 async def _run_relay_loop_inner(
     hub_url: str = DEFAULT_RELAY_URL,
-    token: str = "anonymous",
+    token: Optional[str] = None,
     device_id: Optional[str] = None,
     device_name: Optional[str] = None,
     reconnect_delay: float = 3.0,
@@ -476,6 +692,7 @@ async def _run_relay_loop_inner(
     stop_event: Optional[Any] = None,
     dedup_cache_path: Optional[Any] = None,
     dedup_ttl_sec: float = ACTION_DEDUP_TTL_SEC,
+    on_sender_change: Optional[Any] = None,
 ) -> None:
     """
     Main background event loop maintaining the outbound WebSocket relay.
@@ -494,6 +711,7 @@ async def _run_relay_loop_inner(
 
     dedup_store = PersistentActionDedupStore(cache_path=dedup_cache_path, ttl_sec=dedup_ttl_sec)
     in_flight_tasks: Dict[str, asyncio.Task] = {}
+    bridge_trigger_tasks: Dict[str, asyncio.Task] = {}
     executing_started: set[str] = set()
     canceled_before_start: set[str] = set()
     active_ws: Dict[str, Any] = {"ws": None}
@@ -632,6 +850,24 @@ async def _run_relay_loop_inner(
 
             async with websockets.connect(encoded_url) as ws:
                 active_ws["ws"] = ws
+                ws_loop = asyncio.get_running_loop()
+
+                def _threadsafe_send_json(frame_payload: Dict[str, Any], loop_ref: Any = ws_loop) -> bool:
+                    target = active_ws.get("ws")
+                    if target is None or loop_ref.is_closed():
+                        return False
+                    try:
+                        frame_str = json.dumps(frame_payload, default=str)
+                        asyncio.run_coroutine_threadsafe(_send_safe(target, frame_str), loop_ref)
+                        return True
+                    except Exception:
+                        return False
+
+                if on_sender_change:
+                    try:
+                        on_sender_change(_threadsafe_send_json)
+                    except Exception:
+                        pass
                 banner = f"""
 ==================================================================
   [EXTRA] Desktop Relay Active - Connected to Cloud Hub
@@ -657,9 +893,62 @@ async def _run_relay_loop_inner(
                     try:
                         # Short timeout to allow timely checking of stop_event and concurrent cancel frames
                         message_raw = await asyncio.wait_for(ws.recv(), timeout=0.5)
-                        data = json.loads(message_raw)
+                        try:
+                            data = json.loads(message_raw)
+                        except (json.JSONDecodeError, ValueError, TypeError) as parse_err:
+                            logger.warning("Ignoring malformed WebSocket frame: %s", parse_err)
+                            continue
+                        if not isinstance(data, dict):
+                            continue
 
                         action = data.get("action")
+                        if action in ("bridge.approval_decision", "bridge.approval_resolved"):
+                            handle_bridge_approval_frame(data)
+                            continue
+
+                        if action in ("bridge.trigger_workflow", "workflow.trigger"):
+                            trig_id = str(data.get("trigger_id") or f"trg_{secrets.token_hex(6)}").strip()
+                            data = dict(data)
+                            data["trigger_id"] = trig_id
+                            cached_trg = dedup_store.get(account_scope, device_id, f"trg:{trig_id}")
+                            if cached_trg and isinstance(cached_trg.get("result"), dict):
+                                await _send_safe(
+                                    ws, _build_bridge_workflow_result_frame(cached_trg["result"], device_id)
+                                )
+                                continue
+                            existing_t = bridge_trigger_tasks.get(trig_id)
+                            if existing_t is not None and not existing_t.done():
+                                continue
+
+                            async def _run_bridge_trigger(
+                                ws_ref: Any,
+                                frame_data: Dict[str, Any],
+                                t_id: str,
+                                acct_sc: str,
+                            ) -> None:
+                                try:
+                                    outcome = await asyncio.to_thread(
+                                        execute_bridge_workflow_trigger_sync, frame_data
+                                    )
+                                    dedup_store.record(
+                                        acct_sc,
+                                        device_id,
+                                        f"trg:{t_id}",
+                                        status=str(outcome.get("status") or "completed"),
+                                        result=outcome,
+                                        executed=bool(outcome.get("success", False)),
+                                        canceled=False,
+                                    )
+                                    reply_frame = _build_bridge_workflow_result_frame(outcome, device_id)
+                                    await _send_safe(ws_ref, reply_frame)
+                                finally:
+                                    bridge_trigger_tasks.pop(t_id, None)
+
+                            bridge_trigger_tasks[trig_id] = asyncio.create_task(
+                                _run_bridge_trigger(ws, data, trig_id, account_scope)
+                            )
+                            continue
+
                         if action == "cancel":
                             target_id = str(data.get("action_id") or "").strip()
                             if not target_id:
@@ -841,6 +1130,19 @@ async def _run_relay_loop_inner(
                     await asyncio.sleep(0.2)
                 except Exception:
                     break
+        finally:
+            active_ws["ws"] = None
+            if on_sender_change:
+                try:
+                    on_sender_change(None)
+                except Exception:
+                    pass
+
+    # Cancel any background workflow trigger tasks before shutdown
+    for _bt_task in list(bridge_trigger_tasks.values()):
+        if not _bt_task.done():
+            _bt_task.cancel()
+    bridge_trigger_tasks.clear()
 
     # Sovereign air-gap termination: wipe sensitive token reference and emit stopped/disabled state
     current_token = None
@@ -854,7 +1156,7 @@ async def _run_relay_loop_inner(
 
 async def run_relay_loop(
     hub_url: str = DEFAULT_RELAY_URL,
-    token: str = "anonymous",
+    token: Optional[str] = None,
     device_id: Optional[str] = None,
     device_name: Optional[str] = None,
     reconnect_delay: float = 3.0,
@@ -862,6 +1164,7 @@ async def run_relay_loop(
     stop_event: Optional[Any] = None,
     dedup_cache_path: Optional[Any] = None,
     dedup_ttl_sec: float = ACTION_DEDUP_TTL_SEC,
+    on_sender_change: Optional[Any] = None,
 ) -> None:
     """Runs the outbound WebSocket relay while managing an opt-in relay Wake Guard lease."""
     try:
@@ -881,6 +1184,7 @@ async def run_relay_loop(
             stop_event=stop_event,
             dedup_cache_path=dedup_cache_path,
             dedup_ttl_sec=dedup_ttl_sec,
+            on_sender_change=on_sender_change,
         )
     finally:
         try:

@@ -382,6 +382,7 @@ class UIAutomationPlane(AbstractAccessibilityPlane):
                         is_password=is_password,
                         raw_element=elem,
                         source=el_source,
+                        has_focus=has_focus,
                     )
                     candidates.append(ui_el)
                     if has_focus:
@@ -390,13 +391,10 @@ class UIAutomationPlane(AbstractAccessibilityPlane):
                 except Exception:
                     continue
 
-            # Prioritization: If candidate list exceeds limit, bubble focused elements near front
-            if len(candidates) > max_elements:
-                if focused_ids:
-                    candidates.sort(key=lambda el: 0 if el.element_id in focused_ids else 1)
-                selected = candidates[:max_elements]
-            else:
-                selected = candidates
+            # Always bubble focused elements to front so subsequent lookups prefer focused inputs
+            if focused_ids:
+                candidates.sort(key=lambda el: 0 if el.element_id in focused_ids else 1)
+            selected = candidates[:max_elements] if len(candidates) > max_elements else candidates
 
             # Re-index element_id sequentially and cache
             self._cached_elements.clear()
@@ -410,6 +408,48 @@ class UIAutomationPlane(AbstractAccessibilityPlane):
             pass
 
         return elements
+
+    def get_focused_element(self) -> Optional[UIElement]:
+        """Returns the currently focused UIA element (checking `CurrentIsPassword` first)."""
+        if self._automation is None:
+            return None
+        try:
+            ensure_dpi_aware()
+            attach_input_desktop()
+            elem = self._automation.GetFocusedElement()
+            if not elem:
+                return None
+            is_password = False
+            try:
+                is_password = bool(elem.CurrentIsPassword)
+            except Exception:
+                is_password = False
+            c_type_id = getattr(elem, "CurrentControlType", 0)
+            c_type_name = CONTROL_TYPE_NAMES.get(c_type_id, "Unknown")
+            rect = elem.CurrentBoundingRectangle
+            left, top, right, bottom = int(rect.left), int(rect.top), int(rect.right), int(rect.bottom)
+            name = "[PASSWORD_FIELD]" if is_password else str(elem.CurrentName or "").strip()
+            auto_id = str(elem.CurrentAutomationId or "").strip()
+            class_name = str(elem.CurrentClassName or "").strip()
+            is_enabled = bool(elem.CurrentIsEnabled)
+            center = ((left + right) // 2, (top + bottom) // 2)
+            return UIElement(
+                element_id=0,
+                name=name,
+                control_type=c_type_name,
+                automation_id=auto_id,
+                class_name=class_name,
+                bounding_box=(left, top, right, bottom),
+                center=center,
+                is_enabled=is_enabled,
+                is_offscreen=bool(getattr(elem, "CurrentIsOffscreen", False)),
+                is_password=is_password,
+                raw_element=elem,
+                source="uia_focus",
+                has_focus=True,
+            )
+        except Exception:
+            return None
 
     def inspect_tree(
         self,
@@ -488,8 +528,13 @@ class UIAutomationPlane(AbstractAccessibilityPlane):
             except Exception:
                 pass
 
-        # Attempt 3: Hardware Center Click fallback
+        # Attempt 3: Hardware Center Click fallback (guard against degenerate (0,0) corner bounds)
+        left, t, r, b = getattr(elem, "bounding_box", (0, 0, 0, 0))
         cx, cy = elem.center
+        if (r <= left or b <= t) and (cx <= 0 and cy <= 0):
+            return False
+        if cx <= 0 and cy <= 0:
+            return False
         mouse_click(cx, cy)
         return True
 

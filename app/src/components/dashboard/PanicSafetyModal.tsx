@@ -9,6 +9,7 @@ import {
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { OctagonAlert, Play, ShieldAlert, CheckCircle2, Lock } from "lucide-react";
+import { toast } from "sonner";
 import { useEngineStore } from "../../store/useEngineStore";
 
 interface PanicSafetyModalProps {
@@ -21,9 +22,13 @@ export function PanicSafetyModal({ isOpen, onClose }: PanicSafetyModalProps) {
   const telemetry = useEngineStore((state) => state.telemetry);
   const resumePilot = useEngineStore((state) => state.resumePilot);
 
-  const handleResume = () => {
-    resumePilot();
-    onClose();
+  const handleResume = async () => {
+    const ok = await resumePilot();
+    if (ok) {
+      onClose();
+    } else {
+      toast.error("Engine unreachable — could not resume automation");
+    }
   };
 
   return (
@@ -61,7 +66,8 @@ export function PanicSafetyModal({ isOpen, onClose }: PanicSafetyModalProps) {
               Target Isolation
             </span>
             <Badge variant="mono" size="sm" className="bg-white border-[#dfe4eb] text-[#525866]">
-              {telemetry.target_proc || "msedge.exe"} (PID {telemetry.target_pid || 372})
+              {telemetry.target_proc || "No active target"}
+              {telemetry.target_pid ? ` (PID ${telemetry.target_pid})` : ""}
             </Badge>
           </div>
 

@@ -6,21 +6,21 @@ bypassing visual desktop searching on Linux.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 import glob
 import json
 import logging
 import os
-from pathlib import Path
 import re
 import shlex
 import shutil
 import subprocess
 import time
+from dataclasses import dataclass
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from extra.core.platform.base import AbstractShellLauncher, LaunchResult
-from extra.core.platform.linux.focus import find_window_by_title, force_activate_window, get_foreground_window
+from extra.core.platform.linux.focus import find_window_by_title, force_activate_window
 
 logger = logging.getLogger("extra.shell.linux")
 
@@ -323,29 +323,65 @@ BUILTIN_APP_FALLBACKS: Dict[str, Dict[str, Any]] = {
         "type": "bin",
         "proc": "clocks",
     },
-
     # Calculator
     "calc": {
-        "candidates": ["kcalc", "gnome-calculator", "galculator", "xcalc", "speedcrunch", "qalculate-gtk", "bc"],
+        "candidates": [
+            "kcalc",
+            "gnome-calculator",
+            "galculator",
+            "xcalc",
+            "speedcrunch",
+            "qalculate-gtk",
+            "bc",
+        ],
         "type": "bin",
         "proc": "calc",
     },
     "calculator": {
-        "candidates": ["kcalc", "gnome-calculator", "galculator", "xcalc", "speedcrunch", "qalculate-gtk", "bc"],
+        "candidates": [
+            "kcalc",
+            "gnome-calculator",
+            "galculator",
+            "xcalc",
+            "speedcrunch",
+            "qalculate-gtk",
+            "bc",
+        ],
         "type": "bin",
         "proc": "calculator",
     },
     "kcalc": {"candidates": ["kcalc"], "type": "bin", "proc": "kcalc"},
     "gnome-calculator": {"candidates": ["gnome-calculator"], "type": "bin", "proc": "gnome-calculator"},
-
     # Text Editor
     "notepad": {
-        "candidates": ["kate", "kwrite", "gedit", "mousepad", "xed", "pluma", "featherpad", "geany", "leafpad", "nano"],
+        "candidates": [
+            "kate",
+            "kwrite",
+            "gedit",
+            "mousepad",
+            "xed",
+            "pluma",
+            "featherpad",
+            "geany",
+            "leafpad",
+            "nano",
+        ],
         "type": "bin",
         "proc": "notepad",
     },
     "editor": {
-        "candidates": ["kate", "kwrite", "gedit", "mousepad", "xed", "pluma", "featherpad", "geany", "leafpad", "nano"],
+        "candidates": [
+            "kate",
+            "kwrite",
+            "gedit",
+            "mousepad",
+            "xed",
+            "pluma",
+            "featherpad",
+            "geany",
+            "leafpad",
+            "nano",
+        ],
         "type": "bin",
         "proc": "editor",
     },
@@ -353,7 +389,6 @@ BUILTIN_APP_FALLBACKS: Dict[str, Dict[str, Any]] = {
     "kwrite": {"candidates": ["kwrite"], "type": "bin", "proc": "kwrite"},
     "gedit": {"candidates": ["gedit"], "type": "bin", "proc": "gedit"},
     "mousepad": {"candidates": ["mousepad"], "type": "bin", "proc": "mousepad"},
-
     # File Manager
     "explorer": {
         "candidates": ["dolphin", "nautilus", "thunar", "nemo", "pcmanfm", "caja", "index"],
@@ -368,10 +403,19 @@ BUILTIN_APP_FALLBACKS: Dict[str, Dict[str, Any]] = {
     "dolphin": {"candidates": ["dolphin"], "type": "bin", "proc": "dolphin"},
     "nautilus": {"candidates": ["nautilus"], "type": "bin", "proc": "nautilus"},
     "thunar": {"candidates": ["thunar"], "type": "bin", "proc": "thunar"},
-
     # Terminal
     "terminal": {
-        "candidates": ["konsole", "gnome-terminal", "alacritty", "kitty", "foot", "xfce4-terminal", "terminator", "tilix", "xterm"],
+        "candidates": [
+            "konsole",
+            "gnome-terminal",
+            "alacritty",
+            "kitty",
+            "foot",
+            "xfce4-terminal",
+            "terminator",
+            "tilix",
+            "xterm",
+        ],
         "type": "bin",
         "proc": "terminal",
     },
@@ -379,7 +423,6 @@ BUILTIN_APP_FALLBACKS: Dict[str, Dict[str, Any]] = {
     "gnome-terminal": {"candidates": ["gnome-terminal"], "type": "bin", "proc": "gnome-terminal"},
     "alacritty": {"candidates": ["alacritty"], "type": "bin", "proc": "alacritty"},
     "kitty": {"candidates": ["kitty"], "type": "bin", "proc": "kitty"},
-
     # Paint / Creative
     "paint": {
         "candidates": ["kolourpaint", "drawing", "pinta", "mypaint", "gimp", "krita", "inkscape"],
@@ -388,10 +431,18 @@ BUILTIN_APP_FALLBACKS: Dict[str, Dict[str, Any]] = {
     },
     "kolourpaint": {"candidates": ["kolourpaint"], "type": "bin", "proc": "kolourpaint"},
     "gimp": {"candidates": ["gimp"], "type": "bin", "proc": "gimp"},
-
     # Web Browsers
     "browser": {
-        "candidates": ["chromium", "google-chrome-stable", "google-chrome", "firefox", "microsoft-edge-stable", "brave-browser", "opera", "epiphany"],
+        "candidates": [
+            "chromium",
+            "google-chrome-stable",
+            "google-chrome",
+            "firefox",
+            "microsoft-edge-stable",
+            "brave-browser",
+            "opera",
+            "epiphany",
+        ],
         "type": "browser",
         "proc": "browser",
     },
@@ -403,10 +454,14 @@ BUILTIN_APP_FALLBACKS: Dict[str, Dict[str, Any]] = {
     "chromium": {"candidates": ["chromium", "chromium-browser"], "type": "browser", "proc": "chromium"},
     "firefox": {"candidates": ["firefox", "firefox-esr"], "type": "browser", "proc": "firefox"},
     "edge": {"candidates": ["microsoft-edge-stable", "microsoft-edge"], "type": "browser", "proc": "msedge"},
-
     # Settings & Utilities
     "settings": {
-        "candidates": ["systemsettings", "gnome-control-center", "xfce4-settings-manager", "mate-control-center"],
+        "candidates": [
+            "systemsettings",
+            "gnome-control-center",
+            "xfce4-settings-manager",
+            "mate-control-center",
+        ],
         "type": "bin",
         "proc": "systemsettings",
     },
@@ -495,6 +550,29 @@ def get_registered_apps() -> Dict[str, Dict[str, str]]:
     return dict(APP_REGISTRY)
 
 
+_BROWSER_NAMES = (
+    "chrome",
+    "chromium",
+    "google-chrome",
+    "firefox",
+    "librewolf",
+    "waterfox",
+    "edge",
+    "msedge",
+    "brave",
+    "vivaldi",
+    "opera",
+    "epiphany",
+    "falkon",
+    "browser",
+)
+
+
+def _is_browser_binary(name_or_path: str) -> bool:
+    base = os.path.basename(str(name_or_path or "")).lower()
+    return any(b in base for b in _BROWSER_NAMES)
+
+
 def resolve_executable(app_name: str) -> Optional[Tuple[str, str]]:
     """
     Deterministically resolves an application name, alias, or generic category
@@ -532,12 +610,12 @@ def resolve_executable(app_name: str) -> Optional[Tuple[str, str]]:
     # 3. Direct PATH resolution
     which_path = shutil.which(app_name)
     if which_path:
-        is_browser = any(b in clean for b in ("chrome", "chromium", "firefox", "edge", "browser"))
+        is_browser = _is_browser_binary(clean) or _is_browser_binary(which_path)
         return which_path, "browser" if is_browser else "bin"
 
     # 4. Direct absolute/relative filesystem path
     if os.path.isabs(app_name) and os.path.exists(app_name):
-        return app_name, "bin"
+        return app_name, "browser" if _is_browser_binary(app_name) else "bin"
 
     # 5. XDG Desktop Entry search
     entry = indexer.find_by_query(app_name)
@@ -546,8 +624,10 @@ def resolve_executable(app_name: str) -> Optional[Tuple[str, str]]:
             entry.executable if os.path.exists(entry.executable) else None
         )
         if resolved_bin:
-            is_browser = "WebBrowser" in entry.categories or any(
-                b in entry.name.lower() for b in ("chrome", "chromium", "firefox", "edge", "browser")
+            is_browser = (
+                "WebBrowser" in entry.categories
+                or _is_browser_binary(entry.name)
+                or _is_browser_binary(resolved_bin)
             )
             return resolved_bin, "browser" if is_browser else "bin"
 
@@ -556,10 +636,11 @@ def resolve_executable(app_name: str) -> Optional[Tuple[str, str]]:
 
 def open_uri(uri: str) -> bool:
     """Opens URL or URI protocol handler using xdg-open or gio open."""
+    clean_uri = str(uri or "").strip()
     for cmd in ["xdg-open", "gio"]:
         if shutil.which(cmd):
             try:
-                args = [cmd, "open", uri] if cmd == "gio" else [cmd, uri]
+                args = [cmd, "open", clean_uri] if cmd == "gio" else [cmd, clean_uri]
                 subprocess.Popen(
                     args,
                     stdout=subprocess.DEVNULL,
@@ -612,22 +693,25 @@ def launch_app(
     target_exe, target_type = resolved
     cmd = [target_exe] + (args or [])
 
-    # Browser crash bubble auto-suppression (Chromium, Edge, Chrome)
-    if target_type == "browser" and "firefox" not in os.path.basename(target_exe).lower():
-        suppression_flags = [
-            "--no-first-run",
-            "--no-default-browser-check",
-            "--hide-crash-restore-bubble",
-            "--force-renderer-accessibility",
-        ]
-        # Only inject flags if not already present
-        for flag in suppression_flags:
-            if flag not in cmd:
-                cmd.append(flag)
-        if profile:
-            profile_flag = f"--profile-directory={profile}"
-            if not any(a.startswith("--profile-directory") for a in cmd):
-                cmd.append(profile_flag)
+    # Browser crash bubble auto-suppression
+    if target_type == "browser":
+        base_bin = os.path.basename(target_exe).lower()
+        is_ff = any(k in base_bin for k in ("firefox", "librewolf", "waterfox"))
+        if not is_ff:
+            suppression_flags = [
+                "--no-first-run",
+                "--no-default-browser-check",
+                "--hide-crash-restore-bubble",
+                "--force-renderer-accessibility",
+            ]
+            # Only inject flags if not already present
+            for flag in suppression_flags:
+                if flag not in cmd:
+                    cmd.append(flag)
+            if profile:
+                profile_flag = f"--profile-directory={profile}"
+                if not any(a.startswith("--profile-directory") for a in cmd):
+                    cmd.append(profile_flag)
 
     try:
         proc = subprocess.Popen(
@@ -667,6 +751,7 @@ def launch_app(
                 if maximize:
                     try:
                         from extra.core.platform.linux.focus import snap_window
+
                         snap_window(hwnd, "maximize")
                     except Exception:
                         pass

@@ -14,13 +14,11 @@ from unittest.mock import MagicMock, patch
 
 from extra.core.mode import (
     ExecutionMode,
-    ModeConfig,
-    MODE_PROFILES,
     get_execution_mode,
     get_mode_config,
     set_execution_mode,
 )
-from extra.mcp.server import extra_set_mode, extra_inspect_ui, extra_batch_actions, extra_task_start
+from extra.mcp.server import extra_batch_actions, extra_inspect_ui, extra_set_mode, extra_task_start
 
 
 class TestExecutionModes(unittest.TestCase):
@@ -33,6 +31,7 @@ class TestExecutionModes(unittest.TestCase):
     def tearDown(self):
         try:
             from extra.core.memory.ingest import reset_active_recorder
+
             reset_active_recorder()
         except Exception:
             pass
@@ -112,9 +111,11 @@ class TestExecutionModes(unittest.TestCase):
         self.assertEqual(res["mode"], "turbo")
         self.assertEqual(get_execution_mode(), ExecutionMode.TURBO)
 
+    @patch("extra.mcp.server.find_window_by_title")
     @patch("extra.mcp.server._uia_plane")
-    def test_compact_ui_serialization_prunes_bloat(self, mock_uia):
+    def test_compact_ui_serialization_prunes_bloat(self, mock_uia, mock_find):
         """extra_inspect_ui in balanced/turbo mode must return compact representation under 1KB."""
+        mock_find.return_value = MagicMock(hwnd=98765, title="Clock", process_name="Time.exe")
         # Create a mock element with heavy COM attributes
         mock_el = MagicMock()
         mock_el.to_dict.return_value = {
@@ -162,13 +163,12 @@ class TestExecutionModes(unittest.TestCase):
         called_actions = mock_exec.call_args[0][0]
         self.assertEqual(called_actions[0]["ms"], 50.0)
 
-
-
     def test_cli_mode_and_modeset_commands(self):
         """Tests that CLI 'extra mode' and 'extra modeset' switch and display modes cleanly."""
         import argparse
         import io
         from contextlib import redirect_stdout
+
         from extra.cli import cmd_mode
 
         # Set to turbo via CLI
@@ -195,13 +195,16 @@ class TestExecutionModes(unittest.TestCase):
 
     def test_mode_loads_from_config_file(self):
         """Verifies _load_initial_mode reads speed_mode from config.json when env var is absent."""
-        import tempfile
         from extra.core.mode import _load_initial_mode
+
         with tempfile.TemporaryDirectory() as tmp_dir:
             extra_dir = Path(tmp_dir) / ".extra"
             extra_dir.mkdir(parents=True, exist_ok=True)
             (extra_dir / "config.json").write_text(json.dumps({"speed_mode": "turbo"}), encoding="utf-8")
-            with patch.dict(os.environ, {}, clear=True), patch("pathlib.Path.home", return_value=Path(tmp_dir)):
+            with (
+                patch.dict(os.environ, {}, clear=True),
+                patch("pathlib.Path.home", return_value=Path(tmp_dir)),
+            ):
                 loaded = _load_initial_mode()
                 self.assertEqual(loaded, ExecutionMode.TURBO)
 

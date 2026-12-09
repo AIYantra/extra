@@ -8,7 +8,6 @@ from __future__ import annotations
 
 import ctypes
 import logging
-import os
 import shutil
 import subprocess
 import sys
@@ -20,6 +19,7 @@ logger = logging.getLogger("extra.fastpath.comms")
 
 if sys.platform == "win32":
     from ctypes import wintypes
+
     try:
         import win32clipboard
         import win32con
@@ -115,7 +115,7 @@ def copy_files_to_clipboard(file_paths: List[Union[str, Path]]) -> bool:
         # macOS AppleScript file drop
         try:
             posix_paths = ", ".join(f'POSIX file "{p}"' for p in valid_paths)
-            script = f'set the clipboard to {{{posix_paths}}}'
+            script = f"set the clipboard to {{{posix_paths}}}"
             res = subprocess.run(["osascript", "-e", script], capture_output=True, timeout=5)
             return res.returncode == 0
         except Exception as e:
@@ -131,7 +131,9 @@ def copy_files_to_clipboard(file_paths: List[Union[str, Path]]) -> bool:
                 p.communicate(uri_list.encode("utf-8"), timeout=3)
                 return p.returncode == 0
             elif shutil.which("xclip"):
-                p = subprocess.Popen(["xclip", "-selection", "clipboard", "-t", "text/uri-list"], stdin=subprocess.PIPE)
+                p = subprocess.Popen(
+                    ["xclip", "-selection", "clipboard", "-t", "text/uri-list"], stdin=subprocess.PIPE
+                )
                 p.communicate(uri_list.encode("utf-8"), timeout=3)
                 return p.returncode == 0
         except Exception as e:
@@ -168,7 +170,8 @@ def send_telegram_file(
     clean_user = recipient.lstrip("@").strip()
 
     # 3. Open Telegram chat
-    from extra.core.platform import launch_app, open_uri, find_window_by_title, force_activate_window
+    from extra.core.platform import find_window_by_title, force_activate_window, launch_app, open_uri
+
     if clean_user:
         open_uri(f"tg://resolve?domain={clean_user}")
     else:
@@ -182,6 +185,7 @@ def send_telegram_file(
 
     # 4. Inject Paste (Ctrl+V) to trigger Send File modal
     from extra.core.input_engine import execute_batch_actions
+
     paste_and_send = [
         {"action": "hotkey", "keys": ["ctrl", "v"]},
         {"action": "sleep", "ms": 350},
@@ -214,7 +218,8 @@ def send_chat_file(
     if app_lower in ("telegram", "tg"):
         return send_telegram_file(recipient, file_path, caption=caption)
     elif app_lower in ("whatsapp", "wa"):
-        from extra.core.platform import open_uri, find_window_by_title, force_activate_window
+        from extra.core.platform import find_window_by_title, force_activate_window, open_uri
+
         clean_num = recipient.lstrip("+").strip()
         open_uri(f"whatsapp://send?phone={clean_num}")
         resolved_path = Path(file_path).resolve()
@@ -225,11 +230,14 @@ def send_chat_file(
             force_activate_window(w_info.hwnd)
         time.sleep(0.2)
         from extra.core.input_engine import execute_batch_actions
-        res = execute_batch_actions([
-            {"action": "hotkey", "keys": ["ctrl", "v"]},
-            {"action": "sleep", "ms": 400},
-            {"action": "hotkey", "keys": ["enter"]},
-        ])
+
+        execute_batch_actions(
+            [
+                {"action": "hotkey", "keys": ["ctrl", "v"]},
+                {"action": "sleep", "ms": 400},
+                {"action": "hotkey", "keys": ["enter"]},
+            ]
+        )
         return {"success": True, "app": "whatsapp", "recipient": clean_num, "file_path": str(resolved_path)}
     else:
         return {"success": False, "error": f"Unsupported chat app: {app}"}

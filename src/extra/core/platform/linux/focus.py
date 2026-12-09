@@ -17,17 +17,16 @@ from typing import Any, Dict, List, Optional, Set, Tuple, Union
 try:
     from jeepney import DBusAddress, new_method_call
     from jeepney.io.blocking import open_dbus_connection
+
     HAVE_JEEPNEY = True
 except ImportError:
     HAVE_JEEPNEY = False
 
 from extra.core.platform.base import AbstractFocusManager, WindowInfo
 from extra.core.platform.linux.geometry import (
-    clamp_coordinates,
     get_monitors_info,
     get_primary_monitor,
 )
-from extra.core.platform.linux.permissions import is_wayland
 
 logger = logging.getLogger("extra.focus.linux")
 
@@ -82,13 +81,9 @@ def find_window_by_title(
     )
 
 
-def find_windows_by_process(
-    process_name: str, visible_only: bool = True
-) -> List[WindowInfo]:
+def find_windows_by_process(process_name: str, visible_only: bool = True) -> List[WindowInfo]:
     """Finds windows belonging to a process name."""
-    return get_focus_manager().find_windows_by_process(
-        process_name=process_name, visible_only=visible_only
-    )
+    return get_focus_manager().find_windows_by_process(process_name=process_name, visible_only=visible_only)
 
 
 def force_activate_window(hwnd: int) -> bool:
@@ -116,39 +111,39 @@ def snap_window(hwnd: int, position: str = "left", monitor_index: int = 0) -> bo
     Positions: 'left', 'right', 'top', 'bottom', 'maximize', 'restore', 'center'.
     Uses KWin Scripting on Wayland or xdotool/wmctrl on X11.
     """
-    l, t, r, b = get_work_area(monitor_index)
-    work_w = r - l
+    left, t, r, b = get_work_area(monitor_index)
+    work_w = r - left
     work_h = b - t
     half_w = work_w // 2
     half_h = work_h // 2
 
     pos = position.lower().strip()
     if pos in ("left", "left_half", "left_split"):
-        nx, ny, nw, nh = l, t, half_w, work_h
+        nx, ny, nw, nh = left, t, half_w, work_h
     elif pos in ("right", "right_half", "right_split"):
-        nx, ny, nw, nh = l + half_w, t, work_w - half_w, work_h
+        nx, ny, nw, nh = left + half_w, t, work_w - half_w, work_h
     elif pos in ("third_left", "left_third", "left_col"):
         third_w = work_w // 3
-        nx, ny, nw, nh = l, t, third_w, work_h
+        nx, ny, nw, nh = left, t, third_w, work_h
     elif pos in ("third_center", "center_third", "middle_third", "center_col"):
         third_w = work_w // 3
-        nx, ny, nw, nh = l + third_w, t, third_w, work_h
+        nx, ny, nw, nh = left + third_w, t, third_w, work_h
     elif pos in ("third_right", "right_third", "right_col"):
         third_w = work_w // 3
-        nx, ny, nw, nh = l + 2 * third_w, t, work_w - (2 * third_w), work_h
+        nx, ny, nw, nh = left + 2 * third_w, t, work_w - (2 * third_w), work_h
     elif pos in ("top", "top_half"):
-        nx, ny, nw, nh = l, t, work_w, half_h
+        nx, ny, nw, nh = left, t, work_w, half_h
     elif pos in ("bottom", "bottom_half"):
-        nx, ny, nw, nh = l, t + half_h, work_w, work_h - half_h
+        nx, ny, nw, nh = left, t + half_h, work_w, work_h - half_h
     elif pos in ("center", "centered"):
         cw, ch = int(work_w * 0.8), int(work_h * 0.8)
-        nx = l + (work_w - cw) // 2
+        nx = left + (work_w - cw) // 2
         ny = t + (work_h - ch) // 2
         nw, nh = cw, ch
     elif pos in ("maximize", "max", "full"):
-        nx, ny, nw, nh = l, t, work_w, work_h
+        nx, ny, nw, nh = left, t, work_w, work_h
     else:
-        nx, ny, nw, nh = l, t, work_w, work_h
+        nx, ny, nw, nh = left, t, work_w, work_h
 
     # Tier 1: KDE KWin Wayland Scripting
     kwin_id = _hwnd_to_kwin.get(hwnd)
@@ -180,10 +175,16 @@ def snap_window(hwnd: int, position: str = "left", monitor_index: int = 0) -> bo
                 f.write(kwin_script)
             out = subprocess.check_output(
                 [
-                    "busctl", "--user", "call",
-                    "org.kde.KWin", "/Scripting",
-                    "org.kde.kwin.Scripting", "loadScript",
-                    "ss", tmp_script, f"snap_{hwnd}",
+                    "busctl",
+                    "--user",
+                    "call",
+                    "org.kde.KWin",
+                    "/Scripting",
+                    "org.kde.kwin.Scripting",
+                    "loadScript",
+                    "ss",
+                    tmp_script,
+                    f"snap_{hwnd}",
                 ],
                 text=True,
                 stderr=subprocess.DEVNULL,
@@ -191,13 +192,31 @@ def snap_window(hwnd: int, position: str = "left", monitor_index: int = 0) -> bo
             )
             sid = int(out.strip().split()[-1])
             subprocess.run(
-                ["busctl", "--user", "call", "org.kde.KWin", f"/Scripting/Script{sid}", "org.kde.kwin.Script", "run"],
+                [
+                    "busctl",
+                    "--user",
+                    "call",
+                    "org.kde.KWin",
+                    f"/Scripting/Script{sid}",
+                    "org.kde.kwin.Script",
+                    "run",
+                ],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
                 timeout=0.5,
             )
             subprocess.run(
-                ["busctl", "--user", "call", "org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting", "unloadScript", "s", f"snap_{hwnd}"],
+                [
+                    "busctl",
+                    "--user",
+                    "call",
+                    "org.kde.KWin",
+                    "/Scripting",
+                    "org.kde.kwin.Scripting",
+                    "unloadScript",
+                    "s",
+                    f"snap_{hwnd}",
+                ],
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,
                 timeout=0.5,
@@ -259,7 +278,9 @@ def snap_layout(
         return win.hwnd if win else None
 
     if windows and len(windows) > 0:
-        if len(windows) == 3 and layout in ("side_by_side", "thirds", "three_columns", "side_by_side_3"):
+        if len(windows) == 4 and layout in ("side_by_side", "grid", "2x2"):
+            layout = "grid"
+        elif len(windows) == 3 and layout in ("side_by_side", "thirds", "three_columns", "side_by_side_3"):
             layout = "thirds"
             left_window = windows[0]
             center_window = windows[1]
@@ -267,13 +288,50 @@ def snap_layout(
         elif len(windows) == 2:
             left_window = windows[0]
             right_window = windows[1]
+        elif len(windows) == 1 and layout in ("maximize", "fullscreen", "center"):
+            window = windows[0]
 
     h_left = _resolve_hwnd(left_window)
     h_center = _resolve_hwnd(center_window)
     h_right = _resolve_hwnd(right_window)
+    h_single = _resolve_hwnd(window or left_window)
 
     layout_norm = layout.lower().strip()
-    if layout_norm in ("side_by_side", "split_horizontal", "split"):
+    if layout_norm in ("maximize", "fullscreen", "max", "full"):
+        if h_single:
+            results["window"] = {
+                "target": window or left_window,
+                "hwnd": h_single,
+                "success": snap_window(h_single, "maximize", monitor_index),
+            }
+    elif layout_norm in ("center", "centered"):
+        if h_single:
+            results["window"] = {
+                "target": window or left_window,
+                "hwnd": h_single,
+                "success": snap_window(h_single, "center", monitor_index),
+            }
+    elif layout_norm in ("top_bottom", "split_vertical", "vertical"):
+        if h_left:
+            results["top"] = {
+                "target": left_window,
+                "hwnd": h_left,
+                "success": snap_window(h_left, "top", monitor_index),
+            }
+        if h_right:
+            results["bottom"] = {
+                "target": right_window,
+                "hwnd": h_right,
+                "success": snap_window(h_right, "bottom", monitor_index),
+            }
+    elif layout_norm in ("grid", "2x2"):
+        for idx, target in enumerate((windows or [])[:4]):
+            q_hwnd = _resolve_hwnd(target)
+            slot = ("top_left", "top_right", "bottom_left", "bottom_right")[idx]
+            if q_hwnd:
+                ok_q = snap_window(q_hwnd, "top" if idx < 2 else "bottom", monitor_index)
+                results[slot] = {"target": target, "hwnd": q_hwnd, "success": ok_q}
+    elif layout_norm in ("side_by_side", "split_horizontal", "split"):
         if h_left:
             results["left"] = {
                 "target": left_window,
@@ -307,14 +365,17 @@ def snap_layout(
             }
 
     missing: List[str] = []
-    if layout_norm in ("thirds", "side_by_side_3", "three_columns", "split_3"):
+    if layout_norm in ("maximize", "fullscreen", "max", "full", "center", "centered"):
+        if (window or left_window) is not None and h_single is None:
+            missing.append(f"window '{window or left_window}'")
+    elif layout_norm in ("thirds", "side_by_side_3", "three_columns", "split_3"):
         if left_window is not None and h_left is None:
             missing.append(f"left_window '{left_window}'")
         if center_window is not None and h_center is None:
             missing.append(f"center_window '{center_window}'")
         if right_window is not None and h_right is None:
             missing.append(f"right_window '{right_window}'")
-    else:
+    elif layout_norm not in ("grid", "2x2"):
         if left_window is not None and h_left is None:
             missing.append(f"left_window '{left_window}'")
         if right_window is not None and h_right is None:
@@ -323,11 +384,15 @@ def snap_layout(
     available_titles: List[str] = []
     if missing:
         try:
-            available_titles = [w.title for w in list_windows(visible_only=True) if w.title and len(w.title.strip()) > 1]
+            available_titles = [
+                w.title for w in list_windows(visible_only=True) if w.title and len(w.title.strip()) > 1
+            ]
         except Exception:
             available_titles = []
 
-    success = (len(missing) == 0) and (len(results) > 0) and all(r.get("success", False) for r in results.values())
+    success = (
+        (len(missing) == 0) and (len(results) > 0) and all(r.get("success", False) for r in results.values())
+    )
 
     resp: Dict[str, Any] = {
         "success": success,
@@ -337,7 +402,9 @@ def snap_layout(
     if missing:
         resp["error"] = f"Requested layout target(s) not found among open windows: {', '.join(missing)}."
         resp["available_windows"] = available_titles[:15]
-        resp["suggestion"] = "Ensure the application is launched and visible before attempting to snap layout."
+        resp["suggestion"] = (
+            "Ensure the application is launched and visible before attempting to snap layout."
+        )
     elif not success:
         resp["error"] = "One or more windows could not be repositioned into layout."
 
@@ -345,6 +412,7 @@ def snap_layout(
 
 
 # ── LinuxFocusManager Implementation ───────────────────────────────────────────
+
 
 class LinuxFocusManager(AbstractFocusManager):
     """
@@ -377,7 +445,10 @@ class LinuxFocusManager(AbstractFocusManager):
                     title = ""
                     try:
                         title = subprocess.check_output(
-                            ["xdotool", "getwindowname", str(wid)], text=True, stderr=subprocess.DEVNULL, timeout=0.3
+                            ["xdotool", "getwindowname", str(wid)],
+                            text=True,
+                            stderr=subprocess.DEVNULL,
+                            timeout=0.3,
                         ).strip()
                     except Exception:
                         pass
@@ -415,7 +486,9 @@ class LinuxFocusManager(AbstractFocusManager):
             try:
                 conn = open_dbus_connection(bus="SESSION")
                 try:
-                    addr = DBusAddress("/WindowsRunner", bus_name="org.kde.KWin", interface="org.kde.krunner1")
+                    addr = DBusAddress(
+                        "/WindowsRunner", bus_name="org.kde.KWin", interface="org.kde.krunner1"
+                    )
                     msg = new_method_call(addr, "Match", "s", ("",))
                     reply = conn.send_and_get_reply(msg, timeout=0.5)
                     if reply.body and len(reply.body) > 0 and isinstance(reply.body[0], list):
@@ -450,16 +523,21 @@ class LinuxFocusManager(AbstractFocusManager):
             try:
                 out = subprocess.check_output(
                     [
-                        "busctl", "--user", "call",
-                        "org.kde.KWin", "/WindowsRunner",
-                        "org.kde.krunner1", "Match",
-                        "s", "",
+                        "busctl",
+                        "--user",
+                        "call",
+                        "org.kde.KWin",
+                        "/WindowsRunner",
+                        "org.kde.krunner1",
+                        "Match",
+                        "s",
+                        "",
                     ],
                     text=True,
                     stderr=subprocess.DEVNULL,
                     timeout=0.6,
                 )
-                pattern = re.compile(r'\"([^\"]+)\"\s+\"([^\"]+)\"\s+\"([^\"]+)\"\s+\d+')
+                pattern = re.compile(r"\"([^\"]+)\"\s+\"([^\"]+)\"\s+\"([^\"]+)\"\s+\d+")
                 for m in pattern.findall(out):
                     tok_id, tok_title, tok_class = m[0], m[1], m[2]
                     if tok_title and tok_title not in seen_titles:
@@ -551,12 +629,11 @@ class LinuxFocusManager(AbstractFocusManager):
 
         return None
 
-    def find_windows_by_process(
-        self, process_name: str, visible_only: bool = True
-    ) -> List[WindowInfo]:
+    def find_windows_by_process(self, process_name: str, visible_only: bool = True) -> List[WindowInfo]:
         q = process_name.lower().strip()
         return [
-            w for w in self.list_windows(visible_only=visible_only)
+            w
+            for w in self.list_windows(visible_only=visible_only)
             if q in w.process_name.lower() or q in w.class_name.lower()
         ]
 
@@ -568,7 +645,9 @@ class LinuxFocusManager(AbstractFocusManager):
                 try:
                     conn = open_dbus_connection(bus="SESSION")
                     try:
-                        addr = DBusAddress("/WindowsRunner", bus_name="org.kde.KWin", interface="org.kde.krunner1")
+                        addr = DBusAddress(
+                            "/WindowsRunner", bus_name="org.kde.KWin", interface="org.kde.krunner1"
+                        )
                         run_msg = new_method_call(addr, "Run", "ss", (kwin_id, ""))
                         conn.send_message(run_msg)
                         return True
@@ -582,10 +661,16 @@ class LinuxFocusManager(AbstractFocusManager):
                 try:
                     subprocess.run(
                         [
-                            "busctl", "--user", "call",
-                            "org.kde.KWin", "/WindowsRunner",
-                            "org.kde.krunner1", "Run",
-                            "ss", kwin_id, "",
+                            "busctl",
+                            "--user",
+                            "call",
+                            "org.kde.KWin",
+                            "/WindowsRunner",
+                            "org.kde.krunner1",
+                            "Run",
+                            "ss",
+                            kwin_id,
+                            "",
                         ],
                         stdout=subprocess.DEVNULL,
                         stderr=subprocess.DEVNULL,

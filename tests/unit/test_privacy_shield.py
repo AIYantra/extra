@@ -350,3 +350,64 @@ def test_extra_screenshot_applies_privacy_shield_before_saving(tmp_path: Path, m
     saved = Image.open(out_file)
     assert saved.getpixel((110, 60)) == (15, 23, 42)
     assert saved.getpixel((5, 5)) == (250, 250, 250)
+
+
+def test_is_opaque_occluder_blocks_arbitrary_extra_pip_and_ignores_extra_overlay() -> None:
+    import os
+
+    from extra.core.security.screen_shield import _is_opaque_occluder
+
+    # Stale 'extra pip' title prefix must never bypass occlusion checks
+    assert (
+        _is_opaque_occluder(
+            "Extra PiP Fake Window",
+            "notepad.exe",
+            class_name="Notepad",
+            process_id=999999,
+        )
+        is True
+    )
+    assert (
+        _is_opaque_occluder(
+            "Extra Indicator Spoof",
+            "evil.exe",
+            class_name="CustomClass",
+            process_id=999999,
+        )
+        is True
+    )
+
+    # Extra's own full-screen transparent indicator overlay must NEVER occlude background secrets
+    img = Image.new("RGB", (400, 300), color=(240, 240, 240))
+    cfg = PrivacyShieldConfig(mode="standard")
+    own_overlay = WindowInfo(
+        hwnd=0,
+        title="ExtraEdgeOverlay",
+        class_name="ExtraEdgeOverlayClass",
+        process_id=os.getpid(),
+        process_name="python.exe",
+        rect=(0, 0, 400, 300),
+        is_visible=True,
+        is_minimized=False,
+    )
+    bg_sensitive = WindowInfo(
+        hwnd=0,
+        title="1Password Vault",
+        class_name="VaultClass",
+        process_id=888,
+        process_name="1Password.exe",
+        rect=(40, 40, 220, 180),
+        is_visible=True,
+        is_minimized=False,
+    )
+    redacted, stats = redact_screenshot_image(
+        img,
+        elements=[],
+        window_title="Notepad",
+        process_name="notepad.exe",
+        origin=(0, 0),
+        visible_windows=[own_overlay, bg_sensitive],
+        config=cfg,
+    )
+    assert stats["redacted_regions"] == 1
+    assert redacted.getpixel((120, 100)) == (15, 23, 42)

@@ -5,27 +5,27 @@ atomic clipboard swap, multi-button hardware mouse dispatch, and hotkeys.
 """
 
 from __future__ import annotations
-import sys
 
 import ctypes
-from ctypes import wintypes
+import json
 import logging
 import math
+import os
 import random
+import sys
 import time
-from typing import List, Optional, Tuple, Union
+from ctypes import wintypes
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 import win32clipboard
 import win32con
 
-logger = logging.getLogger("extra.core.input_engine")
-
 from extra.core.motion import (
+    FittsProfiler,
     apply_jitter,
     generate_bezier_path,
     generate_stroke_path,
     generate_windmouse_path,
-    FittsProfiler,
 )
 from extra.core.platform.base import AbstractInputEngine
 from extra.core.platform.windows.geometry import (
@@ -34,6 +34,8 @@ from extra.core.platform.windows.geometry import (
     ensure_dpi_aware,
     get_cursor_position,
 )
+
+logger = logging.getLogger("extra.core.input_engine")
 
 # Input Types
 INPUT_MOUSE = 0
@@ -130,7 +132,7 @@ VK_MAP = {
     "scrolllock": 0x91,
 }
 
-user32 = ctypes.windll.user32 if sys.platform == 'win32' and hasattr(ctypes, 'windll') else None
+user32 = ctypes.windll.user32 if sys.platform == "win32" and hasattr(ctypes, "windll") else None
 
 
 class MOUSEINPUT(ctypes.Structure):
@@ -194,9 +196,8 @@ def _notify_indicator(
     """Helper to dispatch real-time feedback to indicator controller without latency."""
     try:
         from extra.core.platform.windows.indicators import get_indicator_controller
-        get_indicator_controller().task_action(
-            action=action, x=x, y=y, monitor_index=monitor_index
-        )
+
+        get_indicator_controller().task_action(action=action, x=x, y=y, monitor_index=monitor_index)
     except Exception:
         pass
 
@@ -215,10 +216,17 @@ def _send_inputs(inputs: List[INPUT]) -> int:
 def _release_stuck_modifiers() -> None:
     """Releases any lingering modifier keys (Ctrl, Alt, Shift, Win) to avoid keystroke corruption."""
     mods = (
-        win32con.VK_CONTROL, win32con.VK_LCONTROL, win32con.VK_RCONTROL,
-        win32con.VK_MENU, win32con.VK_LMENU, win32con.VK_RMENU,
-        win32con.VK_SHIFT, win32con.VK_LSHIFT, win32con.VK_RSHIFT,
-        win32con.VK_LWIN, win32con.VK_RWIN,
+        win32con.VK_CONTROL,
+        win32con.VK_LCONTROL,
+        win32con.VK_RCONTROL,
+        win32con.VK_MENU,
+        win32con.VK_LMENU,
+        win32con.VK_RMENU,
+        win32con.VK_SHIFT,
+        win32con.VK_LSHIFT,
+        win32con.VK_RSHIFT,
+        win32con.VK_LWIN,
+        win32con.VK_RWIN,
     )
     for vk in mods:
         if user32.GetAsyncKeyState(vk) & 0x8000:
@@ -248,23 +256,24 @@ def instant_type(text: str, press_enter: bool = False) -> None:
             kd_enter = INPUT(type=INPUT_KEYBOARD)
             kd_enter.ki = KEYBDINPUT(wVk=win32con.VK_RETURN, wScan=0, dwFlags=0, time=0, dwExtraInfo=0)
             ku_enter = INPUT(type=INPUT_KEYBOARD)
-            ku_enter.ki = KEYBDINPUT(wVk=win32con.VK_RETURN, wScan=0, dwFlags=KEYEVENTF_KEYUP, time=0, dwExtraInfo=0)
+            ku_enter.ki = KEYBDINPUT(
+                wVk=win32con.VK_RETURN, wScan=0, dwFlags=KEYEVENTF_KEYUP, time=0, dwExtraInfo=0
+            )
             _send_inputs([kd_enter, ku_enter])
             time.sleep(0.003)
             continue
 
         # Encode character to UTF-16-LE words to capture surrogate pairs
         utf16_bytes = ch.encode("utf-16-le")
-        code_units = [
-            int.from_bytes(utf16_bytes[i : i + 2], "little")
-            for i in range(0, len(utf16_bytes), 2)
-        ]
+        code_units = [int.from_bytes(utf16_bytes[i : i + 2], "little") for i in range(0, len(utf16_bytes), 2)]
 
         for unit in code_units:
             kd = INPUT(type=INPUT_KEYBOARD)
             kd.ki = KEYBDINPUT(wVk=0, wScan=unit, dwFlags=KEYEVENTF_UNICODE, time=0, dwExtraInfo=0)
             ku = INPUT(type=INPUT_KEYBOARD)
-            ku.ki = KEYBDINPUT(wVk=0, wScan=unit, dwFlags=KEYEVENTF_UNICODE | KEYEVENTF_KEYUP, time=0, dwExtraInfo=0)
+            ku.ki = KEYBDINPUT(
+                wVk=0, wScan=unit, dwFlags=KEYEVENTF_UNICODE | KEYEVENTF_KEYUP, time=0, dwExtraInfo=0
+            )
             # Dispatch KeyDown and KeyUp atomically together in a single OS SendInput batch
             _send_inputs([kd, ku])
             time.sleep(0.001)
@@ -274,7 +283,9 @@ def instant_type(text: str, press_enter: bool = False) -> None:
         kd_enter = INPUT(type=INPUT_KEYBOARD)
         kd_enter.ki = KEYBDINPUT(wVk=win32con.VK_RETURN, wScan=0, dwFlags=0, time=0, dwExtraInfo=0)
         ku_enter = INPUT(type=INPUT_KEYBOARD)
-        ku_enter.ki = KEYBDINPUT(wVk=win32con.VK_RETURN, wScan=0, dwFlags=KEYEVENTF_KEYUP, time=0, dwExtraInfo=0)
+        ku_enter.ki = KEYBDINPUT(
+            wVk=win32con.VK_RETURN, wScan=0, dwFlags=KEYEVENTF_KEYUP, time=0, dwExtraInfo=0
+        )
         _send_inputs([kd_enter, ku_enter])
 
     _notify_indicator("type")
@@ -372,7 +383,9 @@ def get_clipboard_text(timeout: float = 0.5) -> str:
                     return str(data or "")
                 elif win32clipboard.IsClipboardFormatAvailable(win32con.CF_TEXT):
                     data = win32clipboard.GetClipboardData(win32con.CF_TEXT)
-                    return data.decode("utf-8", errors="ignore") if isinstance(data, bytes) else str(data or "")
+                    return (
+                        data.decode("utf-8", errors="ignore") if isinstance(data, bytes) else str(data or "")
+                    )
             finally:
                 win32clipboard.CloseClipboard()
             return ""
@@ -381,29 +394,44 @@ def get_clipboard_text(timeout: float = 0.5) -> str:
     return ""
 
 
+def _virtual_desktop_sendinput_coords(cx: int, cy: int) -> Tuple[int, int]:
+    """Maps physical desktop coordinates into [0..65535] MOUSEEVENTF_VIRTUALDESK space."""
+    vx = int(user32.GetSystemMetrics(76))  # SM_XVIRTUALSCREEN
+    vy = int(user32.GetSystemMetrics(77))  # SM_YVIRTUALSCREEN
+    vw = int(user32.GetSystemMetrics(78))  # SM_CXVIRTUALSCREEN
+    vh = int(user32.GetSystemMetrics(79))  # SM_CYVIRTUALSCREEN
+    if vw > 1 and vh > 1:
+        nx = int(round(((cx - vx) * 65535) / vw))
+        ny = int(round(((cy - vy) * 65535) / vh))
+        return max(0, min(65535, nx)), max(0, min(65535, ny))
+    w = int(user32.GetSystemMetrics(0))
+    h = int(user32.GetSystemMetrics(1))
+    if w > 1 and h > 1:
+        nx = int(cx * 65535 / (w - 1))
+        ny = int(cy * 65535 / (h - 1))
+        return max(0, min(65535, nx)), max(0, min(65535, ny))
+    return (0, 0)
+
+
 def mouse_move(x: int, y: int, monitor_index: int = 0, notify: bool = True) -> None:
     """Positions the mouse cursor at exact physical display coordinates."""
     ensure_dpi_aware()
     attach_input_desktop()
     cx, cy = clamp_coordinates(x, y, monitor_index)
     user32.SetCursorPos(cx, cy)
-    
-    # Also dispatch via SendInput for 100% reliable hardware positioning across all desktop sessions
-    w = user32.GetSystemMetrics(0)
-    h = user32.GetSystemMetrics(1)
-    if w > 0 and h > 0:
-        nx = int(cx * 65535 / (w - 1))
-        ny = int(cy * 65535 / (h - 1))
-        inp = INPUT(type=INPUT_MOUSE)
-        inp.mi = MOUSEINPUT(
-            dx=nx,
-            dy=ny,
-            mouseData=0,
-            dwFlags=MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_MOVE | MOUSEEVENTF_VIRTUALDESK,
-            time=0,
-            dwExtraInfo=0,
-        )
-        _send_inputs([inp])
+
+    # Also dispatch via SendInput across full VIRTUALDESK bounds
+    nx, ny = _virtual_desktop_sendinput_coords(cx, cy)
+    inp = INPUT(type=INPUT_MOUSE)
+    inp.mi = MOUSEINPUT(
+        dx=nx,
+        dy=ny,
+        mouseData=0,
+        dwFlags=MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_MOVE | MOUSEEVENTF_VIRTUALDESK,
+        time=0,
+        dwExtraInfo=0,
+    )
+    _send_inputs([inp])
 
     if notify:
         _notify_indicator("move", cx, cy, monitor_index)
@@ -418,24 +446,22 @@ def send_mouse_move_event(x: int, y: int, monitor_index: int = 0) -> None:
     ensure_dpi_aware()
     attach_input_desktop()
     cx, cy = clamp_coordinates(x, y, monitor_index)
-    w = user32.GetSystemMetrics(0)
-    h = user32.GetSystemMetrics(1)
-    if w > 0 and h > 0:
-        nx = int(cx * 65535 / (w - 1))
-        ny = int(cy * 65535 / (h - 1))
-        inp = INPUT(type=INPUT_MOUSE)
-        inp.mi = MOUSEINPUT(
-            dx=nx,
-            dy=ny,
-            mouseData=0,
-            dwFlags=MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_MOVE | MOUSEEVENTF_VIRTUALDESK,
-            time=0,
-            dwExtraInfo=0,
-        )
-        _send_inputs([inp])
+    nx, ny = _virtual_desktop_sendinput_coords(cx, cy)
+    inp = INPUT(type=INPUT_MOUSE)
+    inp.mi = MOUSEINPUT(
+        dx=nx,
+        dy=ny,
+        mouseData=0,
+        dwFlags=MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_MOVE | MOUSEEVENTF_VIRTUALDESK,
+        time=0,
+        dwExtraInfo=0,
+    )
+    _send_inputs([inp])
 
 
-def mouse_down(button: str = "left", x: Optional[int] = None, y: Optional[int] = None, monitor_index: int = 0) -> None:
+def mouse_down(
+    button: str = "left", x: Optional[int] = None, y: Optional[int] = None, monitor_index: int = 0
+) -> None:
     """Holds down the specified mouse button, optionally with explicit spatial coordinates."""
     btn = button.lower()
     flag = MOUSEEVENTF_LEFTDOWN
@@ -447,14 +473,18 @@ def mouse_down(button: str = "left", x: Optional[int] = None, y: Optional[int] =
     ensure_dpi_aware()
     attach_input_desktop()
 
-    w = user32.GetSystemMetrics(0)
-    h = user32.GetSystemMetrics(1)
-    if x is not None and y is not None and w > 0 and h > 0:
+    if x is not None and y is not None:
         cx, cy = clamp_coordinates(x, y, monitor_index)
-        nx = int(cx * 65535 / (w - 1))
-        ny = int(cy * 65535 / (h - 1))
+        nx, ny = _virtual_desktop_sendinput_coords(cx, cy)
         inp = INPUT(type=INPUT_MOUSE)
-        inp.mi = MOUSEINPUT(dx=nx, dy=ny, mouseData=0, dwFlags=flag | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK, time=0, dwExtraInfo=0)
+        inp.mi = MOUSEINPUT(
+            dx=nx,
+            dy=ny,
+            mouseData=0,
+            dwFlags=flag | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
+            time=0,
+            dwExtraInfo=0,
+        )
         _send_inputs([inp])
     else:
         inp = INPUT(type=INPUT_MOUSE)
@@ -462,7 +492,9 @@ def mouse_down(button: str = "left", x: Optional[int] = None, y: Optional[int] =
         _send_inputs([inp])
 
 
-def mouse_up(button: str = "left", x: Optional[int] = None, y: Optional[int] = None, monitor_index: int = 0) -> None:
+def mouse_up(
+    button: str = "left", x: Optional[int] = None, y: Optional[int] = None, monitor_index: int = 0
+) -> None:
     """Releases the specified mouse button, optionally with explicit spatial coordinates."""
     btn = button.lower()
     flag = MOUSEEVENTF_LEFTUP
@@ -474,14 +506,18 @@ def mouse_up(button: str = "left", x: Optional[int] = None, y: Optional[int] = N
     ensure_dpi_aware()
     attach_input_desktop()
 
-    w = user32.GetSystemMetrics(0)
-    h = user32.GetSystemMetrics(1)
-    if x is not None and y is not None and w > 0 and h > 0:
+    if x is not None and y is not None:
         cx, cy = clamp_coordinates(x, y, monitor_index)
-        nx = int(cx * 65535 / (w - 1))
-        ny = int(cy * 65535 / (h - 1))
+        nx, ny = _virtual_desktop_sendinput_coords(cx, cy)
         inp = INPUT(type=INPUT_MOUSE)
-        inp.mi = MOUSEINPUT(dx=nx, dy=ny, mouseData=0, dwFlags=flag | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK, time=0, dwExtraInfo=0)
+        inp.mi = MOUSEINPUT(
+            dx=nx,
+            dy=ny,
+            mouseData=0,
+            dwFlags=flag | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
+            time=0,
+            dwExtraInfo=0,
+        )
         _send_inputs([inp])
     else:
         inp = INPUT(type=INPUT_MOUSE)
@@ -527,7 +563,11 @@ def smooth_mouse_move(
         )
     else:  # "bezier"
         duration = FittsProfiler.calculate_duration(distance, speed=speed)
-        ox_pt = FittsProfiler.generate_overshoot((start_x, start_y), (target_x, target_y), distance) if overshoot else None
+        ox_pt = (
+            FittsProfiler.generate_overshoot((start_x, start_y), (target_x, target_y), distance)
+            if overshoot
+            else None
+        )
         if ox_pt:
             steps1 = max(10, int(distance / 25))
             path1 = generate_bezier_path((start_x, start_y), ox_pt, steps=steps1, deviation_factor=0.20)
@@ -556,6 +596,7 @@ def mouse_stroke(
     duration: float = 1.0,
     smooth: bool = True,
     monitor_index: int = 0,
+    cancel_check: Optional[Any] = None,
 ) -> None:
     """
     Executes a continuous smooth brush stroke across multiple waypoints while holding button.
@@ -582,19 +623,28 @@ def mouse_stroke(
 
     scheduled = generate_stroke_path(clamped_pts, duration=duration, smooth=smooth)
     prev_pt = (start_x, start_y)
-    for px, py, delay in scheduled:
-        cx, cy = clamp_coordinates(px, py, monitor_index)
-        if (cx, cy) == prev_pt:
-            continue
-        prev_pt = (cx, cy)
-        send_mouse_move_event(cx, cy, monitor_index=monitor_index)
-        time.sleep(max(0.015, delay))
+    aborted = False
+    try:
+        for px, py, delay in scheduled:
+            if cancel_check is not None and cancel_check():
+                aborted = True
+                break
+            cx, cy = clamp_coordinates(px, py, monitor_index)
+            if (cx, cy) == prev_pt:
+                continue
+            prev_pt = (cx, cy)
+            send_mouse_move_event(cx, cy, monitor_index=monitor_index)
+            time.sleep(max(0.015, delay))
+    finally:
+        time.sleep(0.04)
+        last_x, last_y = prev_pt if aborted else clamped_pts[-1]
+        mouse_up(button, x=last_x, y=last_y, monitor_index=monitor_index)
 
-    time.sleep(0.04)
-    last_x, last_y = clamped_pts[-1]
-    mouse_up(button, x=last_x, y=last_y, monitor_index=monitor_index)
+    if aborted:
+        raise RuntimeError("Stroke aborted by emergency kill switch.")
+
     time.sleep(0.02)
-    _notify_indicator("drag", last_x, last_y, monitor_index)
+    _notify_indicator("drag", clamped_pts[-1][0], clamped_pts[-1][1], monitor_index)
 
 
 def mouse_click(
@@ -722,7 +772,10 @@ def send_hotkey(keys: List[str]) -> None:
 
     # Press down
     down_inputs = [
-        INPUT(type=INPUT_KEYBOARD, _u=_INPUT_UNION(ki=KEYBDINPUT(wVk=vk, wScan=0, dwFlags=0, time=0, dwExtraInfo=0)))
+        INPUT(
+            type=INPUT_KEYBOARD,
+            _u=_INPUT_UNION(ki=KEYBDINPUT(wVk=vk, wScan=0, dwFlags=0, time=0, dwExtraInfo=0)),
+        )
         for vk in vk_codes
     ]
     _send_inputs(down_inputs)
@@ -730,7 +783,10 @@ def send_hotkey(keys: List[str]) -> None:
 
     # Release up in reverse
     up_inputs = [
-        INPUT(type=INPUT_KEYBOARD, _u=_INPUT_UNION(ki=KEYBDINPUT(wVk=vk, wScan=0, dwFlags=KEYEVENTF_KEYUP, time=0, dwExtraInfo=0)))
+        INPUT(
+            type=INPUT_KEYBOARD,
+            _u=_INPUT_UNION(ki=KEYBDINPUT(wVk=vk, wScan=0, dwFlags=KEYEVENTF_KEYUP, time=0, dwExtraInfo=0)),
+        )
         for vk in reversed(vk_codes)
     ]
     _send_inputs(up_inputs)
@@ -845,6 +901,7 @@ def execute_batch_actions(
     max_depth: int = 5,
     auto_distill: bool = False,
     max_duration_sec: float = 50.0,
+    cancel_check: Optional[Any] = None,
 ) -> Dict[str, Any]:
     """
     Executes an atomic list of hardware actions sequentially with sub-millisecond dispatch.
@@ -852,6 +909,7 @@ def execute_batch_actions(
     Enhanced with SOUL (System One Ultra-fast Layer) for dynamic branching ('eval', 'assert', 'wait_for_state').
     """
     t0 = time.perf_counter()
+
     executed: List[Dict[str, Any]] = []
     batch_error: Dict[str, Any] = {}
 
@@ -865,6 +923,7 @@ def execute_batch_actions(
         if "window_title" not in ctx:
             try:
                 from extra.core.focus import get_foreground_window
+
                 fg = get_foreground_window()
                 if fg:
                     ctx["window_title"] = fg.title
@@ -875,6 +934,7 @@ def execute_batch_actions(
         if explicit_ctx is None and "text" not in ctx and "distilled_ui" not in ctx:
             try:
                 from extra.core.distiller import distill_screen
+
                 d_res = distill_screen(format="compact", max_elements=25)
                 ctx["text"] = d_res.content
                 ctx["distilled_ui"] = d_res.content
@@ -894,16 +954,26 @@ def execute_batch_actions(
             if not atype:
                 continue
 
+            # Check cancellation signal from kill switch / ctrl pipe before each step
+            if cancel_check is not None and cancel_check():
+                batch_error["aborted"] = True
+                batch_error["error"] = "Batch aborted by emergency kill switch."
+                return False
+
             # Hard safety deadline guard to prevent MCP client timeout (180s deadline)
             if (time.perf_counter() - t0) >= max_duration_sec:
                 logger.warning(
                     "[Batch] Hard execution budget (%.1fs) reached after %d/%d actions. Pausing batch to prevent MCP timeout.",
-                    max_duration_sec, len(executed), len(actions)
+                    max_duration_sec,
+                    len(executed),
+                    len(actions),
                 )
                 batch_error["partial"] = True
                 batch_error["paused_at_index"] = len(executed)
                 batch_error["total_actions"] = len(actions)
-                batch_error["reason"] = f"Execution safely paused at {round(time.perf_counter() - t0, 1)}s to avoid MCP timeout limit."
+                batch_error["reason"] = (
+                    f"Execution safely paused at {round(time.perf_counter() - t0, 1)}s to avoid MCP timeout limit."
+                )
                 return False
 
             step_t0 = time.perf_counter()
@@ -917,6 +987,7 @@ def execute_batch_actions(
                 explicit_ctx = act.get("context")
 
                 from extra.core.soul import get_soul_decider
+
                 decider = get_soul_decider()
                 ctx = _get_active_context(explicit_ctx)
 
@@ -930,16 +1001,18 @@ def execute_batch_actions(
                     branch_name = "on_true" if decision.result else "on_false"
                 branch_actions = if_true if decision.result else if_false
 
-                executed.append({
-                    "index": current_index,
-                    "action": "decide" if atype == "decide" else "eval",
-                    "condition": condition,
-                    "result": decision.result,
-                    "confidence": decision.confidence,
-                    "branch": branch_name,
-                    "sub_actions_count": len(branch_actions) if isinstance(branch_actions, list) else 0,
-                    "duration_ms": round(eval_dur, 2),
-                })
+                executed.append(
+                    {
+                        "index": current_index,
+                        "action": "decide" if atype == "decide" else "eval",
+                        "condition": condition,
+                        "result": decision.result,
+                        "confidence": decision.confidence,
+                        "branch": branch_name,
+                        "sub_actions_count": len(branch_actions) if isinstance(branch_actions, list) else 0,
+                        "duration_ms": round(eval_dur, 2),
+                    }
+                )
 
                 if isinstance(branch_actions, list) and branch_actions:
                     ok = _execute_sub_list(branch_actions, depth=depth + 1)
@@ -954,6 +1027,7 @@ def execute_batch_actions(
                 on_fail = str(act.get("on_fail", "abort")).lower()
 
                 from extra.core.soul import SoulCritic
+
                 critic = SoulCritic()
                 exp_list = expected if isinstance(expected, list) else ([expected] if expected else None)
                 unw_list = unwanted if isinstance(unwanted, list) else ([unwanted] if unwanted else None)
@@ -964,18 +1038,22 @@ def execute_batch_actions(
                     custom_condition=custom_cond,
                 )
                 step_dur = (time.perf_counter() - step_t0) * 1000.0
-                executed.append({
-                    "index": current_index,
-                    "action": "critic",
-                    "milestone": milestone,
-                    "passed": verdict.passed,
-                    "confidence": round(verdict.confidence, 2),
-                    "defects": verdict.defects,
-                    "latency_ms": round(verdict.latency_ms, 2),
-                    "duration_ms": round(step_dur, 2),
-                })
+                executed.append(
+                    {
+                        "index": current_index,
+                        "action": "critic",
+                        "milestone": milestone,
+                        "passed": verdict.passed,
+                        "confidence": round(verdict.confidence, 2),
+                        "defects": verdict.defects,
+                        "latency_ms": round(verdict.latency_ms, 2),
+                        "duration_ms": round(step_dur, 2),
+                    }
+                )
                 if not verdict.passed and on_fail == "abort":
-                    batch_error["error"] = f"SOUL-Critic milestone '{milestone}' rejected: {'; '.join(verdict.defects)}"
+                    batch_error["error"] = (
+                        f"SOUL-Critic milestone '{milestone}' rejected: {'; '.join(verdict.defects)}"
+                    )
                     return False
 
             elif atype in ("assert", "check"):
@@ -986,6 +1064,7 @@ def execute_batch_actions(
                 explicit_ctx = act.get("context")
 
                 from extra.core.soul import get_soul_decider
+
                 decider = get_soul_decider()
 
                 passed = False
@@ -999,14 +1078,16 @@ def execute_batch_actions(
                         _execute_sub_list(retry_actions, depth=depth + 1)
 
                 step_dur = (time.perf_counter() - step_t0) * 1000.0
-                executed.append({
-                    "index": current_index,
-                    "action": "assert",
-                    "condition": condition,
-                    "passed": passed,
-                    "on_fail": on_fail,
-                    "duration_ms": round(step_dur, 2),
-                })
+                executed.append(
+                    {
+                        "index": current_index,
+                        "action": "assert",
+                        "condition": condition,
+                        "passed": passed,
+                        "on_fail": on_fail,
+                        "duration_ms": round(step_dur, 2),
+                    }
+                )
 
                 if not passed:
                     if on_fail == "abort":
@@ -1021,6 +1102,7 @@ def execute_batch_actions(
                 explicit_ctx = act.get("context")
 
                 from extra.core.soul import get_soul_decider
+
                 decider = get_soul_decider()
 
                 t_start = time.perf_counter()
@@ -1034,13 +1116,15 @@ def execute_batch_actions(
                     time.sleep(poll_interval_ms / 1000.0)
 
                 step_dur = (time.perf_counter() - step_t0) * 1000.0
-                executed.append({
-                    "index": current_index,
-                    "action": "wait_for_state",
-                    "condition": condition,
-                    "satisfied": satisfied,
-                    "duration_ms": round(step_dur, 2),
-                })
+                executed.append(
+                    {
+                        "index": current_index,
+                        "action": "wait_for_state",
+                        "condition": condition,
+                        "satisfied": satisfied,
+                        "duration_ms": round(step_dur, 2),
+                    }
+                )
 
             # ── Standard Hardware Actions ──────────────────────────────────
             elif atype in ("hotkey", "shortcut"):
@@ -1053,43 +1137,63 @@ def execute_batch_actions(
                 # Cleanly maximize the foreground window via Win32 SW_MAXIMIZE in <1ms!
                 if clean_keys in (["win", "up"], ["super", "up"], ["windows", "up"]):
                     from extra.core.platform.windows.focus import get_foreground_window, snap_window
+
                     fg = get_foreground_window()
                     max_ok = False
                     if fg and fg.hwnd:
                         max_ok = snap_window(fg.hwnd, "maximize")
                     step_dur = (time.perf_counter() - step_t0) * 1000.0
-                    executed.append({
-                        "index": current_index,
-                        "action": "hotkey",
-                        "keys": keys,
-                        "intercepted_maximize": True,
-                        "success": max_ok,
-                        "duration_ms": round(step_dur, 2),
-                    })
+                    executed.append(
+                        {
+                            "index": current_index,
+                            "action": "hotkey",
+                            "keys": keys,
+                            "intercepted_maximize": True,
+                            "success": max_ok,
+                            "duration_ms": round(step_dur, 2),
+                        }
+                    )
                 else:
                     send_hotkey(keys)
                     step_dur = (time.perf_counter() - step_t0) * 1000.0
-                    executed.append({"index": current_index, "action": "hotkey", "keys": keys, "duration_ms": round(step_dur, 2)})
+                    executed.append(
+                        {
+                            "index": current_index,
+                            "action": "hotkey",
+                            "keys": keys,
+                            "duration_ms": round(step_dur, 2),
+                        }
+                    )
 
             elif atype in ("type", "text", "input"):
                 text = str(act.get("text", ""))
                 press_enter = bool(act.get("press_enter", False))
                 instant_type(text, press_enter=press_enter)
                 step_dur = (time.perf_counter() - step_t0) * 1000.0
-                executed.append({"index": current_index, "action": "type", "length": len(text), "press_enter": press_enter, "duration_ms": round(step_dur, 2)})
+                executed.append(
+                    {
+                        "index": current_index,
+                        "action": "type",
+                        "length": len(text),
+                        "press_enter": press_enter,
+                        "duration_ms": round(step_dur, 2),
+                    }
+                )
 
             elif atype in ("paste", "clipboard_paste"):
                 text = str(act.get("text", ""))
                 html = act.get("html")
                 atomic_clipboard_paste(text=text, html=html)
                 step_dur = (time.perf_counter() - step_t0) * 1000.0
-                executed.append({
-                    "index": current_index,
-                    "action": "paste",
-                    "length": len(text),
-                    "has_html": html is not None,
-                    "duration_ms": round(step_dur, 2),
-                })
+                executed.append(
+                    {
+                        "index": current_index,
+                        "action": "paste",
+                        "length": len(text),
+                        "has_html": html is not None,
+                        "duration_ms": round(step_dur, 2),
+                    }
+                )
 
             elif atype in ("move", "mouse_move", "hover"):
                 x = int(act.get("x", 0))
@@ -1097,12 +1201,23 @@ def execute_batch_actions(
                 human = bool(act.get("human_like", False))
                 speed = str(act.get("speed", "normal"))
                 style = str(act.get("style", "bezier"))
+                raw_mon = act.get("monitor_index")
+                mon = int(raw_mon) if raw_mon is not None else 0
                 if human:
-                    smooth_mouse_move(x, y, speed=speed, style=style)
+                    smooth_mouse_move(x, y, speed=speed, style=style, monitor_index=mon)
                 else:
-                    mouse_move(x, y)
+                    mouse_move(x, y, monitor_index=mon)
                 step_dur = (time.perf_counter() - step_t0) * 1000.0
-                executed.append({"index": current_index, "action": "move", "x": x, "y": y, "human_like": human, "duration_ms": round(step_dur, 2)})
+                executed.append(
+                    {
+                        "index": current_index,
+                        "action": "move",
+                        "x": x,
+                        "y": y,
+                        "human_like": human,
+                        "duration_ms": round(step_dur, 2),
+                    }
+                )
 
             elif atype in ("stroke", "draw", "brush", "mouse_stroke"):
                 pts = act.get("points", [])
@@ -1116,19 +1231,38 @@ def execute_batch_actions(
                 btn = str(act.get("button", "left"))
                 dur = float(act.get("duration", 1.0))
                 sm = bool(act.get("smooth", True))
+                raw_mon = act.get("monitor_index")
+                mon = int(raw_mon) if raw_mon is not None else 0
                 pts_tuples = [(int(p[0]), int(p[1])) for p in pts if len(p) >= 2]
                 if act.get("canvas_relative", False):
                     try:
                         from extra.core.soul.vision_parser import detect_canvas_viewport
+
                         cv = detect_canvas_viewport()
                         if cv:
-                            pts_tuples = [(p[0] + cv.bounding_box[0], p[1] + cv.bounding_box[1]) for p in pts_tuples]
+                            pts_tuples = [
+                                (p[0] + cv.bounding_box[0], p[1] + cv.bounding_box[1]) for p in pts_tuples
+                            ]
                     except Exception:
                         pass
                 if pts_tuples:
-                    mouse_stroke(pts_tuples, button=btn, duration=dur, smooth=sm)
+                    mouse_stroke(
+                        pts_tuples,
+                        button=btn,
+                        duration=dur,
+                        smooth=sm,
+                        monitor_index=mon,
+                        cancel_check=cancel_check,
+                    )
                 step_dur = (time.perf_counter() - step_t0) * 1000.0
-                executed.append({"index": current_index, "action": "stroke", "point_count": len(pts_tuples), "duration_ms": round(step_dur, 2)})
+                executed.append(
+                    {
+                        "index": current_index,
+                        "action": "stroke",
+                        "point_count": len(pts_tuples),
+                        "duration_ms": round(step_dur, 2),
+                    }
+                )
 
             elif atype in ("drag", "mouse_drag"):
                 start_x = int(act.get("start_x", act.get("x1", 0)))
@@ -1138,11 +1272,13 @@ def execute_batch_actions(
                 btn = str(act.get("button", "left"))
                 dur = float(act.get("duration", 0.2))
                 st = int(act.get("steps", 15))
-                mon = int(act.get("monitor_index", 0))
+                raw_mon = act.get("monitor_index")
+                mon = int(raw_mon) if raw_mon is not None else 0
 
                 if act.get("canvas_relative", False):
                     try:
                         from extra.core.soul.vision_parser import detect_canvas_viewport
+
                         cv = detect_canvas_viewport()
                         if cv:
                             start_x += cv.bounding_box[0]
@@ -1163,24 +1299,29 @@ def execute_batch_actions(
                     monitor_index=mon,
                 )
                 step_dur = (time.perf_counter() - step_t0) * 1000.0
-                executed.append({
-                    "index": current_index,
-                    "action": "drag",
-                    "start": [start_x, start_y],
-                    "end": [end_x, end_y],
-                    "button": btn,
-                    "duration_ms": round(step_dur, 2),
-                })
+                executed.append(
+                    {
+                        "index": current_index,
+                        "action": "drag",
+                        "start": [start_x, start_y],
+                        "end": [end_x, end_y],
+                        "button": btn,
+                        "duration_ms": round(step_dur, 2),
+                    }
+                )
 
             elif atype in ("click", "mouse_click"):
                 target = act.get("target", act.get("query"))
                 if target and ("x" not in act and "y" not in act):
                     from extra.core.soul import visual_ground
+
                     ground_res = visual_ground(query=str(target))
                     if ground_res.matched and ground_res.screen_point:
                         x, y = ground_res.screen_point
                     else:
-                        batch_error["error"] = f"Semantic target '{target}' in batch action could not be visually grounded on screen."
+                        batch_error["error"] = (
+                            f"Semantic target '{target}' in batch action could not be visually grounded on screen."
+                        )
                         return False
                 else:
                     x = int(act.get("x", 0))
@@ -1188,6 +1329,7 @@ def execute_batch_actions(
                     if act.get("canvas_relative", False):
                         try:
                             from extra.core.soul.vision_parser import detect_canvas_viewport
+
                             cv = detect_canvas_viewport()
                             if cv:
                                 x += cv.bounding_box[0]
@@ -1203,28 +1345,56 @@ def execute_batch_actions(
                 if click_profile == "fast":
                     human = False
                     act["settle_ms"] = 0  # fast path: skip Tier-1 + final settle waits
+                raw_mon = act.get("monitor_index")
+                mon = int(raw_mon) if raw_mon is not None else 0
+                click_kw: Dict[str, Any] = {"button": btn, "clicks": clicks}
+                if raw_mon is not None or mon != 0:
+                    click_kw["monitor_index"] = mon
                 if human or speed != "normal":
-                    mouse_click(x, y, button=btn, clicks=clicks, human_like=human, speed=speed)
-                else:
-                    mouse_click(x, y, button=btn, clicks=clicks)
+                    click_kw["human_like"] = human
+                    click_kw["speed"] = speed
+                mouse_click(x, y, **click_kw)
                 step_dur = (time.perf_counter() - step_t0) * 1000.0
-                exec_item = {"index": current_index, "action": "click", "x": x, "y": y, "button": btn, "human_like": human, "profile": click_profile, "duration_ms": round(step_dur, 2)}
+                exec_item = {
+                    "index": current_index,
+                    "action": "click",
+                    "x": x,
+                    "y": y,
+                    "button": btn,
+                    "human_like": human,
+                    "profile": click_profile,
+                    "duration_ms": round(step_dur, 2),
+                }
                 if target:
                     exec_item["grounded_target"] = str(target)
                 executed.append(exec_item)
 
-
             elif atype in ("double_click", "dblclick"):
                 x = int(act.get("x", 0))
                 y = int(act.get("y", 0))
-                mouse_double_click(x, y)
+                raw_mon = act.get("monitor_index")
+                mon = int(raw_mon) if raw_mon is not None else 0
+                mouse_double_click(x, y, monitor_index=mon)
                 step_dur = (time.perf_counter() - step_t0) * 1000.0
-                executed.append({"index": current_index, "action": "double_click", "x": x, "y": y, "duration_ms": round(step_dur, 2)})
+                executed.append(
+                    {
+                        "index": current_index,
+                        "action": "double_click",
+                        "x": x,
+                        "y": y,
+                        "duration_ms": round(step_dur, 2),
+                    }
+                )
 
             elif atype in ("focus", "activate"):
                 title = act.get("window_title")
                 hwnd = act.get("hwnd")
-                from extra.core.focus import find_window_by_title, force_activate_window, get_foreground_window
+                from extra.core.focus import (
+                    find_window_by_title,
+                    force_activate_window,
+                    get_foreground_window,
+                )
+
                 target_hwnd = int(hwnd) if hwnd else None
                 success = False
                 if not target_hwnd and title:
@@ -1257,7 +1427,9 @@ def execute_batch_actions(
                     force_activate_window(target_hwnd)
                     try:
                         fg = get_foreground_window()
-                        if fg and (fg.hwnd == target_hwnd or (title and str(title).lower() in fg.title.lower())):
+                        if fg and (
+                            fg.hwnd == target_hwnd or (title and str(title).lower() in fg.title.lower())
+                        ):
                             verified_focus = True
                             active_hwnd = fg.hwnd
                             active_title = fg.title
@@ -1265,22 +1437,31 @@ def execute_batch_actions(
                         pass
 
                 step_dur = (time.perf_counter() - step_t0) * 1000.0
-                executed.append({
-                    "index": current_index,
-                    "action": "focus",
-                    "target": title or hwnd,
-                    "success": success and verified_focus,
-                    "verified_focus": verified_focus,
-                    "active_hwnd": active_hwnd,
-                    "active_title": active_title,
-                    "duration_ms": round(step_dur, 2),
-                })
+                executed.append(
+                    {
+                        "index": current_index,
+                        "action": "focus",
+                        "target": title or hwnd,
+                        "success": success and verified_focus,
+                        "verified_focus": verified_focus,
+                        "active_hwnd": active_hwnd,
+                        "active_title": active_title,
+                        "duration_ms": round(step_dur, 2),
+                    }
+                )
 
             elif atype in ("sleep", "wait", "pause"):
                 if "seconds" in act:
                     ms = int(float(act["seconds"]) * 1000)
                 else:
-                    ms = int(act.get("ms", act.get("duration_ms", act.get("delay", act.get("delay_ms", act.get("duration", 100))))))
+                    ms = int(
+                        act.get(
+                            "ms",
+                            act.get(
+                                "duration_ms", act.get("delay", act.get("delay_ms", act.get("duration", 100)))
+                            ),
+                        )
+                    )
                 time.sleep(ms / 1000.0)
                 executed.append({"index": current_index, "action": "sleep", "ms": ms})
 
@@ -1289,23 +1470,34 @@ def execute_batch_actions(
                 direction = str(act.get("direction", "vertical"))
                 mouse_scroll(delta=clicks * 120, horizontal=(direction.lower() == "horizontal"))
                 step_dur = (time.perf_counter() - step_t0) * 1000.0
-                executed.append({"index": current_index, "action": "scroll", "clicks": clicks, "direction": direction, "duration_ms": round(step_dur, 2)})
+                executed.append(
+                    {
+                        "index": current_index,
+                        "action": "scroll",
+                        "clicks": clicks,
+                        "direction": direction,
+                        "duration_ms": round(step_dur, 2),
+                    }
+                )
 
             elif atype in ("launch", "open_app", "start_app"):
                 app_name = str(act.get("app_name", act.get("app", act.get("name", ""))))
                 args = act.get("args")
                 maximize_arg = bool(act.get("maximize", False))
                 from extra.fastpath.shell import launch_app
+
                 l_res = launch_app(app_name=app_name, args=args, wait_for_window=True, maximize=maximize_arg)
                 step_dur = (time.perf_counter() - step_t0) * 1000.0
-                executed.append({
-                    "index": current_index,
-                    "action": "launch",
-                    "app_name": app_name,
-                    "maximize": maximize_arg,
-                    "success": l_res.success,
-                    "duration_ms": round(step_dur, 2),
-                })
+                executed.append(
+                    {
+                        "index": current_index,
+                        "action": "launch",
+                        "app_name": app_name,
+                        "maximize": maximize_arg,
+                        "success": l_res.success,
+                        "duration_ms": round(step_dur, 2),
+                    }
+                )
 
             elif atype in ("snap_layout", "snap", "layout"):
                 lay = str(act.get("layout", "side_by_side"))
@@ -1314,28 +1506,36 @@ def execute_batch_actions(
                 win = act.get("window", act.get("target"))
                 mon = int(act.get("monitor_index", 0))
                 from extra.core.focus import snap_layout
-                snap_res = snap_layout(layout=lay, left_window=l_win, right_window=r_win, window=win, monitor_index=mon)
+
+                snap_res = snap_layout(
+                    layout=lay, left_window=l_win, right_window=r_win, window=win, monitor_index=mon
+                )
                 step_dur = (time.perf_counter() - step_t0) * 1000.0
-                executed.append({
-                    "index": current_index,
-                    "action": "snap_layout",
-                    "layout": lay,
-                    "success": snap_res.get("success", False),
-                    "windows": snap_res.get("windows", {}),
-                    "duration_ms": round(step_dur, 2),
-                })
+                executed.append(
+                    {
+                        "index": current_index,
+                        "action": "snap_layout",
+                        "layout": lay,
+                        "success": snap_res.get("success", False),
+                        "windows": snap_res.get("windows", {}),
+                        "duration_ms": round(step_dur, 2),
+                    }
+                )
 
             elif atype in ("wait_until_settled", "settle", "wait_settled"):
                 timeout_sec = float(act.get("timeout_sec", act.get("timeout", 2.0)))
                 from extra.core.soul.gateman import wait_until_settled
+
                 settle_res = wait_until_settled(timeout_sec=timeout_sec)
                 step_dur = (time.perf_counter() - step_t0) * 1000.0
-                executed.append({
-                    "index": current_index,
-                    "action": "wait_until_settled",
-                    "settled": settle_res.get("settled", True),
-                    "duration_ms": round(step_dur, 2),
-                })
+                executed.append(
+                    {
+                        "index": current_index,
+                        "action": "wait_until_settled",
+                        "settled": settle_res.get("settled", True),
+                        "duration_ms": round(step_dur, 2),
+                    }
+                )
 
             elif atype in ("read_clipboard", "copy", "get_clipboard"):
                 if act.get("send_hotkey", False):
@@ -1343,28 +1543,34 @@ def execute_batch_actions(
                     time.sleep(0.04)
                 clip_text = get_clipboard_text()
                 step_dur = (time.perf_counter() - step_t0) * 1000.0
-                executed.append({
-                    "index": current_index,
-                    "action": "read_clipboard",
-                    "value": clip_text,
-                    "duration_ms": round(step_dur, 2),
-                })
+                executed.append(
+                    {
+                        "index": current_index,
+                        "action": "read_clipboard",
+                        "value": clip_text,
+                        "duration_ms": round(step_dur, 2),
+                    }
+                )
 
             elif atype in ("distill", "translate_screen", "screen_state"):
                 fmt = str(act.get("format", "compact"))
                 from extra.core.distiller import distill_screen
+
                 d_res = distill_screen(format=fmt)
                 step_dur = (time.perf_counter() - step_t0) * 1000.0
-                executed.append({
-                    "index": current_index,
-                    "action": "distill",
-                    "state": d_res.content,
-                    "tokens": d_res.approx_tokens,
-                    "duration_ms": round(step_dur, 2),
-                })
+                executed.append(
+                    {
+                        "index": current_index,
+                        "action": "distill",
+                        "state": d_res.content,
+                        "tokens": d_res.approx_tokens,
+                        "duration_ms": round(step_dur, 2),
+                    }
+                )
 
             elif atype in ("browser_fill", "form_fill"):
                 from extra.fastpath.cdp_attach import execute_browser_fill_action
+
                 fill_item = execute_browser_fill_action(act)
                 fill_item["index"] = current_index
                 step_dur = (time.perf_counter() - step_t0) * 1000.0
@@ -1377,6 +1583,7 @@ def execute_batch_actions(
             elif auto_settle and atype in ("click", "double_click", "focus", "activate", "hotkey", "scroll"):
                 try:
                     from extra.core.soul.gateman import wait_until_settled
+
                     # Fast perceptual settle check (< 15ms if stable, up to 400ms if transitioning)
                     settle_res = wait_until_settled(timeout_sec=0.4, settle_frames=2, check_interval_ms=15)
                     if executed:
@@ -1385,7 +1592,24 @@ def execute_batch_actions(
                 except Exception:
                     time.sleep(0.02)
             else:
-                default_settle = 0 if atype in ("eval", "condition", "branch", "assert", "check", "wait_for_state", "wait_until", "poll_state", "sleep", "wait", "pause") else 30
+                default_settle = (
+                    0
+                    if atype
+                    in (
+                        "eval",
+                        "condition",
+                        "branch",
+                        "assert",
+                        "check",
+                        "wait_for_state",
+                        "wait_until",
+                        "poll_state",
+                        "sleep",
+                        "wait",
+                        "pause",
+                    )
+                    else 30
+                )
                 if default_settle > 0:
                     time.sleep(default_settle / 1000.0)
 
@@ -1399,9 +1623,18 @@ def execute_batch_actions(
         last_action_item = actions[-1] if actions else {}
         has_custom_settle = "settle_ms" in last_action_item
         last_action = executed[-1].get("action", "")
-        if not has_custom_settle and last_action in ("click", "double_click", "focus", "activate", "hotkey", "launch", "scroll"):
+        if not has_custom_settle and last_action in (
+            "click",
+            "double_click",
+            "focus",
+            "activate",
+            "hotkey",
+            "launch",
+            "scroll",
+        ):
             try:
                 from extra.core.soul.gateman import wait_until_settled
+
                 s_res = wait_until_settled(timeout_sec=0.4, settle_frames=2, check_interval_ms=15)
                 final_settled = s_res.get("settled", True)
             except Exception:
@@ -1421,18 +1654,25 @@ def execute_batch_actions(
 
     if batch_error.get("partial"):
         result_dict["partial_execution"] = True
-        result_dict["remaining_count"] = batch_error.get("total_actions", len(actions)) - batch_error.get("paused_at_index", len(executed))
+        result_dict["remaining_count"] = batch_error.get("total_actions", len(actions)) - batch_error.get(
+            "paused_at_index", len(executed)
+        )
         result_dict["timeout_guard_applied"] = True
-        result_dict["message"] = batch_error.get("reason", "Batch execution paused to prevent MCP timeout limit.")
+        result_dict["message"] = batch_error.get(
+            "reason", "Batch execution paused to prevent MCP timeout limit."
+        )
 
     # Closed-Loop Active Window & Focus Telemetry
     try:
         from extra.core.focus import get_foreground_window
+
         fg = get_foreground_window()
         if fg:
             # Universal Windows 11 Snap Assist Auto-Neutralization:
             # If Snap Assist captured foreground focus, dismiss it with Esc to protect subsequent actions.
-            if "snap assist" in fg.title.lower() or (fg.process_name and fg.process_name.lower() == "explorer.exe" and "snap" in fg.title.lower()):
+            if "snap assist" in fg.title.lower() or (
+                fg.process_name and fg.process_name.lower() == "explorer.exe" and "snap" in fg.title.lower()
+            ):
                 send_hotkey(["esc"])
                 time.sleep(0.05)
                 refreshed_fg = get_foreground_window()
@@ -1471,6 +1711,7 @@ def execute_batch_actions(
     if auto_distill:
         try:
             from extra.core.distiller import distill_screen
+
             d_res = distill_screen(format="compact", max_elements=30)
             result_dict["distilled_ui"] = d_res.content
             result_dict["screen_state"] = d_res.content

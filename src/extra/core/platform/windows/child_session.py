@@ -351,6 +351,7 @@ class ChildSessionManager:
         self.native_session_id: Optional[int] = None
         self._is_running = False
         self._lock = threading.Lock()
+        self._tracked_processes: List[subprocess.Popen[Any]] = []
 
     def start(self, requested_tier: Optional[Union[SessionTier, str]] = None) -> bool:
         """
@@ -449,9 +450,39 @@ class ChildSessionManager:
             and self.virtual_desktop
             and self.active_tier == SessionTier.TIER_2_VIRTUAL_DESKTOP
         ):
-            return self.virtual_desktop.launch_process(cmd, cwd=cwd, env=env)
+            proc = self.virtual_desktop.launch_process(cmd, cwd=cwd, env=env)
         else:
-            return subprocess.Popen(cmd, cwd=cwd, env=env)
+            proc = subprocess.Popen(cmd, cwd=cwd, env=env)
+        with self._lock:
+            self._tracked_processes = [p for p in self._tracked_processes if p.poll() is None]
+            self._tracked_processes.append(proc)
+        return proc
+
+    def cancel_active_operations(self) -> Dict[str, Any]:
+        """Terminates tracked child processes and tears down active isolated sessions."""
+        with self._lock:
+            procs = list(self._tracked_processes)
+            self._tracked_processes.clear()
+
+        terminated_pids: List[int] = []
+        for proc in procs:
+            try:
+                if proc.poll() is None:
+                    proc.terminate()
+                    try:
+                        proc.wait(timeout=1.5)
+                    except subprocess.TimeoutExpired:
+                        proc.kill()
+                    if proc.pid:
+                        terminated_pids.append(proc.pid)
+            except Exception as ex:
+                logger.warning("[ChildSessionManager] Failed to terminate tracked child process: %s", ex)
+
+        self.stop()
+        return {
+            "cancelled": True,
+            "terminated_pids": terminated_pids,
+        }
 
     def attach_worker_thread(self) -> bool:
         """Attaches the calling thread to the isolated desktop."""
