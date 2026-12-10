@@ -69,6 +69,7 @@ vi.mock("../../store/useEngineStore", () => {
 import { DashboardLayout } from "../../components/dashboard/DashboardLayout";
 import { DashboardSidebar } from "../../components/dashboard/DashboardSidebar";
 import { IntegrationsView } from "../../components/dashboard/IntegrationsView";
+import { LineageVaultCard } from "../../components/dashboard/LineageVaultCard";
 import { SkillsCatalogView } from "../../components/dashboard/SkillsCatalogView";
 import { TaskSessionsView } from "../../components/dashboard/TaskSessionsView";
 
@@ -145,5 +146,15 @@ describe("Dashboard SSR & state surface regression checks", () => {
     const html = renderToStaticMarkup(<TaskSessionsView initialSessions={[partialSession]} />);
     expect(html).toContain("Export Invoice");
     expect(html).toContain("Calculator");
+  });
+
+  it("renders LineageVaultCard with aligned 100 MB Free Vault badge by default", () => {
+    const vaultHtml = renderToStaticMarkup(
+      <TooltipProvider>
+        <LineageVaultCard />
+      </TooltipProvider>
+    );
+    expect(vaultHtml).toContain("AWS S3 Encrypted Vault");
+    expect(vaultHtml).toContain("Cloud Free · 100 MB");
   });
 });

@@ -1,6 +1,6 @@
 {
   "name": "@yantraos/extra-desktop",
-  "version": "0.4.4",
+  "version": "0.4.5",
   "mcpName": "io.github.AIYantra/extra",
   "description": "Open-source Computer Use MCP server for Windows, macOS & Linux — connect ChatGPT, Claude & Cursor to your desktop at 225x lower token cost",
   "main": "bin/cli.js",

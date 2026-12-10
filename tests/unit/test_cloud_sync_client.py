@@ -36,13 +36,18 @@ from extra.core.sync.delta_log import append_delta_event
 
 
 class _VaultTestState:
-    def __init__(self) -> None:
+    def __init__(self, plan: str = "pro") -> None:
+        self.plan = plan
+        self.sync_deltas_enabled = plan == "pro"
         self.objects: dict[str, bytes] = {}
         self.auth_headers_seen: list[str] = []
+        self.fail_presign_keys: dict[str, tuple[int, dict]] = {}
+        self.omit_plan_fields: bool = False
 
 
-def _start_stub_hub():
-    state = _VaultTestState()
+def _start_stub_hub(plan: str = "pro"):
+    state = _VaultTestState(plan=plan)
+    quota_bytes = 5 * 1024 * 1024 * 1024 if plan == "pro" else 100 * 1024 * 1024
 
     class _Handler(BaseHTTPRequestHandler):
         def _send_json(self, code: int, payload: dict) -> None:
@@ -67,17 +72,17 @@ def _start_stub_hub():
                     }
                     for k, v in sorted(state.objects.items())
                 ]
-                return self._send_json(
-                    200,
-                    {
-                        "success": True,
-                        "plan": "pro",
-                        "used_bytes": sum(len(v) for v in state.objects.values()),
-                        "quota_bytes": 5 * 1024 * 1024 * 1024,
-                        "count": len(items),
-                        "items": items,
-                    },
-                )
+                manifest_payload: dict = {
+                    "success": True,
+                    "used_bytes": sum(len(v) for v in state.objects.values()),
+                    "quota_bytes": quota_bytes,
+                    "count": len(items),
+                    "items": items,
+                }
+                if not state.omit_plan_fields:
+                    manifest_payload["plan"] = state.plan
+                    manifest_payload["sync_deltas_enabled"] = state.sync_deltas_enabled
+                return self._send_json(200, manifest_payload)
             if parsed.path.startswith("/s3/"):
                 key = parsed.path[len("/s3/") :]
                 if key not in state.objects:
@@ -97,6 +102,20 @@ def _start_stub_hub():
             if self.path == "/api/vault/presign-upload":
                 state.auth_headers_seen.append(self.headers.get("Authorization", ""))
                 key = body["key"]
+                if key in state.fail_presign_keys:
+                    fail_code, fail_payload = state.fail_presign_keys[key]
+                    return self._send_json(fail_code, fail_payload)
+                if key.startswith("sync/") and state.plan != "pro":
+                    return self._send_json(
+                        403,
+                        {
+                            "success": False,
+                            "error": "pro_required",
+                            "plan": state.plan,
+                            "quota_bytes": quota_bytes,
+                            "message": "Cross-device Cloud Brain Delta Sync requires Pro Operator.",
+                        },
+                    )
                 return self._send_json(
                     200,
                     {
@@ -105,8 +124,8 @@ def _start_stub_hub():
                         "upload_url": f"http://127.0.0.1:{port}/s3/{key}",
                         "headers": {"Content-Type": body.get("content_type", "application/octet-stream")},
                         "used_bytes": body.get("size_bytes", 0),
-                        "quota_bytes": 5 * 1024 * 1024 * 1024,
-                        "plan": "pro",
+                        "quota_bytes": quota_bytes,
+                        "plan": state.plan,
                     },
                 )
             if self.path == "/api/vault/presign-download":
@@ -145,8 +164,8 @@ def _start_stub_hub():
                     {
                         "success": True,
                         "deleted_key": key,
-                        "used_bytes": 0,
-                        "quota_bytes": 5 * 1024 * 1024 * 1024,
+                        "used_bytes": sum(len(v) for v in state.objects.values()),
+                        "quota_bytes": quota_bytes,
                     },
                 )
             return self._send_json(404, {"error": "Unknown DELETE"})
@@ -345,6 +364,7 @@ def test_e2ee_upload_download_delete_and_bidirectional_sync(monkeypatch):
         lock_e2ee_passphrase()
         close_sqlite_connections()
         srv.shutdown()
+        srv.server_close()
 
 
 def test_e2ee_locked_push_refuses_plaintext_overwrite_and_rotates_passphrase(tmp_path: Path):
@@ -426,6 +446,7 @@ def test_e2ee_locked_push_refuses_plaintext_overwrite_and_rotates_passphrase(tmp
         lock_e2ee_passphrase()
         close_sqlite_connections()
         srv.shutdown()
+        srv.server_close()
 
 
 def test_skill_delete_tombstone_prevents_resurrection_across_pulls(tmp_path: Path):
@@ -491,6 +512,7 @@ def test_skill_delete_tombstone_prevents_resurrection_across_pulls(tmp_path: Pat
     finally:
         close_sqlite_connections()
         srv.shutdown()
+        srv.server_close()
 
 
 def test_cli_vault_put_get_honors_passphrase_and_env(tmp_path: Path, monkeypatch):
@@ -542,6 +564,7 @@ def test_cli_vault_put_get_honors_passphrase_and_env(tmp_path: Path, monkeypatch
     finally:
         lock_e2ee_passphrase()
         srv.shutdown()
+        srv.server_close()
 
 
 def test_delta_log_handles_malformed_events_confidence_zero_and_fifo_seen_ids(tmp_path: Path):
@@ -723,3 +746,197 @@ def test_w2_6_cross_device_flow_json_sync_validation_and_tombstone(tmp_path: Pat
     finally:
         close_sqlite_connections()
         srv.shutdown()
+        srv.server_close()
+
+
+def test_w1_free_tier_gates_delta_sync_gracefully_and_updates_standby_quota(tmp_path: Path, monkeypatch):
+    import sys
+
+    from extra.core.sync.cloud_sync import VaultHubError, get_sync_cursor
+    from extra.core.sync.delta_log import append_delta_event
+    from extra.core.workflows import WorkflowStep, compile_trace_to_workflow
+
+    srv, state = _start_stub_hub(plan="free")
+    base_url = f"http://127.0.0.1:{srv.server_port}"
+    try:
+        sync_dir = tmp_path / "sync_free"
+        skills_dir = tmp_path / "skills_free"
+        vault_dir = tmp_path / "vault_free"
+        db_path = tmp_path / "mem_free.sqlite3"
+        cfg_path = tmp_path / "cfg_free.json"
+        cfg_path.write_text(
+            json.dumps({"relay_token": "extra_rel_free_tok", "user_id": "u_free"}), encoding="utf-8"
+        )
+
+        compile_trace_to_workflow(
+            slug="free-backup-flow",
+            steps=[WorkflowStep(step_id="step_001", order=1, action="wait", delay_ms=5)],
+            skills_dir=skills_dir,
+            sync_dir=sync_dir,
+            emit_sync_delta=True,
+        )
+        append_delta_event("task.summary", "task_1", {"title": "Free delta"}, sync_dir=sync_dir)
+
+        res = sync_now(
+            push=True,
+            pull=False,
+            hub_url=base_url,
+            config_path=cfg_path,
+            sync_dir=sync_dir,
+            skills_dir=skills_dir,
+            vault_dir=vault_dir,
+            sqlite_path=db_path,
+        )
+        assert res["sync_pro_required"] is True
+        assert res["quota"]["plan"] == "free"
+        assert res["quota"]["quota_bytes"] == 100 * 1024 * 1024
+        assert res["quota"]["sync_deltas_enabled"] is False
+        assert "skills/free-backup-flow/SKILL.md" in state.objects
+        assert "skills/free-backup-flow/flow.json" in state.objects
+        assert not any(k.startswith("sync/") for k in state.objects)
+        assert get_sync_cursor(sync_dir).get("last_pushed_seq", 0) == 0
+        assert len(res["errors"]) == 1 and "Pro Operator" in res["errors"][0]
+
+        # Even if manifest omits sync_deltas_enabled=False, HTTP 403 pro_required on upload fails gracefully once
+        state.sync_deltas_enabled = True
+        res_403 = sync_now(
+            push=True,
+            pull=False,
+            hub_url=base_url,
+            config_path=cfg_path,
+            sync_dir=sync_dir,
+            skills_dir=skills_dir,
+            vault_dir=vault_dir,
+            sqlite_path=db_path,
+        )
+        assert res_403["sync_pro_required"] is True
+        assert len(res_403["errors"]) == 1 and "Pro Operator" in res_403["errors"][0]
+        assert get_sync_cursor(sync_dir).get("last_pushed_seq", 0) == 0
+
+        with pytest.raises(VaultHubError) as exc_info:
+            upload_vault_bytes(
+                key="sync/dev_1/deltas_001.jsonl",
+                raw_bytes=b'{"seq":1}\n',
+                hub_url=base_url,
+                config_path=cfg_path,
+            )
+        assert exc_info.value.status_code == 403
+        assert exc_info.value.error_code == "pro_required"
+
+        # Cockpit local-standby fallback uses 100 MB quota & sync_deltas_enabled=False
+        extra_root = Path(__file__).resolve().parents[2]
+        if str(extra_root) not in sys.path:
+            sys.path.insert(0, str(extra_root))
+        import app.run_app as run_app
+
+        monkeypatch.setattr(
+            "extra.core.sync.cloud_sync.get_sync_status",
+            lambda fetch_remote=False: {"cloud_configured": False, "device_id": "dev_local"},
+        )
+        standby = run_app.get_vault_manifest_data()
+        assert standby["success"] is True
+        assert standby["quota_bytes"] == 100 * 1024 * 1024
+        assert standby["sync_deltas_enabled"] is False
+    finally:
+        close_sqlite_connections()
+        srv.shutdown()
+        srv.server_close()
+
+
+def test_qa_sync_now_error_envelope_cursor_non_advance_and_missing_plan_defaults(tmp_path: Path):
+    from extra.core.sync.cloud_sync import get_sync_cursor
+
+    srv, state = _start_stub_hub(plan="pro")
+    base_url = f"http://127.0.0.1:{srv.server_port}"
+    lock_e2ee_passphrase()
+    try:
+        sync_dir = tmp_path / "sync_qa"
+        skills_dir = tmp_path / "skills_qa"
+        vault_dir = tmp_path / "vault_qa"
+        db_path = tmp_path / "mem_qa.sqlite3"
+        cfg_path = tmp_path / "cfg_qa.json"
+        cfg_path.write_text(
+            json.dumps({"relay_token": "extra_rel_qa_tok", "user_id": "u_qa"}), encoding="utf-8"
+        )
+
+        cursor = get_sync_cursor(sync_dir)
+        dev_id = cursor["device_id"]
+        ev_dir = sync_dir / "events" / dev_id
+        ev_dir.mkdir(parents=True, exist_ok=True)
+        (ev_dir / "20261201.jsonl").write_text(
+            json.dumps(
+                {
+                    "seq": 1,
+                    "event_id": f"{dev_id}:1:a",
+                    "device_id": dev_id,
+                    "hlc_ms": 1,
+                    "event_type": "task.summary",
+                    "entity_key": "t1",
+                    "payload": {},
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+        (ev_dir / "20261202.jsonl").write_text(
+            json.dumps(
+                {
+                    "seq": 2,
+                    "event_id": f"{dev_id}:2:b",
+                    "device_id": dev_id,
+                    "hlc_ms": 2,
+                    "event_type": "task.summary",
+                    "entity_key": "t2",
+                    "payload": {},
+                }
+            )
+            + "\n",
+            encoding="utf-8",
+        )
+
+        # 1. If an earlier delta file fails to upload, last_pushed_seq MUST NOT advance to seq=2, and `error` must expose errors[0]
+        state.fail_presign_keys[f"sync/{dev_id}/20261201.jsonl"] = (
+            403,
+            {"success": False, "error": "vault_quota_exceeded", "message": "Quota reached mid-sync"},
+        )
+        res_partial = sync_now(
+            push=True,
+            pull=False,
+            hub_url=base_url,
+            config_path=cfg_path,
+            sync_dir=sync_dir,
+            skills_dir=skills_dir,
+            vault_dir=vault_dir,
+            sqlite_path=db_path,
+        )
+        assert res_partial["success"] is False
+        assert res_partial["error"] == res_partial["errors"][0]
+        assert "Quota reached mid-sync" in res_partial["error"]
+        assert f"sync/{dev_id}/20261202.jsonl" in res_partial["uploaded"]
+        assert get_sync_cursor(sync_dir).get("last_pushed_seq", 0) == 0
+
+        # 2. If manifest omits both `plan` and `sync_deltas_enabled`, client fails closed to `"free"` (blocks sync/)
+        state.fail_presign_keys.clear()
+        state.objects.clear()
+        state.omit_plan_fields = True
+        res_no_plan = sync_now(
+            push=True,
+            pull=False,
+            hub_url=base_url,
+            config_path=cfg_path,
+            sync_dir=sync_dir,
+            skills_dir=skills_dir,
+            vault_dir=vault_dir,
+            sqlite_path=db_path,
+        )
+        assert res_no_plan["success"] is False
+        assert res_no_plan["quota"]["plan"] == "free"
+        assert res_no_plan["quota"]["sync_deltas_enabled"] is False
+        assert res_no_plan["sync_pro_required"] is True
+        assert res_no_plan["error"] == res_no_plan["errors"][0]
+        assert not any(k.startswith("sync/") for k in state.objects)
+    finally:
+        lock_e2ee_passphrase()
+        close_sqlite_connections()
+        srv.shutdown()
+        srv.server_close()

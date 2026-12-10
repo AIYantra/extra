@@ -1433,6 +1433,36 @@ def test_w4_prompt_injection_cron_aliases_utc_toggle_lifecycle_and_mp_wal(
         claims1 = json.loads(out1.strip().splitlines()[-1])
         claims2 = json.loads(out2.strip().splitlines()[-1])
         assert sorted(claims1 + claims2) == ["sched_mp_once"]
+
+        # Regression ISSUE-002: typed API keys scrubbed by ZeroPiiSanitizer MUST become secret_input placeholders
+        scrubbed_compile = compile_trace_to_workflow(
+            slug="scrubbed-key-flow",
+            steps=[
+                WorkflowStep(
+                    step_id="step_001",
+                    order=1,
+                    action="type",
+                    target_app="notepad.exe",
+                    target_window="Notepad",
+                    text="sk-proj-secret1234567890abcdef",
+                )
+            ],
+            emit_sync_delta=False,
+        )
+        assert scrubbed_compile["has_secret_placeholder"] is True
+        scrubbed_wf = load_workflow_definition("scrubbed-key-flow")
+        assert scrubbed_wf.steps[0].action == "secret_input"
+        assert scrubbed_wf.steps[0].text == ""
+        assert scrubbed_wf.steps[0].is_secret_placeholder is True
+
+        # Regression ISSUE-003: dry_run=True on a secret workflow validates static policy without 300s hang
+        t_dry0 = time.monotonic()
+        dry_secret = WorkflowRunner(driver=_FakeWorkflowDriver([])).run_slug(
+            "scrubbed-key-flow", dry_run=True, create_snapshot=False
+        )
+        assert (time.monotonic() - t_dry0) < 2.0
+        assert dry_secret["success"] is True
+        assert dry_secret["status"] == "dry_run_ok"
     finally:
         close_sqlite_connections()
         reset_approval_gate()

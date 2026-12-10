@@ -23,7 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 try:
     from extra import __version__
 except Exception:
-    __version__ = "0.4.4"
+    __version__ = "0.4.5"
 
 from extra.core.capture import capture_screen
 from extra.core.focus import (
@@ -993,11 +993,15 @@ def cmd_sync(args: argparse.Namespace) -> int:
         q = res.get("quota", {})
         used_mb = round(float(q.get("used_bytes", 0)) / (1024 * 1024), 2)
         quota_mb = round(float(q.get("quota_bytes", 1)) / (1024 * 1024), 1)
+        prefix = "[OK]" if res.get("success") else "[WARN]"
+        status_word = "complete" if res.get("success") else "incomplete"
         print(
-            f"[OK] Sync {action} complete: uploaded={res['uploaded_count']}, "
+            f"{prefix} Sync {action} {status_word}: uploaded={res['uploaded_count']}, "
             f"downloaded={res['downloaded_count']}, applied_deltas={res['merge']['applied']}, "
             f"quota={used_mb}/{quota_mb} MB ({q.get('plan', 'free')})"
         )
+        for err_msg in res.get("errors") or []:
+            print(f"  - {err_msg}")
         return 0 if res.get("success") else 1
     except Exception as ex:
         if use_json:
@@ -2217,8 +2221,8 @@ def cmd_license(key: Optional[str] = None) -> int:
             print("  ChatGPT Bridge:  Enabled (Web & Mobile Phone Bridge)")
             print("  Watchdog Engine: Autonomous Perceptual Stall-Breaker Active")
         else:
-            print("  Plan:        Free Community Edition (Local Engine Only)")
-            print("  Status:      Community Edition (Unlicensed)")
+            print("  Plan:        Local Core / Cloud Free (100 MB Backup)")
+            print("  Status:      Free Tier (Local MIT Unlimited)")
             print("  Cloud Relay: Limited (100 actions/month)")
             print("  Fleet Limit: 1 local machine")
             print("  To activate: extra --license EXTRA-PRO-LIFETIME-XXXX-XXXX-XXXX-XXXX")

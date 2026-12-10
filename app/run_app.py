@@ -2354,7 +2354,8 @@ def get_vault_manifest_data(category: Optional[str] = None) -> dict:
                 "local": local_status,
                 "items": [],
                 "used_bytes": 0,
-                "quota_bytes": 500 * 1024 * 1024,
+                "quota_bytes": 100 * 1024 * 1024,
+                "sync_deltas_enabled": False,
                 "plan": "free",
             }
         manifest = fetch_vault_manifest(category=category)

@@ -143,7 +143,7 @@ logger = logging.getLogger("extra.mcp")
 try:
     from extra import __version__ as _EXTRA_VERSION
 except ImportError:
-    _EXTRA_VERSION = "0.4.4"
+    _EXTRA_VERSION = "0.4.5"
 
 
 # Initialize Server

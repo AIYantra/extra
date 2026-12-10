@@ -35,7 +35,7 @@
 
 ## What is Extra and Why Does It Exist?
 
-Extra (`v0.4.4`) is an open-source Computer Use protocol and Model Context Protocol (MCP) server developed by [yantraOS](https://yantraos.com). It connects **ChatGPT (`chatgpt.com`), Claude Desktop/Code, Cursor, Windsurf, and Gemini** directly to physical Windows, macOS, and Linux desktops. Extra replaces slow, costly screenshot loops with Dual-Plane OS accessibility trees, progressive 13-tool MCP disclosure, and sub-3ms GPU frame streaming—cutting workflow token costs by **up to 225×** (`$0.04` vs. `$9.00`) with zero Docker or `$200/mo` cloud VM fees.
+Extra (`v0.4.5`) is an open-source Computer Use protocol and Model Context Protocol (MCP) server developed by [yantraOS](https://yantraos.com). It connects **ChatGPT (`chatgpt.com`), Claude Desktop/Code, Cursor, Windsurf, and Gemini** directly to physical Windows, macOS, and Linux desktops. Extra replaces slow, costly screenshot loops with Dual-Plane OS accessibility trees, progressive 13-tool MCP disclosure, and sub-3ms GPU frame streaming—cutting workflow token costs by **up to 225×** (`$0.04` vs. `$9.00`) with zero Docker or `$200/mo` cloud VM fees.
 
 Today's AI assistants can write brilliant essays and code, but native "computer use" APIs either lock you into a `$200/mo` cloud browser (ChatGPT Operator) or burn 1,500–3,000 image tokens per click inside Linux Docker containers (Claude Computer Use).
 
@@ -206,7 +206,7 @@ Extra is engineered from the ground up for speed, reliability, and token efficie
 
 ## 📊 Performance & Cost Comparison (2026 Benchmarks)
 
-| Metric / Capability | PyAutoGUI Scripts | Claude Computer Use / Vision Loops | ChatGPT Operator (`$200/mo`) | **Extra MCP (`v0.4.4`)** |
+| Metric / Capability | PyAutoGUI Scripts | Claude Computer Use / Vision Loops | ChatGPT Operator (`$200/mo`) | **Extra MCP (`v0.4.5`)** |
 | :--- | :--- | :--- | :--- | :--- |
 | **Screen Grab Speed** | 150 – 300 ms | 1,200 ms+ (encode + upload) | 145 ms+ cloud VNC | **2.8 ms (DirectX DXGI / Metal)** |
 | **10-Step Token Footprint** | High (full screenshot) | 6,400+ tokens + history bloat | Fixed `$200/mo` tier | **~420 tokens (`distilled_ui`)** |
@@ -288,8 +288,8 @@ extra/
 ├── cli.py                  # CLI runner (extra doctor, connect --qr, rollback, run, serve --profile, stats)
 ├── install.ps1             # 1-line PowerShell installer (Windows)
 ├── install.sh              # 1-line bash installer (macOS & Linux)
-├── pyproject.toml          # PyPI package manifest (extra-desktop v0.4.4)
-├── package.json            # npm package manifest (@yantraos/extra-desktop v0.4.4)
+├── pyproject.toml          # PyPI package manifest (extra-desktop v0.4.5)
+├── package.json            # npm package manifest (@yantraos/extra-desktop v0.4.5)
 ├── server.json             # Official MCP registry manifest
 ├── glama.json              # Glama MCP ecosystem manifest
 ├── smithery.yaml           # Smithery 1-click deployment manifest

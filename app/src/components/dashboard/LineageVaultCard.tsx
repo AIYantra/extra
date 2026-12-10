@@ -43,17 +43,26 @@ export function LineageVaultCard() {
   const [deletingKey, setDeletingKey] = useState<string | null>(null);
 
   const mountedRef = useRef(true);
+  const manifestReqSeqRef = useRef(0);
+  const [vaultError, setVaultError] = useState<string | null>(null);
 
   const loadVaultState = async () => {
+    const reqId = ++manifestReqSeqRef.current;
     setLoadingVault(true);
     try {
       const [res] = await Promise.all([
         extraDataService.fetchVaultManifest(),
         useEngineStore.getState().fetchLineage(),
       ]);
-      if (mountedRef.current && res) setVaultManifest(res);
+      if (!mountedRef.current || reqId !== manifestReqSeqRef.current || !res) return;
+      if (res.success === false) {
+        setVaultError(res.error || "Unable to load Vault manifest");
+      } else {
+        setVaultError(null);
+        setVaultManifest(res);
+      }
     } finally {
-      if (mountedRef.current) setLoadingVault(false);
+      if (mountedRef.current && reqId === manifestReqSeqRef.current) setLoadingVault(false);
     }
   };
 
@@ -77,14 +86,25 @@ export function LineageVaultCard() {
     try {
       const res = await extraDataService.runCloudSync({ push: true, pull: true });
       await loadVaultState();
+      if (!mountedRef.current) return;
       if (res.success) {
         toast.success("Vault & Cloud Brain synchronized");
       } else {
-        const msg =
+        const msg = String(
           res.error ||
-          (Array.isArray(res.errors) && res.errors[0]) ||
-          "Configure Cloud Hub account to sync Vault";
-        toast.error(String(msg));
+            (Array.isArray(res.errors) && res.errors[0]) ||
+            "Configure Cloud Hub account to sync Vault"
+        );
+        if (msg.includes("vault_quota_exceeded")) {
+          const isProUser = vaultManifest?.plan === "pro";
+          toast.error(
+            isProUser
+              ? "5 GB Pro Vault quota reached — delete older deliverables to free space"
+              : "100 MB Cloud Free backup quota reached — upgrade to Pro Operator (5 GB) at extra.yantraos.com/pricing"
+          );
+        } else {
+          toast.error(msg);
+        }
       }
     } finally {
       if (mountedRef.current) setSyncingVault(false);
@@ -105,11 +125,24 @@ export function LineageVaultCard() {
         key: vaultKey,
         local_path: path,
       });
+      if (!mountedRef.current) return;
       if (res.success) {
         toast.success(`Uploaded '${vaultKey}' to Encrypted S3 Vault`);
         await loadVaultState();
       } else {
-        toast.error(res.error || "Upload failed (verify file is inside ~/.extra/workspace & Cloud Hub signed in)");
+        const errTxt = String(res.error || "");
+        if (errTxt.includes("vault_quota_exceeded")) {
+          const isProUser = vaultManifest?.plan === "pro";
+          toast.error(
+            isProUser
+              ? "5 GB Pro Vault quota reached — remove older objects to free space"
+              : "100 MB Cloud Free backup quota reached — upgrade to Pro Operator (5 GB) at extra.yantraos.com/pricing"
+          );
+        } else if (errTxt.includes("pro_required")) {
+          toast.error("Cross-device Brain Delta Sync (sync/) requires Pro Operator at extra.yantraos.com/pricing");
+        } else {
+          toast.error(errTxt || "Upload failed (verify file is inside ~/.extra/workspace & Cloud Hub signed in)");
+        }
       }
     } finally {
       if (mountedRef.current) setUploadingId(null);
@@ -120,6 +153,7 @@ export function LineageVaultCard() {
     setDeletingKey(key);
     try {
       const res = await extraDataService.deleteVaultItem(key);
+      if (!mountedRef.current) return;
       if (res.success) {
         toast.success(`Removed '${key}' from Cloud Vault`);
         await loadVaultState();
@@ -127,7 +161,7 @@ export function LineageVaultCard() {
         toast.error(res.error || "Failed to delete Vault object");
       }
     } finally {
-      setDeletingKey(null);
+      if (mountedRef.current) setDeletingKey(null);
     }
   };
 
@@ -260,8 +294,8 @@ export function LineageVaultCard() {
           <div className="flex items-center gap-2 text-xs font-semibold text-[#1a1a1c]">
             <Cloud className="size-4 text-[#1677ff]" />
             <span>AWS S3 Encrypted Vault</span>
-            <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[#f0f2f6] text-[#525866] border border-[#dfe4eb]">
-              {vaultManifest?.plan === "pro" ? "Pro 5 GB" : "Free 500 MB"}
+            <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[#f0f2f6] text-[#525866] border border-[#dfe4eb] tabular-nums">
+              {vaultManifest?.plan === "pro" ? "Pro Operator · 5 GB" : "Cloud Free · 100 MB"}
             </span>
             {vaultManifest?.local?.e2ee_unlocked && (
               <span className="inline-flex items-center gap-1 text-[10px] font-mono px-1.5 py-0.5 rounded bg-[#edfcf2] text-[#0e8345] border border-[#bbf0cf]">
@@ -273,16 +307,27 @@ export function LineageVaultCard() {
           <div className="text-[11px] font-mono text-[#525866] tabular-nums">
             {loadingVault
               ? "Checking quota..."
-              : vaultManifest?.success === false
-              ? `Error: ${vaultManifest.error || "Unable to load Vault manifest"}`
+              : vaultError
+              ? `Error: ${vaultError}`
               : vaultManifest?.cloud_configured
               ? `${formatBytes(vaultManifest.used_bytes)} / ${formatBytes(vaultManifest.quota_bytes)} used · ${(vaultManifest.items || []).length} remote objects`
               : `Local workspace: ${vaultManifest?.local?.local_vault_files ?? 0} files (${formatBytes(vaultManifest?.local?.local_vault_bytes ?? 0)}) · Cloud standby`}
           </div>
         </div>
-        <div className="h-1.5 w-full rounded-full bg-[#f0f2f6] overflow-hidden">
+        <div
+          role="progressbar"
+          aria-label="Encrypted Vault storage quota"
+          aria-valuemin={0}
+          aria-valuemax={100}
+          aria-valuenow={
+            vaultManifest && vaultManifest.quota_bytes > 0
+              ? Math.min(100, Math.round((vaultManifest.used_bytes / vaultManifest.quota_bytes) * 100))
+              : 0
+          }
+          className="h-1.5 w-full rounded-full bg-[#f0f2f6] overflow-hidden"
+        >
           <div
-            className="h-full rounded-full bg-[#1677ff] transition-[width] duration-300"
+            className="h-full rounded-full bg-[#0958d9] transition-[width] duration-200"
             style={{
               width: `${
                 vaultManifest && vaultManifest.quota_bytes > 0

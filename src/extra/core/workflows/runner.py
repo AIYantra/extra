@@ -162,7 +162,13 @@ def compile_trace_to_workflow(
                 "[REDACTED_PRIVATE_KEY]",
             )
         )
-        is_secret = bool(step.is_secret_placeholder) or step.action == "secret_input" or is_sensitive_win
+        is_secret = (
+            bool(step.is_secret_placeholder)
+            or step.action == "secret_input"
+            or is_sensitive_win
+            or has_redacted_marker
+            or sanitized_changed
+        )
         if is_secret:
             has_secret = True
         clean_step = WorkflowStep(
@@ -188,18 +194,20 @@ def compile_trace_to_workflow(
             requires_approval=bool(step.requires_approval),
             metadata=dict(step.metadata),
         )
-        if clean_step.anchor and clean_step.is_secret_placeholder:
-            clean_step.anchor.name = "[REDACTED_SECRET]" if clean_step.anchor.name else ""
+        if clean_step.anchor:
             if is_sensitive_win:
+                clean_step.anchor.name = "[REDACTED_SECRET]" if clean_step.anchor.name else ""
                 clean_step.anchor.window_title = "[REDACTED_WINDOW]"
                 clean_step.anchor.process_name = "[REDACTED_APP]"
-        elif clean_step.anchor:
-            clean_step.anchor.name = ZeroPiiSanitizer.sanitize_ui_text(
-                clean_step.anchor.name, redact_emails=False
-            )
-            clean_step.anchor.window_title = ZeroPiiSanitizer.sanitize_ui_text(
-                clean_step.anchor.window_title, redact_emails=False
-            )
+            else:
+                clean_step.anchor.name = (
+                    "[REDACTED_SECRET]"
+                    if (clean_step.is_secret_placeholder and clean_step.anchor.name)
+                    else ZeroPiiSanitizer.sanitize_ui_text(clean_step.anchor.name, redact_emails=False)
+                )
+                clean_step.anchor.window_title = ZeroPiiSanitizer.sanitize_ui_text(
+                    clean_step.anchor.window_title, redact_emails=False
+                )
         if not clean_step.is_secret_placeholder and clean_step.text:
             text_fragments.append(clean_step.text)
         if clean_step.target_window:
@@ -960,7 +968,7 @@ class WorkflowRunner:
             )
             secret_pre_approved = False
             if wf_has_secret:
-                if approved_by_verified:
+                if approved_by_verified or dry_run:
                     static_dec = check_action_allowed(
                         tool_name="extra_workflow_run",
                         target_app=workflow.steps[0].target_app if workflow.steps else clean_slug,
@@ -983,7 +991,8 @@ class WorkflowRunner:
                             ws_dir=ws_dir,
                             t0=t0,
                         )
-                    secret_pre_approved = True
+                    if approved_by_verified:
+                        secret_pre_approved = True
                 else:
                     pre_decision = evaluate_or_request_approval(
                         tool_name="extra_workflow_run",
@@ -1079,6 +1088,33 @@ class WorkflowRunner:
                             t0=t0,
                         )
 
+                if dry_run:
+                    dry_dec = check_action_allowed(
+                        tool_name=f"workflow.{step.action}",
+                        target_app=eff_target_app,
+                        target_url=eff_target_url,
+                        fg_window=fg_win,
+                        config_path=self.firewall_config_path,
+                        audit_path=self.firewall_audit_path,
+                    )
+                    if not dry_dec.allowed:
+                        final_status = dry_dec.action_taken or "blocked"
+                        final_error = dry_dec.reason
+                        return self._finalize(
+                            clean_slug=clean_slug,
+                            trigger_id=trigger_id,
+                            success=False,
+                            status=final_status,
+                            error=final_error,
+                            steps_executed=steps_executed,
+                            healing_events=healing_events,
+                            snapshot_id=snapshot_id,
+                            ws_dir=ws_dir,
+                            t0=t0,
+                        )
+                    steps_executed += 1
+                    continue
+
                 step_decision = evaluate_or_request_approval(
                     tool_name=f"workflow.{step.action}",
                     target_app=eff_target_app,
@@ -1114,10 +1150,6 @@ class WorkflowRunner:
                         ws_dir=ws_dir,
                         t0=t0,
                     )
-
-                if dry_run:
-                    steps_executed += 1
-                    continue
 
                 if step.target_window and step.action not in ("launch", "focus", "wait"):
                     try:

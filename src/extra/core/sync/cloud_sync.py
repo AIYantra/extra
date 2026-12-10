@@ -11,6 +11,8 @@ import json
 import mimetypes
 import os
 import re
+import tempfile
+import threading
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
@@ -43,6 +45,7 @@ from extra.core.workflows.models import WorkflowDefinition, validate_workflow_sl
 
 DEFAULT_HUB_URL = "https://extra.yantraos.com"
 _SAFE_VAULT_REL_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_./-]{0,255}$")
+_SYNC_NOW_LOCK = threading.RLock()
 _VALID_CATEGORIES = ("skills", "sync", "vault")
 
 
@@ -117,8 +120,25 @@ def _auth_headers(token: Optional[str]) -> Dict[str, str]:
         )
     return {
         "Authorization": f"Bearer {token}",
-        "User-Agent": "extra-desktop-sync/0.4.4",
+        "User-Agent": "extra-desktop-sync/0.4.5",
     }
+
+
+class VaultHubError(RuntimeError):
+    """Structured HTTP error raised by Extra Cloud Hub / Vault endpoints."""
+
+    def __init__(
+        self,
+        message: str,
+        *,
+        status_code: int = 0,
+        error_code: str = "",
+        payload: Optional[Dict[str, Any]] = None,
+    ) -> None:
+        super().__init__(message)
+        self.status_code = status_code
+        self.error_code = error_code
+        self.payload = payload or {}
 
 
 def _parse_json_error_safe(resp: requests.Response, fallback_msg: str) -> Dict[str, Any]:
@@ -133,10 +153,21 @@ def _parse_json_error_safe(resp: requests.Response, fallback_msg: str) -> Dict[s
         except ValueError:
             data = None
     if resp.status_code >= 400 or not data or not data.get("success", False):
-        err = (data or {}).get("error") if isinstance(data, dict) else None
-        if not err and raw_text and not raw_text.lstrip().startswith("<"):
-            err = raw_text.strip()[:200]
-        raise RuntimeError(err or f"{fallback_msg} ({resp.status_code})")
+        err_code = str((data or {}).get("error") or "").strip() if isinstance(data, dict) else ""
+        detail_msg = str((data or {}).get("message") or "").strip() if isinstance(data, dict) else ""
+        if not err_code and raw_text and not raw_text.lstrip().startswith("<"):
+            err_code = raw_text.strip()[:200]
+        err_text = (
+            f"{err_code}: {detail_msg}"
+            if err_code and detail_msg and err_code not in detail_msg
+            else (detail_msg or err_code or f"{fallback_msg} ({resp.status_code})")
+        )
+        raise VaultHubError(
+            err_text,
+            status_code=int(getattr(resp, "status_code", 0) or 0),
+            error_code=err_code,
+            payload=data if isinstance(data, dict) else {},
+        )
     return data
 
 
@@ -489,6 +520,35 @@ def sync_now(
     - Respects skill.delete tombstones (propagates deletes, blocks resurrection on pull).
     - Pulls remote device JSONL deltas via LWW apply_remote_deltas() first, then remote skills safely.
     """
+    with _SYNC_NOW_LOCK:
+        return _sync_now_locked(
+            push=push,
+            pull=pull,
+            passphrase=passphrase,
+            auth_token=auth_token,
+            hub_url=hub_url,
+            config_path=config_path,
+            sync_dir=sync_dir,
+            skills_dir=skills_dir,
+            vault_dir=vault_dir,
+            sqlite_path=sqlite_path,
+            os_filter=os_filter,
+        )
+
+
+def _sync_now_locked(
+    push: bool = True,
+    pull: bool = True,
+    passphrase: Optional[str] = None,
+    auth_token: Optional[str] = None,
+    hub_url: Optional[str] = None,
+    config_path: Optional[Path] = None,
+    sync_dir: Optional[Path] = None,
+    skills_dir: Optional[Path] = None,
+    vault_dir: Optional[Path] = None,
+    sqlite_path: Optional[Path] = None,
+    os_filter: Optional[str] = None,
+) -> Dict[str, Any]:
     base_sync = (sync_dir or get_default_sync_dir()).resolve()
     base_skills = (skills_dir or (Path.home() / ".extra" / "skills")).resolve()
     base_vault = (vault_dir or get_default_vault_dir()).resolve()
@@ -510,6 +570,13 @@ def sync_now(
     downloaded: List[str] = []
     merge_stats = {"applied": 0, "skipped_duplicate": 0, "skipped_stale": 0, "rejected": 0}
     errors: List[str] = []
+    raw_sync_entitlement = manifest.get("sync_deltas_enabled")
+    sync_deltas_enabled: bool = (
+        bool(raw_sync_entitlement)
+        if raw_sync_entitlement is not None
+        else str(manifest.get("plan") or "free").strip().lower() == "pro"
+    )
+    sync_pro_required = False
 
     effective_pass = passphrase if passphrase is not None else get_unlocked_e2ee_passphrase()
     pass_fp = (
@@ -559,13 +626,25 @@ def sync_now(
             os_filter=effective_os_filter,
         )
         uploaded_delta_max_seq = 0
+        sync_upload_failed = False
         for vkey, raw_bytes, ct in candidates:
             remote_meta = remote_by_key.get(vkey)
             local_md5 = hashlib.md5(raw_bytes).hexdigest()
             local_sha = hashlib.sha256(raw_bytes).hexdigest()
             prev_cache = str(pushed_hashes.get(vkey) or "")
+            cache_sig = f"enc:{pass_fp}:{local_sha}" if effective_pass else f"plain:{local_sha}"
+            if remote_meta and (
+                (not effective_pass and remote_meta.get("etag") == local_md5) or prev_cache == cache_sig
+            ):
+                continue
+
+            if vkey.startswith("sync/") and not sync_deltas_enabled:
+                sync_pro_required = True
+                sync_upload_failed = True
+                continue
+
             if not effective_pass and (
-                prev_cache.startswith("enc:")
+                (remote_meta is not None and prev_cache.startswith("enc:"))
                 or (
                     remote_meta is not None
                     and not prev_cache.startswith("plain:")
@@ -579,15 +658,11 @@ def sync_now(
             ):
                 if remote_meta is not None and not prev_cache.startswith("enc:"):
                     pushed_hashes[vkey] = "enc:remote"
+                if vkey.startswith("sync/"):
+                    sync_upload_failed = True
                 errors.append(
                     f"{vkey}: E2EE passphrase locked — refusing to overwrite encrypted cloud object with plaintext."
                 )
-                continue
-
-            cache_sig = f"enc:{pass_fp}:{local_sha}" if effective_pass else f"plain:{local_sha}"
-            if remote_meta and (
-                (not effective_pass and remote_meta.get("etag") == local_md5) or prev_cache == cache_sig
-            ):
                 continue
 
             try:
@@ -602,7 +677,7 @@ def sync_now(
                 )
                 pushed_hashes[vkey] = cache_sig
                 uploaded.append(vkey)
-                if vkey.startswith("sync/"):
+                if vkey.startswith("sync/") and not sync_upload_failed:
                     for line in raw_bytes.decode("utf-8", errors="replace").splitlines():
                         line = line.strip()
                         if not line:
@@ -613,13 +688,36 @@ def sync_now(
                                 uploaded_delta_max_seq = int(ev["seq"])
                         except Exception:
                             continue
+            except VaultHubError as hub_ex:
+                if vkey.startswith("sync/"):
+                    sync_upload_failed = True
+                if vkey.startswith("sync/") and hub_ex.error_code == "pro_required":
+                    sync_pro_required = True
+                    sync_deltas_enabled = False
+                else:
+                    errors.append(f"{vkey}: {hub_ex}")
             except Exception as up_ex:
+                if vkey.startswith("sync/"):
+                    sync_upload_failed = True
                 errors.append(f"{vkey}: {up_ex}")
 
+        if sync_pro_required:
+            errors.append(
+                "sync/: Cross-device Cloud Brain Delta Sync requires Pro Operator (skills & local sync still intact — upgrade at https://extra.yantraos.com/pricing)."
+            )
+
         base_sync.mkdir(parents=True, exist_ok=True)
-        tmp_cache = pushed_cache_path.with_suffix(".json.tmp")
-        tmp_cache.write_text(json.dumps(pushed_hashes, indent=2), encoding="utf-8")
-        os.replace(tmp_cache, pushed_cache_path)
+        tmp_fd, tmp_name = tempfile.mkstemp(prefix=".pushed_hashes.", suffix=".tmp", dir=str(base_sync))
+        try:
+            with os.fdopen(tmp_fd, "w", encoding="utf-8") as fh:
+                fh.write(json.dumps(pushed_hashes, indent=2))
+            os.replace(tmp_name, pushed_cache_path)
+        except Exception:
+            try:
+                os.unlink(tmp_name)
+            except OSError:
+                pass
+            raise
 
         if uploaded_delta_max_seq > int(cursor.get("last_pushed_seq", 0)):
             mark_pushed_seq(uploaded_delta_max_seq, sync_dir=base_sync)
@@ -762,6 +860,7 @@ def sync_now(
     uploaded_vault = sum(1 for k in uploaded if k.startswith("vault/"))
     return {
         "success": len(errors) == 0,
+        "error": errors[0] if errors else None,
         "device_id": device_id,
         "os_family": get_current_os_family(),
         "os_filter": effective_os_filter,
@@ -774,11 +873,18 @@ def sync_now(
         "downloaded_count": len(downloaded),
         "downloaded": downloaded,
         "merge": merge_stats,
+        "sync_pro_required": sync_pro_required,
         "errors": errors,
         "quota": {
             "plan": refreshed.get("plan", "free"),
             "used_bytes": refreshed.get("used_bytes", 0),
-            "quota_bytes": refreshed.get("quota_bytes", 500 * 1024 * 1024),
+            "quota_bytes": refreshed.get("quota_bytes", 100 * 1024 * 1024),
+            "sync_deltas_enabled": bool(
+                refreshed.get(
+                    "sync_deltas_enabled",
+                    str(refreshed.get("plan") or "free").strip().lower() == "pro",
+                )
+            ),
             "remote_items_count": refreshed.get("count", 0),
         },
     }

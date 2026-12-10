@@ -110,6 +110,7 @@ export interface VaultManifestResponse {
   used_bytes: number;
   quota_bytes: number;
   max_file_bytes?: number;
+  sync_deltas_enabled?: boolean;
   count?: number;
   items: VaultManifestItem[];
   local?: SyncStatusResponse;
@@ -1247,8 +1248,12 @@ export class ExtraDataService {
       }
     }
     if (!res.ok) {
+      const arrayFirstError =
+        parsed && Array.isArray(parsed.errors) && typeof parsed.errors[0] === "string"
+          ? parsed.errors[0]
+          : "";
       const msg =
-        (parsed && parsed.error) ||
+        (parsed && (parsed.error || arrayFirstError || parsed.message)) ||
         (text && !text.trim().startsWith("<") ? text.trim().slice(0, 160) : "") ||
         `${fallbackError} (HTTP ${res.status})`;
       return { ...(parsed && typeof parsed === "object" ? parsed : {}), success: false, error: msg };
@@ -1311,7 +1316,7 @@ export class ExtraDataService {
     push?: boolean;
     pull?: boolean;
     passphrase?: string;
-  } = {}): Promise<{ success: boolean; [key: string]: any }> {
+  } = {}): Promise<{ success: boolean; sync_pro_required?: boolean; [key: string]: any }> {
     try {
       const headers = await telemetryClient.authHeaders({ "Content-Type": "application/json" });
       const res = await fetch(`${API_BASE}/api/extra/sync/run`, {

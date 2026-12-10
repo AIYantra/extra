@@ -1,4 +1,4 @@
-import { useState, useEffect } from "react";
+import { useState, useEffect, useRef } from "react";
 import {
   RefreshCw,
   Volume2,
@@ -7,6 +7,7 @@ import {
   FolderOpen,
   Copy,
   Check,
+  X,
   LogOut,
   Key,
   Shield,
@@ -89,8 +90,10 @@ export function SettingsView({ onNavigateTab }: SettingsViewProps = {}) {
   const [fwDomains, setFwDomains] = useState<string>("");
   const [fwDeleteThreshold, setFwDeleteThreshold] = useState<number>(5);
   const [savingFirewall, setSavingFirewall] = useState<boolean>(false);
+  const mountedRef = useRef(true);
   const [syncStatus, setSyncStatus] = useState<SyncStatusResponse | null>(null);
   const [syncingNow, setSyncingNow] = useState<boolean>(false);
+  const [syncUpgradeBanner, setSyncUpgradeBanner] = useState<string | null>(null);
   const [autoSyncEvolution, setAutoSyncEvolution] = useState<boolean>(false);
   const [syncOsFilter, setSyncOsFilter] = useState<"all" | "windows" | "macos" | "linux">("all");
   const [e2eePassphrase, setE2eePassphrase] = useState<string>("");
@@ -184,8 +187,13 @@ export function SettingsView({ onNavigateTab }: SettingsViewProps = {}) {
     }).catch(() => {});
     return () => {
       mounted = false;
+      mountedRef.current = false;
     };
   }, []);
+
+  useEffect(() => {
+    setSyncUpgradeBanner(null);
+  }, [user?.plan, isAuthenticated, relayToken]);
 
   const testPing = async () => {
     setTestingPing(true);
@@ -1394,7 +1402,7 @@ export function SettingsView({ onNavigateTab }: SettingsViewProps = {}) {
                       Cloud MCP URL:
                     </span>
                     <span className="font-mono text-xs text-[#1a1a1c] truncate select-all">
-                      {relayStatus?.cloud_mcp_url || (relayToken ? `https://extra.yantraos.com/mcp?key=${relayToken}` : "https://extra.yantraos.com/sse")}
+                      {relayStatus?.cloud_mcp_url || (relayToken ? `https://extra.yantraos.com/mcp?key=${relayToken}` : "https://extra.yantraos.com/mcp")}
                     </span>
                   </div>
                   <button
@@ -1459,10 +1467,12 @@ export function SettingsView({ onNavigateTab }: SettingsViewProps = {}) {
               type="button"
               onClick={async () => {
                 setSyncingNow(true);
+                setSyncUpgradeBanner(null);
                 soundEngine.playTick();
                 try {
                   const res = await extraDataService.runCloudSync({ push: true, pull: true });
                   const latest = await extraDataService.fetchSyncStatus(false);
+                  if (!mountedRef.current) return;
                   if (latest && latest.success !== false) setSyncStatus(latest);
                   if (res.success) {
                     soundEngine.playSuccessChime();
@@ -1472,15 +1482,31 @@ export function SettingsView({ onNavigateTab }: SettingsViewProps = {}) {
                       `Cloud Brain synced (${deltasCnt} deltas, ${skillsCnt} skills pushed)`
                     );
                   } else {
-                    const msg = res.error || (Array.isArray(res.errors) && res.errors[0]) || "Sign in or configure Cloud Hub token to sync";
-                    toast.error(String(msg));
+                    const msg = String(
+                      res.error || (Array.isArray(res.errors) && res.errors[0]) || "Sign in or configure Cloud Hub token to sync"
+                    );
+                    if (
+                      res.sync_pro_required ||
+                      msg.includes("pro_required") ||
+                      msg.includes("vault_quota_exceeded") ||
+                      msg.includes("Pro Operator")
+                    ) {
+                      setSyncUpgradeBanner(
+                        msg.includes("vault_quota_exceeded")
+                          ? user?.plan === "pro"
+                            ? "Your 5 GB Pro Vault quota is full. Free up older deliverables to continue syncing."
+                            : "Your 100 MB Cloud Free backup quota is full. Upgrade to Pro Operator for 5 GB E2EE Vault and Cross-Device Brain Delta Sync."
+                          : "Saved skills sync normally on Cloud Free (100 MB). Cross-device Brain Delta Sync (sync/) unlocks with Pro Operator (up to 5 machines & 5 GB E2EE Vault)."
+                      );
+                    }
+                    toast.error(msg);
                   }
                 } finally {
-                  setSyncingNow(false);
+                  if (mountedRef.current) setSyncingNow(false);
                 }
               }}
               disabled={syncingNow}
-              className="px-3 py-1.5 rounded-lg bg-[#1677ff] hover:bg-[#0958d9] text-white text-xs font-medium flex items-center gap-1.5 cursor-pointer shrink-0 transition-colors disabled:opacity-50"
+              className="px-3 py-1.5 rounded-lg bg-[#0958d9] hover:bg-[#003eb3] text-white text-xs font-medium flex items-center gap-1.5 cursor-pointer shrink-0 transition-colors disabled:opacity-50"
             >
               <RefreshCw className={`size-3.5 ${syncingNow ? "animate-spin" : ""}`} />
               <span>{syncingNow ? "Syncing..." : "Sync Now"}</span>
@@ -1495,6 +1521,30 @@ export function SettingsView({ onNavigateTab }: SettingsViewProps = {}) {
               <span>Pending Deltas: <strong className="text-[#1a1a1c]">{syncStatus?.pending_deltas ?? 0}</strong></span>
               <span>Local Vault: <strong className="text-[#1a1a1c]">{syncStatus?.local_vault_files ?? 0} files</strong></span>
             </div>
+
+            {syncUpgradeBanner && (
+              <div className="px-5 py-3 bg-[#fff7ed] border-l-2 border-amber-500 flex flex-col sm:flex-row sm:items-center justify-between gap-3 text-xs text-amber-950">
+                <span>{syncUpgradeBanner}</span>
+                <div className="flex items-center gap-2 shrink-0 self-start sm:self-center">
+                  <a
+                    href="https://extra.yantraos.com/pricing/"
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="px-3 py-1 rounded-md bg-[#0958d9] hover:bg-[#003eb3] text-white text-[11px] font-medium transition-colors"
+                  >
+                    Upgrade to Pro Operator →
+                  </a>
+                  <button
+                    type="button"
+                    aria-label="Dismiss upgrade banner"
+                    onClick={() => setSyncUpgradeBanner(null)}
+                    className="p-1 rounded-md text-[#525866] hover:text-[#1a1a1c] hover:bg-amber-100/70 transition-colors cursor-pointer"
+                  >
+                    <X className="size-3.5" />
+                  </button>
+                </div>
+              </div>
+            )}
 
             {/* Auto-Sync Toggle */}
             <div className="px-5 py-3.5 flex items-center justify-between gap-4">

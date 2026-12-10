@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "extra-desktop"
-version = "0.4.4"
+version = "0.4.5"
 description = "Open-source Computer Use MCP server for Windows, macOS & Linux — connect ChatGPT, Claude & Cursor to your real desktop at 225x lower token cost"
 readme = "README.md"
 requires-python = ">=3.10"

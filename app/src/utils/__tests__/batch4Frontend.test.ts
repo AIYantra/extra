@@ -196,6 +196,34 @@ describe("extraDataService Batch 4 & autostart contracts", () => {
       expect(entry).toContain("Bearer loop_secret_b4");
     }
   });
+
+  it("extracts errors[0] on HTTP 400 sync_now payload instead of truncating raw JSON", async () => {
+    vi.spyOn(telemetryClient, "authHeaders").mockImplementation(async (custom = {}) => ({
+      "X-Extra-Client": "WebStation",
+      Authorization: "Bearer loop_secret_sync_err",
+      ...custom,
+    }));
+
+    const prettyBody = JSON.stringify(
+      {
+        success: false,
+        errors: ["Free Cloud Vault backup quota exceeded (100 MB limit)."],
+        sync_pro_required: false,
+      },
+      null,
+      2
+    );
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async () => new Response(prettyBody, { status: 400 }))
+    );
+
+    const res = await extraDataService.runCloudSync({ push: true, pull: true });
+    expect(res.success).toBe(false);
+    expect(res.error).toBe("Free Cloud Vault backup quota exceeded (100 MB limit).");
+    expect(res.error).not.toContain('{\n  "success"');
+    expect(res.errors).toEqual(["Free Cloud Vault backup quota exceeded (100 MB limit)."]);
+  });
 });
 
 describe("useEngineStore rollback guarantees", () => {

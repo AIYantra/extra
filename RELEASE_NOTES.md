@@ -1,3 +1,46 @@
+# Extra Release Notes — v0.4.5
+
+**Release Date:** December 10, 2026  
+**Release Title:** Hybrid SQLite Memory, Encrypted S3 Vault & Delta Sync, Record-Once $0 Workflows & Cron, Telegram/ntfy Bridge & 3-Tier Alignment  
+**Target Systems:** Windows 10/11 (x64 / ARM64), macOS 12.3+ (Apple Silicon / Intel), Linux (KDE Plasma, GNOME, wlroots, X11)
+
+---
+
+## 1. Executive Summary & Major Milestones (v0.4.5)
+
+Version 0.4.5 delivers local-first deterministic workflows, hybrid vector/BM25 SQLite memory, zero-knowledge Cloud Vault backup and cross-device delta sync, unified Telegram/ntfy HITL approvals, and complete 3-tier packaging alignment across the desktop runtime, Cockpit, Cloudflare edge worker, AWS Lambda hub, and website:
+
+1. **Hybrid SQLite + `sqlite-vec` & FTS5 Memory (`src/extra/core/memory/sqlite_store.py`, `src/extra/cli.py`):**
+   - **Concurrent Hybrid Recall:** Replaces single-process graph locking with WAL-mode SQLite combining `sqlite-vec` vector similarity (with NumPy cosine fallback) and FTS5 BM25 ranking via Reciprocal Rank Fusion (RRF), plus idempotent legacy Kuzu migration (`extra memory`).
+   - **Dashboard Visibility:** Exposes memory migration, backend telemetry, and task session state cleanly inside the Desktop Cockpit (`app/src/services/extraDataService.ts`).
+
+2. **Encrypted S3 Vault & Cross-Device Brain Delta Sync (`src/extra/core/sync/`, `infra/lambda/handler.py`, `src/utils/vault.ts`):**
+   - **Client-Side AES-256-GCM E2EE:** Encrypts secrets, workflows, and deliverables before upload (`extra vault unlock` / `extra vault put|get`), keeping cloud storage zero-knowledge.
+   - **Tiered Cloud Sync Integrity:** Enforces `100 MB` Cloud Free single-machine backup (`vault/`, `skills/`) vs. `5 GB` Pro Operator cross-device delta replication (`sync/`), with `_SYNC_NOW_LOCK` thread safety, atomic `pushed_hashes.json` writes, non-advancing sequence guards (`sync_upload_failed`), and structured Cockpit error surfacing.
+
+3. **Record-Once `$0` Deterministic Workflows & Persistent Cron (`src/extra/core/workflows/`, `tests/unit/test_workflow_compiler_and_cron.py`):**
+   - **Secret-Safe Trace Compilation:** Captures workflows with automatic password-window suppression and PII scrubbing into portable `SKILL.md` + `flow.json` definitions, offline anchor healing, and workspace rollback protection.
+   - **Local Cron Execution:** Schedules recurring `$0`-token desktop automation reliably across sleep/DST boundaries with WAL crash recovery.
+
+4. **Unified Telegram & Self-Hosted `ntfy` HITL Bridge + OAuth/Edge Hardening (`infra/lambda/handler.py`, `worker.js`):**
+   - **Scoped Out-of-Band Approvals & `/run <slug>`:** Secures mobile HITL approvals and CAPTCHA/2FA handoffs with single-use HMAC callbacks and private ephemeral S3 previews, SSRF-hardened pinned-DNS `ntfy` delivery, Pro-only `/run <workflow-slug>` triggers (with Pro->Free downgrade clamping), and fail-closed BYOK runner gating.
+   - **PKCE S256 & Token Scope Isolation:** Enforces RFC 7636 PKCE S256 and blocks OAuth `extra_tok_` escalation onto `/api/vault/*` and `/api/bridge/*` at both Cloudflare Edge (`worker.js`) and AWS Lambda (`handler.py`), while removing legacy PiP (`extra_pip_control`) across active tools and docs.
+
+5. **3-Tier Alignment, Accessibility, SEO/GEO & Full Verification Parity (`src/components/home/pricing.tsx`, `app/src/components/dashboard/`, `scripts/verify_manifests.py`):**
+   - **Local Core (`$0 MIT`) · Cloud Free (`$0`) · Pro Operator (`$12/mo` annual / `$19/mo` monthly):** Unified tier boundaries, comparison tables, FAQs + `FAQPage` JSON-LD, cookie consent gating, WCAG AA button/text contrast, and semantic HTML tables.
+   - **Cross-Repo Pre-Flight Gate:** Validated across 25 manifest parity checks, 8 distribution asset pairs, full non-E2E Python test suite (`625` passed, `85` skipped platform/live, `0` deselected benchmarks), E2E suite (`3` passed, `1` headless Notepad skip; live GUI verified via Extra MCP), Cockpit (`15/15` Vitest + Vite build), Cloudflare Worker (`28/28` Miniflare + `4/4` unit tests), Moto AWS Lambda/security (`75/75`), and Playwright static-site E2E (`11/11`).
+
+## 2. Problem / Root-Cause / Solution Matrix (v0.4.5)
+
+| Component | Problem | Root Cause | Permanent Solution |
+| :--- | :--- | :--- | :--- |
+| **Memory Persistence (`sqlite_store.py`)** | Legacy embedded graph files suffered single-process lock conflicts and lacked native vector + keyword fusion. | Embedded graph DB locking under concurrent Cockpit/daemon reads. | Implemented WAL-mode Hybrid SQLite (`sqlite-vec` + `FTS5` BM25 with RRF) plus idempotent migration (`extra memory`). |
+| **Cross-Device Sync (`cloud_sync.py`)** | Workflows and vault objects lacked zero-knowledge E2EE cloud sync, concurrency locking, and tier quota enforcement. | No client-side E2EE envelope or incremental delta cursor, plus race-prone hash cache writes. | Added AES-256-GCM E2EE Vault (`100 MB` Free / `5 GB` Pro), Pro-only `sync/` delta replication, `_SYNC_NOW_LOCK`, atomic hash cache, and sequence non-advance guards. |
+| **Deterministic Workflows & Cron (`workflows/`)** | Repetitive multi-app routines burned LLM tokens per turn and lacked remote mobile execution triggers. | Missing secret-scrubbed recorder, portable workflow compiler, and cron/bridge trigger loop. | Shipped Record-Once `$0` workflow capture/replay, offline anchor healing, local cron scheduler, and Pro Telegram `/run <slug>` triggers. |
+| **HITL Bridge & Tier Boundaries (`handler.py`, `worker.js`)** | Bridge preferences, downgrade clamping, OAuth scopes, and Cockpit sync error parsing had edge-case drift. | Unlinked BYOK resets returned 404, Pro downgrades left `ntfy`/triggers active, and Cockpit `parseSafeJson` ignored `errors[]`. | Enforced fail-closed BYOK/downgrade clamping, single-use HMAC approvals, `extra_tok_` isolation, and clean `parseSafeJson` / UI tier parity. |
+
+---
+
 # Extra Release Notes — v0.4.4
 
 **Release Date:** December 4, 2026  

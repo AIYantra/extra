@@ -18,9 +18,9 @@ import { useAuthStore } from "../../store/useAuthStore";
 import { soundEngine } from "../../utils/sound";
 
 function planLabel(plan?: string | null) {
-  if (plan === "pro") return "Pro Unlimited";
+  if (plan === "pro") return "Pro Operator";
   if (plan === "team") return "Team";
-  return "Free Cloud";
+  return "Cloud Free";
 }
 
 export function ProfileView() {

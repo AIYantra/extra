@@ -70,6 +70,24 @@ function UpdatesTab() {
         <div className="space-y-4">
           <div>
             <div className="flex items-center justify-between gap-3">
+              <p className="font-medium text-[#1a1a1c]">v0.4.5</p>
+              <p className="font-mono text-[11px] tabular-nums text-[#868c98]">
+                2026-12-10
+              </p>
+            </div>
+            <p className="mt-1">
+              Hybrid SQLite + sqlite-vec Memory Store, Encrypted S3 Vault Backup (100 MB Cloud Free / 5 GB Pro Operator) &amp; Cross-Device Brain Delta Sync (sync/), Record-Once $0 Deterministic Workflows &amp; Cron Runner, Unified Telegram &amp; Self-Hosted ntfy HITL Bridge, and Local Core ($0 MIT) / Cloud Free / Pro Operator Alignment.
+            </p>
+            <div className="mt-2 flex flex-wrap items-center gap-4">
+              <WebsiteLink
+                href="https://github.com/AIYantra/extra/compare/v0.4.4...v0.4.5"
+                label="Full changelog"
+              />
+              <WebsiteLink href={UPDATE_RELEASES_URL} label="All releases" />
+            </div>
+          </div>
+          <div className="border-t border-[#dfe4eb] pt-3">
+            <div className="flex items-center justify-between gap-3">
               <p className="font-medium text-[#1a1a1c]">v0.4.4</p>
               <p className="font-mono text-[11px] tabular-nums text-[#868c98]">
                 2026-12-04
@@ -81,9 +99,8 @@ function UpdatesTab() {
             <div className="mt-2 flex flex-wrap items-center gap-4">
               <WebsiteLink
                 href="https://github.com/AIYantra/extra/compare/v0.4.3...v0.4.4"
-                label="Full changelog"
+                label="Compare v0.4.3...v0.4.4"
               />
-              <WebsiteLink href={UPDATE_RELEASES_URL} label="All releases" />
             </div>
           </div>
           <div className="border-t border-[#dfe4eb] pt-3">

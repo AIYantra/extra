@@ -617,7 +617,7 @@ async def execute_local_tool(
                     up_url = f"https://extra.yantraos.com/api/action/upload?action_id={safe_q_id}"
                     up_headers = {
                         "Content-Type": "image/jpeg",
-                        "User-Agent": "Extra-Client/0.4.4",
+                        "User-Agent": "Extra-Client/0.4.5",
                     }
                     if relay_token and relay_token != "anonymous":
                         up_headers["Authorization"] = f"Bearer {relay_token}"

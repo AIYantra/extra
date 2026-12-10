@@ -39,7 +39,7 @@ def _post_json(url: str, payload: Dict[str, Any], timeout: float = 10.0) -> Tupl
         data=body,
         headers={
             "Content-Type": "application/json",
-            "User-Agent": "Extra-Client/0.4.4",
+            "User-Agent": "Extra-Client/0.4.5",
         },
         method="POST",
     )
