@@ -305,17 +305,30 @@ def test_local_control_routes_enforce_csrf_and_bearer_auth(monkeypatch: pytest.M
 
 
 def test_cross_platform_cancel_check_and_linux_cursor_default() -> None:
-    import inspect
+    import ast
 
     from extra.core.platform.linux import geometry as linux_geo
-    from extra.core.platform.linux import input_engine as linux_ie
     from extra.core.platform.macos import input_engine as macos_ie
-    from extra.core.platform.windows import input_engine as win_ie
 
-    for mod in (win_ie, linux_ie, macos_ie):
-        assert "cancel_check" in inspect.signature(mod.mouse_stroke).parameters
-        assert "cancel_check" in inspect.signature(mod.execute_batch_actions).parameters
-    assert "cancel_check" in inspect.signature(macos_ie.MacInputEngine.execute_batch_actions).parameters
+    plat_root = Path(__file__).resolve().parents[2] / "src" / "extra" / "core" / "platform"
+    for plat in ("windows", "linux", "macos"):
+        tree = ast.parse((plat_root / plat / "input_engine.py").read_text(encoding="utf-8"))
+        top_funcs = {
+            node.name: [arg.arg for arg in node.args.args + node.args.kwonlyargs]
+            for node in tree.body
+            if isinstance(node, ast.FunctionDef)
+        }
+        assert "cancel_check" in top_funcs["mouse_stroke"], plat
+        assert "cancel_check" in top_funcs["execute_batch_actions"], plat
+
+    macos_tree = ast.parse((plat_root / "macos" / "input_engine.py").read_text(encoding="utf-8"))
+    mac_cls = next(n for n in macos_tree.body if isinstance(n, ast.ClassDef) and n.name == "MacInputEngine")
+    mac_methods = {
+        m.name: [a.arg for a in m.args.args + m.args.kwonlyargs]
+        for m in mac_cls.body
+        if isinstance(m, ast.FunctionDef)
+    }
+    assert "cancel_check" in mac_methods["execute_batch_actions"]
 
     aborted = macos_ie.execute_batch_actions(
         [{"action": "sleep", "ms": 1}],
