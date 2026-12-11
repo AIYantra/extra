@@ -574,7 +574,7 @@ def _is_browser_binary(name_or_path: str) -> bool:
 
 
 def _resolve_direct_executable_path(app_name: str) -> Optional[str]:
-    """Resolves an explicit absolute executable path safely without uncontained probing."""
+    """Resolves an explicit absolute executable path safely via verified root walks."""
     raw = str(app_name or "").strip()
     if not raw or "\x00" in raw or not os.path.isabs(raw):
         return None
@@ -583,14 +583,9 @@ def _resolve_direct_executable_path(app_name: str) -> Optional[str]:
         return None
 
     real_target = os.path.realpath(raw)
-    parent_dir = os.path.dirname(real_target)
-    bin_name = os.path.basename(real_target)
-    if not parent_dir or not bin_name:
-        return None
-
     import tempfile
 
-    allowed_roots = [
+    allowed_roots = (
         "/usr/bin",
         "/usr/local/bin",
         "/usr/lib",
@@ -604,21 +599,45 @@ def _resolve_direct_executable_path(app_name: str) -> Optional[str]:
         str(Path.home() / ".local" / "bin"),
         str(Path.home() / "Applications"),
         tempfile.gettempdir(),
-    ]
-    resolved_roots = [os.path.realpath(r) for r in allowed_roots]
-    if not any(
-        parent_dir == root or parent_dir.startswith(root.rstrip(os.sep) + os.sep) for root in resolved_roots
-    ):
+    )
+    matched_root: Optional[str] = None
+    rel_segments: List[str] = []
+    for candidate_root in allowed_roots:
+        root_real = os.path.realpath(candidate_root)
+        root_prefix = root_real if root_real.endswith(os.sep) else root_real + os.sep
+        if real_target.startswith(root_prefix):
+            rel = real_target[len(root_prefix) :]
+            segs = [seg for seg in rel.split(os.sep) if seg and seg != "."]
+            if segs and ".." not in segs:
+                matched_root = root_real
+                rel_segments = segs
+                break
+    if not matched_root or not rel_segments:
         return None
 
-    parent_prefix = parent_dir.rstrip(os.sep) + os.sep
+    matched_prefix = matched_root if matched_root.endswith(os.sep) else matched_root + os.sep
+    current_dir = matched_root
     try:
-        with os.scandir(parent_dir) as entries:
-            for entry in entries:
-                if entry.name == bin_name and entry.is_file():
-                    cand = os.path.realpath(entry.path)
-                    if cand.startswith(parent_prefix) and os.access(cand, os.X_OK):
-                        return cand
+        for seg in rel_segments[:-1]:
+            next_dir: Optional[str] = None
+            with os.scandir(current_dir) as d_entries:
+                for entry in d_entries:
+                    if entry.name == seg and entry.is_dir():
+                        cand_dir = os.path.realpath(entry.path)
+                        if cand_dir.startswith(matched_prefix):
+                            next_dir = cand_dir
+                        break
+            if not next_dir:
+                return None
+            current_dir = next_dir
+
+        leaf_name = rel_segments[-1]
+        with os.scandir(current_dir) as f_entries:
+            for entry in f_entries:
+                if entry.name == leaf_name and entry.is_file():
+                    cand_bin = os.path.realpath(entry.path)
+                    if cand_bin.startswith(matched_prefix) and os.access(cand_bin, os.X_OK):
+                        return cand_bin
                     break
     except OSError:
         return None

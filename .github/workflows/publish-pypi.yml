@@ -132,14 +132,14 @@ jobs:
       - name: Checkout Source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Set up Node.js
+      - name: Set up Node.js (includes npm 11.x for OIDC Trusted Publishing)
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          node-version: "22"
+          node-version: "24"
           registry-url: "https://registry.npmjs.org"
 
-      - name: Install pinned npm CLI for OIDC Trusted Publishing
-        run: npm install -g npm@11.21.3
+      - name: Verify Bundled npm Version for OIDC Trusted Publishing
+        run: npm --version
 
       - name: Publish to npm
         run: |
