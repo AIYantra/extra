@@ -72,13 +72,22 @@ class POINT(ctypes.Structure):
 
 
 # Monitor enumeration callback type
-MONITORENUMPROC = ctypes.WINFUNCTYPE(
-    wintypes.BOOL,
-    wintypes.HMONITOR,
-    wintypes.HDC,
-    ctypes.POINTER(RECT),
-    wintypes.LPARAM,
-)
+if sys.platform == "win32" and hasattr(ctypes, "WINFUNCTYPE"):
+    MONITORENUMPROC = ctypes.WINFUNCTYPE(
+        wintypes.BOOL,
+        wintypes.HMONITOR,
+        wintypes.HDC,
+        ctypes.POINTER(RECT),
+        wintypes.LPARAM,
+    )
+else:
+    MONITORENUMPROC = ctypes.CFUNCTYPE(
+        wintypes.BOOL,
+        wintypes.HMONITOR,
+        wintypes.HDC,
+        ctypes.POINTER(RECT),
+        wintypes.LPARAM,
+    )
 
 
 _dpi_initialized = False

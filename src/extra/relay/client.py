@@ -400,14 +400,11 @@ def save_extra_config(cfg_path, cfg_data: Dict[str, Any]) -> None:
     payload = json.dumps(cfg_data, indent=2)
     tmp_path = target.with_name(f".{target.name}.{os.getpid()}.{secrets.token_hex(6)}.tmp")
     try:
+        fd = os.open(str(tmp_path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(payload)
         if is_posix:
-            fd = os.open(str(tmp_path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
-                f.write(payload)
             os.chmod(tmp_path, 0o600)
-        else:
-            with open(tmp_path, "w", encoding="utf-8") as f:
-                f.write(payload)
         os.replace(tmp_path, target)
     except Exception:
         if tmp_path.exists():

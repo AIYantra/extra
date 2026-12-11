@@ -2366,6 +2366,59 @@ def get_vault_manifest_data(category: Optional[str] = None) -> dict:
         return {"success": False, "error": str(e)}
 
 
+def _resolve_allowed_vault_source(raw_local_path: object, allowed_roots: list[Path]) -> Optional[Path]:
+    raw_norm = os.path.normpath(str(raw_local_path or "").strip())
+    if not raw_norm or raw_norm in (".", ".."):
+        return None
+    raw_cmp = os.path.normcase(raw_norm)
+    for root in allowed_roots:
+        for base_cand in (os.path.normpath(str(root)), os.path.realpath(root)):
+            base_cmp = os.path.normcase(base_cand)
+            prefix = base_cmp if base_cmp.endswith(os.sep) else base_cmp + os.sep
+            if not raw_cmp.startswith(prefix):
+                continue
+            rel_str = raw_norm[len(prefix) :]
+            parts = [p for p in rel_str.replace("\\", "/").split("/") if p and p != "."]
+            if not parts or any(p == ".." for p in parts):
+                continue
+            root_real = os.path.realpath(root)
+            if not os.path.isdir(root_real):
+                continue
+            curr_dir = root_real
+            found_file: Optional[Path] = None
+            for idx, part in enumerate(parts):
+                is_last = idx == len(parts) - 1
+                matched_entry = None
+                try:
+                    with os.scandir(curr_dir) as entries:
+                        for entry in entries:
+                            name_eq = (
+                                entry.name.lower() == part.lower()
+                                if sys.platform == "win32"
+                                else entry.name == part
+                            )
+                            if name_eq:
+                                cand_real = os.path.realpath(entry.path)
+                                if cand_real.startswith(root_real + os.sep):
+                                    matched_entry = (entry, cand_real)
+                                break
+                except OSError:
+                    matched_entry = None
+                if matched_entry is None:
+                    break
+                entry_obj, cand_real = matched_entry
+                if is_last:
+                    if entry_obj.is_file():
+                        found_file = Path(cand_real)
+                else:
+                    if not entry_obj.is_dir():
+                        break
+                    curr_dir = cand_real
+            if found_file is not None:
+                return found_file
+    return None
+
+
 def handle_vault_upload_data(req_data: dict) -> dict:
     extra_src = _resolve_extra_src()
     if str(extra_src) not in sys.path:
@@ -2378,9 +2431,9 @@ def handle_vault_upload_data(req_data: dict) -> dict:
         key = normalize_vault_object_key(str(req_data.get("key") or ""))
         passphrase = req_data.get("passphrase")
         if req_data.get("local_path"):
-            allowed_roots = [(EXTRA_DIR / "workspace").resolve(), (EXTRA_DIR / "skills").resolve()]
-            src_path = Path(str(req_data["local_path"])).resolve()
-            if not any(src_path.is_relative_to(root) for root in allowed_roots) or not src_path.is_file():
+            allowed_roots = [EXTRA_DIR / "workspace", EXTRA_DIR / "skills"]
+            src_path = _resolve_allowed_vault_source(req_data["local_path"], allowed_roots)
+            if src_path is None:
                 return {
                     "success": False,
                     "error": "local_path must reference a readable file inside ~/.extra/workspace or ~/.extra/skills.",
@@ -3904,15 +3957,23 @@ class SPAHandler(SimpleHTTPRequestHandler):
             if action == "delete":
                 if not slug:
                     return self._send_json({"success": False, "error": "slug is required"}, 400)
-                from extra.core.workflows import get_workflow_dir, get_workflows_skills_dir
+                from extra.core.workflows import get_workflows_skills_dir, validate_workflow_slug
 
                 try:
-                    root = get_workflows_skills_dir().resolve()
-                    wf_dir = get_workflow_dir(slug).resolve()
-                    wf_dir.relative_to(root)
-                    if wf_dir.is_dir():
+                    clean_slug = validate_workflow_slug(slug)
+                    root_real = os.path.realpath(get_workflows_skills_dir())
+                    wf_dir: Optional[Path] = None
+                    if os.path.isdir(root_real):
+                        with os.scandir(root_real) as entries:
+                            for entry in entries:
+                                if entry.name == clean_slug and entry.is_dir(follow_symlinks=False):
+                                    cand_real = os.path.realpath(entry.path)
+                                    if cand_real.startswith(root_real + os.sep):
+                                        wf_dir = Path(cand_real)
+                                    break
+                    if wf_dir is not None and wf_dir.is_dir():
                         shutil.rmtree(wf_dir)
-                        return self._send_json({"success": True, "deleted": slug}, 200)
+                        return self._send_json({"success": True, "deleted": clean_slug}, 200)
                     return self._send_json({"success": False, "error": "Workflow directory not found."}, 404)
                 except Exception as exc:
                     return self._send_json({"success": False, "error": str(exc)}, 400)

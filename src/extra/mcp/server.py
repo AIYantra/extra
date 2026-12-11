@@ -4970,7 +4970,7 @@ def _finalize_mcp_recording(
         description=description or meta.get("description") or "",
     )
     compiled["raw_events"] = len(events)
-    compiled["suppressed_secret_events"] = rec.suppressed_secret_events
+    compiled["suppressed_secret_events"] = rec.get_redacted_event_count()
     compiled["dropped_events"] = rec.dropped_events
     with _MCP_RECORDER_LOCK:
         _MCP_WORKFLOW_LAST_COMPILED = dict(compiled)
@@ -5039,7 +5039,7 @@ def extra_workflow_record(
             "slug": meta.get("slug", ""),
             "hook_mode": rec.hook_mode,
             "captured_events": len(rec.get_events()),
-            "suppressed_secret_events": rec.suppressed_secret_events,
+            "suppressed_secret_events": rec.get_redacted_event_count(),
             "dropped_events": rec.dropped_events,
         }
 
@@ -6231,7 +6231,7 @@ async def _workflows_endpoint(request: Any) -> Any:
                 "slug": meta.get("slug", ""),
                 "hook_mode": rec.hook_mode,
                 "captured_events": len(rec.get_events()),
-                "suppressed_secret_events": rec.suppressed_secret_events,
+                "suppressed_secret_events": rec.get_redacted_event_count(),
             }
             if rec is not None
             else {

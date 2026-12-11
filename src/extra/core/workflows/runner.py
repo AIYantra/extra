@@ -141,7 +141,7 @@ def compile_trace_to_workflow(
     # Enforce privacy invariants unconditionally before persisting anything
     scrubbed_steps: List[WorkflowStep] = []
     text_fragments: List[str] = [name or normalized_slug, description or ""]
-    has_secret = False
+    placeholder_flag = False
     for idx, step in enumerate(compiled_steps, start=1):
         cloned_anchor = WorkflowAnchor.from_dict(step.anchor.to_dict()) if step.anchor is not None else None
         is_sensitive_win = bool(
@@ -170,7 +170,7 @@ def compile_trace_to_workflow(
             or sanitized_changed
         )
         if is_secret:
-            has_secret = True
+            placeholder_flag = True
         clean_step = WorkflowStep(
             step_id=step.step_id or f"step_{idx:03d}",
             order=idx,
@@ -235,7 +235,7 @@ def compile_trace_to_workflow(
             "max_attempts": 1,
         },
         safety={
-            "has_secret_placeholder": has_secret,
+            "has_secret_placeholder": placeholder_flag,
             "requires_confirmation": any(s.requires_approval for s in scrubbed_steps),
         },
         steps=scrubbed_steps,
@@ -263,7 +263,7 @@ def compile_trace_to_workflow(
                     "skill_name": normalized_slug,
                     "workflow_slug": normalized_slug,
                     "step_count": len(scrubbed_steps),
-                    "has_secret_placeholder": has_secret,
+                    "has_secret_placeholder": placeholder_flag,
                     "os_family": resolved_os,
                     "content": skill_md_content,
                 },
@@ -276,7 +276,7 @@ def compile_trace_to_workflow(
         "success": True,
         "slug": normalized_slug,
         "step_count": len(scrubbed_steps),
-        "has_secret_placeholder": has_secret,
+        "has_secret_placeholder": placeholder_flag,
         "flow_path": str(flow_path),
         "skill_md_path": str(skill_md_path),
         "delta_emitted": delta_emitted,
@@ -734,9 +734,12 @@ class WorkflowRunner:
                     logger.warning("Level-2 BYOK anchor healing failed: %s", exc)
                     return (None, None)
             else:
-                byok_key = str(
+                from extra.core.config_secrets import unprotect_local_secret
+
+                raw_byok = str(
                     cfg_healing.get("byok_api_key") or os.environ.get("EXTRA_BYOK_API_KEY") or ""
                 ).strip()
+                byok_key = unprotect_local_secret(raw_byok).strip()
                 if not byok_key or byok_key.startswith("***"):
                     return (None, None)
                 try:

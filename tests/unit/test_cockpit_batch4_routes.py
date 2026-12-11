@@ -771,3 +771,48 @@ def test_cockpit_config_whitelist_masked_secret_preserve_concurrency_and_url_enc
         httpd.shutdown()
         httpd.server_close()
         close_sqlite_connections()
+
+
+def test_byok_at_rest_encryption_and_vault_source_scandir_validation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from extra.core import config_secrets
+
+    fake_home = tmp_path / "home"
+    ws = fake_home / ".extra" / "workspace" / "sub"
+    ws.mkdir(parents=True)
+    outside = tmp_path / "outside.txt"
+    outside.write_text("nope", encoding="utf-8")
+    inside = ws / "report.txt"
+    inside.write_text("ok", encoding="utf-8")
+    monkeypatch.setattr(Path, "home", classmethod(lambda cls: fake_home))
+
+    # Native protect_local_secret never stores plaintext BYOK key
+    protected = config_secrets.protect_local_secret("sk-native-secret-8421")
+    assert protected.startswith(("dpapi1:", "enc1:"))
+    assert "sk-native-secret-8421" not in protected
+    assert config_secrets.unprotect_local_secret(protected) == "sk-native-secret-8421"
+    assert config_secrets.mask_secret_value(protected) == "***8421"
+
+    # Explicit POSIX enc1 AES-GCM fallback roundtrip even when DPAPI returns None
+    monkeypatch.setattr(config_secrets, "_dpapi_protect", lambda b: None)
+    enc1 = config_secrets.protect_local_secret("sk-aes-secret-5566")
+    assert enc1.startswith("enc1:")
+    assert config_secrets.unprotect_local_secret(enc1) == "sk-aes-secret-5566"
+
+    merged = config_secrets.merge_workflow_healing_patch(
+        {"provider": "byok_openai", "byok_api_key": "sk-aes-secret-5566"}
+    )
+    assert merged["byok_api_key"].startswith("enc1:")
+    assert (
+        config_secrets.sanitize_config_payload({"workflow_healing": merged})["workflow_healing"][
+            "byok_key_mask"
+        ]
+        == "***5566"
+    )
+
+    run_app = _load_run_app_module()
+    roots = [fake_home / ".extra" / "workspace", fake_home / ".extra" / "skills"]
+    assert run_app._resolve_allowed_vault_source(str(inside), roots) == inside.resolve()
+    assert run_app._resolve_allowed_vault_source(str(outside), roots) is None
+    assert run_app._resolve_allowed_vault_source(str(ws / ".." / ".." / ".." / "outside.txt"), roots) is None

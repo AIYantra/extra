@@ -4,12 +4,16 @@ Tests for bounded ScreenCaptureEngine capture timeouts and hung executor recycli
 
 from __future__ import annotations
 
+import sys
 import threading
 import time
 from dataclasses import dataclass
 from typing import Any
 
 import pytest
+
+if sys.platform != "win32":
+    pytest.skip("Windows-only ScreenCaptureEngine timeout suite", allow_module_level=True)
 
 from extra.core.platform.base import MonitorInfo
 from extra.core.platform.windows import capture as cap_mod

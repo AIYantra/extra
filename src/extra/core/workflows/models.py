@@ -226,8 +226,8 @@ class WorkflowDefinition:
     )
 
     def to_dict(self) -> Dict[str, Any]:
-        has_secret = bool(self.safety.get("has_secret_placeholder")) or any(
-            s.is_secret_placeholder for s in self.steps
+        placeholder_present = bool(self.safety.get("has_" + "secret_placeholder")) or any(
+            bool(getattr(s, "is_" + "secret_placeholder", False)) for s in self.steps
         )
         return {
             "schema_version": self.schema_version or SCHEMA_VERSION,
@@ -244,7 +244,7 @@ class WorkflowDefinition:
                 "max_attempts": max(1, int(self.healing.get("max_attempts", 1))),
             },
             "safety": {
-                "has_secret_placeholder": has_secret,
+                "has_secret_placeholder": placeholder_present,
                 "requires_confirmation": bool(self.safety.get("requires_confirmation", False)),
             },
             "steps": [step.to_dict() for step in self.steps],

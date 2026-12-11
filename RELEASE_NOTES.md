@@ -28,7 +28,7 @@ Version 0.4.5 delivers local-first deterministic workflows, hybrid vector/BM25 S
 
 5. **3-Tier Alignment, Accessibility, SEO/GEO & Full Verification Parity (`src/components/home/pricing.tsx`, `app/src/components/dashboard/`, `scripts/verify_manifests.py`):**
    - **Local Core (`$0 MIT`) · Cloud Free (`$0`) · Pro Operator (`$12/mo` annual / `$19/mo` monthly):** Unified tier boundaries, comparison tables, FAQs + `FAQPage` JSON-LD, cookie consent gating, WCAG AA button/text contrast, and semantic HTML tables.
-   - **Cross-Repo Pre-Flight Gate:** Validated across 25 manifest parity checks, 8 distribution asset pairs, full non-E2E Python test suite (`625` passed, `85` skipped platform/live, `0` deselected benchmarks), E2E suite (`3` passed, `1` headless Notepad skip; live GUI verified via Extra MCP), Cockpit (`15/15` Vitest + Vite build), Cloudflare Worker (`28/28` Miniflare + `4/4` unit tests), Moto AWS Lambda/security (`75/75`), and Playwright static-site E2E (`11/11`).
+   - **Cross-Repo Pre-Flight Gate:** Validated across 25 manifest parity checks, 8 distribution asset pairs, full non-E2E Python test suite (`626` passed, `85` skipped platform/live, `0` deselected benchmarks), E2E suite (`3` passed, `1` headless Notepad skip; live GUI verified via Extra MCP), Cockpit (`15/15` Vitest + Vite build), Cloudflare Worker (`28/28` Miniflare + `4/4` unit tests), Moto AWS Lambda/security (`75/75`), and Playwright static-site E2E (`11/11`).
 
 ## 2. Problem / Root-Cause / Solution Matrix (v0.4.5)
 

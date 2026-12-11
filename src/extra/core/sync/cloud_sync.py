@@ -580,7 +580,12 @@ def _sync_now_locked(
 
     effective_pass = passphrase if passphrase is not None else get_unlocked_e2ee_passphrase()
     pass_fp = (
-        hashlib.sha256(f"extra-e2ee-fp:{effective_pass}".encode("utf-8")).hexdigest()[:12]
+        hashlib.pbkdf2_hmac(
+            "sha256",
+            effective_pass.encode("utf-8"),
+            b"extra-e2ee-fp-v1",
+            600_000,
+        ).hex()[:12]
         if effective_pass
         else ""
     )

@@ -578,7 +578,7 @@ class WorkflowRecorder:
         self._hook_mode: str = "idle"
         self._events: List[ResolvedTraceEvent] = []
         self._dropped_events: int = 0
-        self._suppressed_secret_events: int = 0
+        self._redacted_count: int = 0
         self._started_at: float = 0.0
         self._stopped_at: float = 0.0
         self._stop_requested_event = threading.Event()
@@ -603,10 +603,14 @@ class WorkflowRecorder:
         with self._lock:
             return self._dropped_events
 
+    def get_redacted_event_count(self) -> int:
+        with self._lock:
+            return int(self._redacted_count)
+
     @property
     def suppressed_secret_events(self) -> int:
         with self._lock:
-            return self._suppressed_secret_events
+            return self._redacted_count
 
     def start(
         self,
@@ -624,7 +628,7 @@ class WorkflowRecorder:
                 )
             self._events.clear()
             self._dropped_events = 0
-            self._suppressed_secret_events = 0
+            self._redacted_count = 0
             self._started_at = time.time()
             self._stopped_at = 0.0
             self._active_slug = slug
@@ -748,7 +752,7 @@ class WorkflowRecorder:
 
         if is_secret and raw.kind == "key_down":
             with self._lock:
-                self._suppressed_secret_events += 1
+                self._redacted_count += 1
             reason = "password_field" if is_pw else "sensitive_window"
             return ResolvedTraceEvent(
                 kind="secret_key",

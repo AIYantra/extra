@@ -1171,7 +1171,7 @@ def cmd_workflow(args: argparse.Namespace) -> int:
                 description=getattr(args, "description", None) or "",
             )
             compiled["raw_events"] = len(events)
-            compiled["suppressed_secret_events"] = recorder.suppressed_secret_events
+            compiled["suppressed_secret_events"] = recorder.get_redacted_event_count()
             if use_json:
                 print(json.dumps(compiled, indent=2))
             else:
