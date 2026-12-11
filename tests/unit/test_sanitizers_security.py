@@ -213,3 +213,42 @@ def test_windows_session_active_console_check() -> None:
 
     assert isinstance(is_current_session_active_console(), bool)
     assert isinstance(attach_input_desktop(), bool)
+
+
+def test_workflow_dir_and_load_reject_path_traversal(tmp_path: Path) -> None:
+    """Workflow directory resolution and flow loading must contain clean slugs only."""
+    from extra.core.workflows.models import (
+        WorkflowDefinition,
+        get_workflow_dir,
+        load_workflow_definition,
+        save_workflow_definition,
+    )
+
+    skills_root = tmp_path / "skills"
+    wf = WorkflowDefinition(slug="safe-slug-01", name="Safe Flow")
+    saved = save_workflow_definition(wf, skills_dir=skills_root)
+    assert saved.parent == get_workflow_dir("safe-slug-01", skills_dir=skills_root)
+
+    loaded = load_workflow_definition("safe-slug-01", skills_dir=skills_root)
+    assert loaded.slug == "safe-slug-01"
+
+    for unsafe in ("../escape", "..\\escape", "/etc/passwd", "nested/slug", ".hidden", ""):
+        with pytest.raises(ValueError):
+            get_workflow_dir(unsafe, skills_dir=skills_root)
+        with pytest.raises(ValueError):
+            load_workflow_definition(unsafe, skills_dir=skills_root)
+
+
+def test_linux_direct_executable_path_containment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Linux direct path resolution must reject traversal and unapproved directories."""
+    from extra.core.platform.linux import shell as linux_shell
+
+    assert linux_shell._resolve_direct_executable_path("/etc/passwd") is None
+    assert linux_shell._resolve_direct_executable_path("/usr/bin/../../etc/passwd") is None
+    assert linux_shell._resolve_direct_executable_path("relative/bin/tool") is None
+
+    fake_bin = tmp_path / "safe-bin"
+    fake_bin.write_text("#!/bin/sh\necho ok\n", encoding="utf-8")
+    monkeypatch.setattr(linux_shell.os, "access", lambda *_args, **_kwargs: True)
+    resolved = linux_shell._resolve_direct_executable_path(str(fake_bin))
+    assert resolved is not None and resolved.endswith("safe-bin")

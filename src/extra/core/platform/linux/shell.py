@@ -573,6 +573,58 @@ def _is_browser_binary(name_or_path: str) -> bool:
     return any(b in base for b in _BROWSER_NAMES)
 
 
+def _resolve_direct_executable_path(app_name: str) -> Optional[str]:
+    """Resolves an explicit absolute executable path safely without uncontained probing."""
+    raw = str(app_name or "").strip()
+    if not raw or "\x00" in raw or not os.path.isabs(raw):
+        return None
+    parts = [p for p in raw.replace("\\", "/").split("/") if p]
+    if ".." in parts:
+        return None
+
+    real_target = os.path.realpath(raw)
+    parent_dir = os.path.dirname(real_target)
+    bin_name = os.path.basename(real_target)
+    if not parent_dir or not bin_name:
+        return None
+
+    import tempfile
+
+    allowed_roots = [
+        "/usr/bin",
+        "/usr/local/bin",
+        "/usr/lib",
+        "/usr/lib64",
+        "/usr/libexec",
+        "/bin",
+        "/opt",
+        "/snap",
+        "/var/lib/flatpak",
+        "/app",
+        str(Path.home() / ".local" / "bin"),
+        str(Path.home() / "Applications"),
+        tempfile.gettempdir(),
+    ]
+    resolved_roots = [os.path.realpath(r) for r in allowed_roots]
+    if not any(
+        parent_dir == root or parent_dir.startswith(root.rstrip(os.sep) + os.sep) for root in resolved_roots
+    ):
+        return None
+
+    parent_prefix = parent_dir.rstrip(os.sep) + os.sep
+    try:
+        with os.scandir(parent_dir) as entries:
+            for entry in entries:
+                if entry.name == bin_name and entry.is_file():
+                    cand = os.path.realpath(entry.path)
+                    if cand.startswith(parent_prefix) and os.access(cand, os.X_OK):
+                        return cand
+                    break
+    except OSError:
+        return None
+    return None
+
+
 def resolve_executable(app_name: str) -> Optional[Tuple[str, str]]:
     """
     Deterministically resolves an application name, alias, or generic category
@@ -613,9 +665,10 @@ def resolve_executable(app_name: str) -> Optional[Tuple[str, str]]:
         is_browser = _is_browser_binary(clean) or _is_browser_binary(which_path)
         return which_path, "browser" if is_browser else "bin"
 
-    # 4. Direct absolute/relative filesystem path
-    if os.path.isabs(app_name) and os.path.exists(app_name):
-        return app_name, "browser" if _is_browser_binary(app_name) else "bin"
+    # 4. Direct absolute filesystem path (validated against safe Linux executable roots)
+    direct_bin = _resolve_direct_executable_path(app_name)
+    if direct_bin:
+        return direct_bin, "browser" if _is_browser_binary(direct_bin) else "bin"
 
     # 5. XDG Desktop Entry search
     entry = indexer.find_by_query(app_name)

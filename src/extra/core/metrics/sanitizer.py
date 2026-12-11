@@ -13,8 +13,8 @@ from urllib.parse import urlparse
 
 USER_HOME = str(Path.home())
 
-# Regular expressions for sensitive personal data detection and scrubbing
-REGEX_EMAIL = re.compile(r"[a-zA-Z0-9_.+-]+@[a-zA-Z0-9-]+\.[a-zA-Z0-9-.]+")
+# Regular expressions for sensitive personal data detection and scrubbing (linear-time bounded against ReDoS)
+REGEX_EMAIL = re.compile(r"[a-zA-Z0-9_.+-]{1,64}@[a-zA-Z0-9-]{1,63}(?:\.[a-zA-Z0-9-]{1,63})+")
 REGEX_IPV4 = re.compile(r"\b(?:\d{1,3}\.){3}\d{1,3}\b")
 REGEX_API_KEY = re.compile(
     r"(?:sk-[a-zA-Z0-9_-]{16,}|gh[pousr]_[a-zA-Z0-9]{20,}|AKIA[0-9A-Z]{16}|"
@@ -23,18 +23,38 @@ REGEX_API_KEY = re.compile(
     r"eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})",
     re.IGNORECASE,
 )
-REGEX_PEM_BLOCK = re.compile(
-    r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z0-9 ]*PRIVATE KEY-----",
-    re.IGNORECASE,
-)
+_PEM_BEGIN_RE = re.compile(r"-----BEGIN (?:[A-Z0-9]{1,24} ){0,4}PRIVATE KEY-----", re.IGNORECASE)
+_PEM_END_RE = re.compile(r"-----END (?:[A-Z0-9]{1,24} ){0,4}PRIVATE KEY-----", re.IGNORECASE)
 REGEX_ENV_SECRET = re.compile(
-    r"(?i)(?<![A-Za-z0-9_])((?:[A-Z0-9_]*_)?(?:password|passwd|secret|api_key|apikey|access_token|private_key|auth_token|client_secret))\b"
-    r"(\s*[:=]\s*[\"']?)(?!\[REDACTED_)([^\s\"'`;,]{4,})"
+    r"(?i)\b((?:[a-z0-9]{1,24}_){0,6}(?:password|passwd|secret|api_key|apikey|access_token|private_key|auth_token|client_secret))\b"
+    r"([ \t]{0,16}[:=][ \t]{0,16}[\"']?)(?!\[REDACTED_)([^\s\"'`;,]{4,256})"
 )
 REGEX_OTP = re.compile(
-    r"(?i)(\b(?:otp|one[- ]time[- ]code|verification[- ]code|2fa|mfa|passcode)\b\s*(?:is|:|#|-)?\s*)(\d{4,8}\b)"
+    r"(?i)(\b(?:otp|one[- ]time[- ]code|verification[- ]code|2fa|mfa|passcode)\b(?:[ \t]{0,8}[:#-][ \t]{0,8}|[ \t]{1,8}is[ \t]{1,8}|[ \t]{1,8}))(\d{4,8}\b)"
 )
 REGEX_CARD_CANDIDATE = re.compile(r"(?<!\d)(?:\d[ -]?){13,19}(?!\d)")
+
+
+def _redact_pem_blocks(text: str, replacement: str) -> str:
+    """Linear-time O(N) PEM private key scrubber immune to polynomial backtracking."""
+    if "-----begin" not in text.lower() or "-----end" not in text.lower():
+        return text
+
+    out: list[str] = []
+    pos = 0
+    while True:
+        begin_m = _PEM_BEGIN_RE.search(text, pos)
+        if not begin_m:
+            out.append(text[pos:])
+            break
+        end_m = _PEM_END_RE.search(text, begin_m.end())
+        if not end_m:
+            out.append(text[pos:])
+            break
+        out.append(text[pos : begin_m.start()])
+        out.append(replacement)
+        pos = end_m.end()
+    return "".join(out)
 
 
 def _luhn_is_valid(digits: str) -> bool:
@@ -122,9 +142,10 @@ class ZeroPiiSanitizer:
         if not text or not isinstance(text, str):
             return ""
 
-        cleaned = REGEX_PEM_BLOCK.sub("<REDACTED_PRIVATE_KEY>", text)
+        cleaned = _redact_pem_blocks(text, "<REDACTED_PRIVATE_KEY>")
         cleaned = REGEX_API_KEY.sub("<REDACTED_KEY>", cleaned)
-        cleaned = REGEX_EMAIL.sub("<REDACTED_EMAIL>", cleaned)
+        if "@" in cleaned:
+            cleaned = REGEX_EMAIL.sub("<REDACTED_EMAIL>", cleaned)
         cleaned = REGEX_IPV4.sub("<REDACTED_IP>", cleaned)
         return cleaned
 
@@ -137,7 +158,7 @@ class ZeroPiiSanitizer:
         if not text or not isinstance(text, str):
             return ""
 
-        cleaned = REGEX_PEM_BLOCK.sub("[REDACTED_PRIVATE_KEY]", text)
+        cleaned = _redact_pem_blocks(text, "[REDACTED_PRIVATE_KEY]")
         cleaned = REGEX_API_KEY.sub("[REDACTED_KEY]", cleaned)
         cleaned = REGEX_ENV_SECRET.sub(r"\1\2[REDACTED_SECRET]", cleaned)
         cleaned = REGEX_OTP.sub(r"\1[REDACTED_OTP]", cleaned)
@@ -148,7 +169,7 @@ class ZeroPiiSanitizer:
             return "[REDACTED_CARD]" if _luhn_is_valid(digits) else raw
 
         cleaned = REGEX_CARD_CANDIDATE.sub(_replace_card, cleaned)
-        if redact_emails:
+        if redact_emails and "@" in cleaned:
             cleaned = REGEX_EMAIL.sub("[REDACTED_EMAIL]", cleaned)
         return cleaned
 

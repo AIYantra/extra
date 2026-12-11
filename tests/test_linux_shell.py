@@ -6,27 +6,20 @@ and detached application process launching.
 
 from __future__ import annotations
 
-from pathlib import Path
 import sys
 import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-from extra.core.platform.base import AbstractShellLauncher, LaunchResult
+from extra.core.platform.base import AbstractShellLauncher
 from extra.core.platform.linux.shell import (
-    APP_REGISTRY,
-    BROWSER_CANDIDATE_PATHS,
     BUILTIN_APP_FALLBACKS,
-    BUILTIN_APP_REGISTRY,
     LinuxShellLauncher,
     ShellLauncher,
-    XDGDesktopEntry,
     XDGDesktopIndexer,
     clean_exec_command,
     extract_executable,
-    get_desktop_indexer,
-    get_registered_apps,
-    get_user_registry_path,
     launch_app,
     load_user_registry,
     open_uri,
@@ -58,7 +51,9 @@ class TestLinuxShellFastPath(unittest.TestCase):
     def test_extract_executable(self):
         self.assertIn("dolphin", extract_executable("dolphin %u"))
         self.assertIn("kate", extract_executable("kate -b %U"))
-        self.assertEqual(extract_executable("env BAMF_HINT=test /usr/bin/custom_bin -a"), "/usr/bin/custom_bin")
+        self.assertEqual(
+            extract_executable("env BAMF_HINT=test /usr/bin/custom_bin -a"), "/usr/bin/custom_bin"
+        )
         self.assertIsNone(extract_executable(""))
 
     def test_desktop_entry_parser_and_indexer(self):
@@ -132,9 +127,19 @@ Type=Directory
 
     def test_builtin_fallback_aliases_configured(self):
         essential_aliases = [
-            "calc", "calculator", "notepad", "editor",
-            "explorer", "files", "dolphin", "terminal", "konsole",
-            "browser", "chrome", "firefox", "settings",
+            "calc",
+            "calculator",
+            "notepad",
+            "editor",
+            "explorer",
+            "files",
+            "dolphin",
+            "terminal",
+            "konsole",
+            "browser",
+            "chrome",
+            "firefox",
+            "settings",
         ]
         for alias in essential_aliases:
             self.assertIn(alias, BUILTIN_APP_FALLBACKS)
@@ -180,7 +185,10 @@ Type=Directory
             self.assertIn("URI dispatched", res.message)
 
     def test_launch_app_browser_suppression_flags(self):
-        with patch("extra.core.platform.linux.shell.resolve_executable", return_value=("/usr/bin/google-chrome-stable", "browser")):
+        with patch(
+            "extra.core.platform.linux.shell.resolve_executable",
+            return_value=("/usr/bin/google-chrome-stable", "browser"),
+        ):
             with patch("extra.core.platform.linux.shell.subprocess.Popen") as mock_popen:
                 mock_proc = MagicMock()
                 mock_proc.pid = 4321
@@ -211,9 +219,24 @@ Type=Directory
                 self.assertIn("my-custom-tool", data)
                 self.assertEqual(data["my-custom-tool"]["target"], "/usr/bin/tool")
 
+    def test_resolve_direct_executable_path_containment(self):
+        from extra.core.platform.linux.shell import _resolve_direct_executable_path
+
+        self.assertIsNone(_resolve_direct_executable_path("/etc/passwd"))
+        self.assertIsNone(_resolve_direct_executable_path("/usr/bin/../../etc/passwd"))
+        self.assertIsNone(_resolve_direct_executable_path("relative/bin/foo"))
+        with tempfile.TemporaryDirectory() as tmpdir:
+            fake_bin = Path(tmpdir) / "safe-tool"
+            fake_bin.write_text("#!/bin/sh\necho ok\n", encoding="utf-8")
+            with patch("extra.core.platform.linux.shell.os.access", return_value=True):
+                resolved = _resolve_direct_executable_path(str(fake_bin))
+                self.assertIsNotNone(resolved)
+                self.assertTrue(resolved.endswith("safe-tool"))
+
 
 def shutil_which(target: str) -> bool:
     import shutil
+
     return bool(shutil.which(target))
 
 

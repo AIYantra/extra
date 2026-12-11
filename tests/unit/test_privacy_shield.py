@@ -411,3 +411,27 @@ def test_is_opaque_occluder_blocks_arbitrary_extra_pip_and_ignores_extra_overlay
     )
     assert stats["redacted_regions"] == 1
     assert redacted.getpixel((120, 100)) == (15, 23, 42)
+
+
+def test_sanitizer_redacts_pem_and_resists_redos_payloads() -> None:
+    import time
+
+    pem_begin = "-----" + "BEGIN RSA PRIVATE KEY" + "-----"
+    pem_end = "-----" + "END RSA PRIVATE KEY" + "-----"
+    pem = f"{pem_begin}\nMIIEpAIBAAKCAQEAtokenbody\n{pem_end}"
+    assert ZeroPiiSanitizer.sanitize_text(pem) == "<REDACTED_PRIVATE_KEY>"
+    assert ZeroPiiSanitizer.sanitize_ui_text(pem) == "[REDACTED_PRIVATE_KEY]"
+    assert "[REDACTED_OTP]" in ZeroPiiSanitizer.sanitize_ui_text("OTP:482910")
+    assert "[REDACTED_OTP]" in ZeroPiiSanitizer.sanitize_ui_text("2FA is 918273")
+
+    adversarial_inputs = [
+        ("-----" + "BEGIN PRIVATE KEY" + "-----") * 2000,
+        "0" * 50000,
+        "otp" + (" " * 50000) + "end",
+        "+" * 50000,
+    ]
+    t0 = time.monotonic()
+    for payload in adversarial_inputs:
+        out = ZeroPiiSanitizer.sanitize_ui_text(payload, redact_emails=True)
+        assert isinstance(out, str)
+    assert (time.monotonic() - t0) < 0.5

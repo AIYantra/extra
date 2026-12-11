@@ -17,6 +17,7 @@ from extra.core.evolution.os_tags import get_current_os_family, normalize_os_fam
 
 SCHEMA_VERSION = "1.0"
 WORKFLOW_SLUG_RE = re.compile(r"^[a-z0-9][a-z0-9_-]{0,63}$")
+_SLUG_CHAR_MAP = {ch: ch for ch in "abcdefghijklmnopqrstuvwxyz0123456789_-"}
 
 
 def slugify_workflow_name(raw_name: str) -> str:
@@ -50,13 +51,13 @@ def get_workflows_skills_dir(skills_dir: Optional[Path] = None) -> Path:
 def get_workflow_dir(slug: str, skills_dir: Optional[Path] = None) -> Path:
     """Returns the resolved directory path for a given compiled workflow slug."""
     clean_slug = validate_workflow_slug(slug)
-    root = get_workflows_skills_dir(skills_dir).resolve()
-    target = (root / clean_slug).resolve()
-    try:
-        target.relative_to(root)
-    except ValueError as exc:
-        raise ValueError(f"Unsafe workflow directory traversal for '{slug}'") from exc
-    return target
+    safe_slug = "".join(_SLUG_CHAR_MAP[ch] for ch in clean_slug)
+    root_real = os.path.realpath(get_workflows_skills_dir(skills_dir))
+    target_real = os.path.realpath(os.path.join(root_real, safe_slug))
+    root_prefix = root_real if root_real.endswith(os.sep) else root_real + os.sep
+    if not target_real.startswith(root_prefix):
+        raise ValueError(f"Unsafe workflow directory traversal for '{slug}'")
+    return Path(target_real)
 
 
 def get_workflow_flow_path(slug: str, skills_dir: Optional[Path] = None) -> Path:
@@ -299,14 +300,51 @@ def save_workflow_definition(
     return flow_path
 
 
+def _resolve_existing_flow_file(slug: str, skills_dir: Optional[Path] = None) -> Optional[Path]:
+    """Resolves an existing `<skills_dir>/<slug>/flow.json` via verified directory entries."""
+    clean_slug = validate_workflow_slug(slug)
+    safe_slug = "".join(_SLUG_CHAR_MAP[ch] for ch in clean_slug)
+    root_real = os.path.realpath(get_workflows_skills_dir(skills_dir))
+    if not os.path.isdir(root_real):
+        return None
+    root_prefix = root_real if root_real.endswith(os.sep) else root_real + os.sep
+    wf_real: Optional[str] = None
+    try:
+        with os.scandir(root_real) as entries:
+            for entry in entries:
+                if entry.name == safe_slug and entry.is_dir(follow_symlinks=False):
+                    cand = os.path.realpath(entry.path)
+                    if cand.startswith(root_prefix):
+                        wf_real = cand
+                    break
+    except OSError:
+        return None
+    if not wf_real:
+        return None
+    wf_prefix = wf_real if wf_real.endswith(os.sep) else wf_real + os.sep
+    try:
+        with os.scandir(wf_real) as files:
+            for f_entry in files:
+                if f_entry.name == "flow.json" and f_entry.is_file(follow_symlinks=False):
+                    cand_file = os.path.realpath(f_entry.path)
+                    if cand_file.startswith(wf_prefix):
+                        return Path(cand_file)
+                    break
+    except OSError:
+        return None
+    return None
+
+
 def load_workflow_definition(
     slug: str,
     skills_dir: Optional[Path] = None,
 ) -> WorkflowDefinition:
     """Loads `<skills_dir>/<slug>/flow.json` or raises FileNotFoundError/ValueError."""
-    flow_path = get_workflow_flow_path(slug, skills_dir=skills_dir)
-    if not flow_path.is_file():
-        raise FileNotFoundError(f"Workflow '{slug}' not found at {flow_path}")
+    clean_slug = validate_workflow_slug(slug)
+    flow_path = _resolve_existing_flow_file(clean_slug, skills_dir=skills_dir)
+    if flow_path is None:
+        expected = get_workflow_flow_path(clean_slug, skills_dir=skills_dir)
+        raise FileNotFoundError(f"Workflow '{slug}' not found at {expected}")
     raw = json.loads(flow_path.read_text(encoding="utf-8"))
     if not isinstance(raw, dict):
         raise ValueError(f"Invalid flow.json structure in {flow_path}")

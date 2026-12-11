@@ -271,3 +271,27 @@ describe("useEngineStore rollback guarantees", () => {
     expect(useEngineStore.getState().speedMode).toBe("smart");
   });
 });
+
+describe("authClient CSPRNG fallback credential generation", () => {
+  it("uses crypto.getRandomValues instead of Math.random and fails closed if missing", async () => {
+    const { generateSecureFallbackPassword } = await import("../../services/authClient");
+    const mathSpy = vi.spyOn(Math, "random");
+
+    const pw1 = generateSecureFallbackPassword();
+    const pw2 = generateSecureFallbackPassword();
+    expect(pw1).toMatch(/^ExtraPass_[A-Za-z0-9]{18}!A1$/);
+    expect(pw2).toMatch(/^ExtraPass_[A-Za-z0-9]{18}!A1$/);
+    expect(pw1).not.toBe(pw2);
+    expect(mathSpy).not.toHaveBeenCalled();
+
+    const origCrypto = globalThis.crypto;
+    vi.stubGlobal("crypto", undefined);
+    try {
+      expect(() => generateSecureFallbackPassword()).toThrow(
+        /Cryptographically secure random generator/
+      );
+    } finally {
+      vi.stubGlobal("crypto", origCrypto);
+    }
+  });
+});

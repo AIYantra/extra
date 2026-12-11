@@ -53,6 +53,21 @@ export function isGoogleOnlyAccountError(message: string | null | undefined): bo
   return !!message && /registered via google/i.test(message);
 }
 
+export function generateSecureFallbackPassword(): string {
+  const bytes = new Uint8Array(18);
+  const webCrypto = typeof globalThis !== "undefined" ? globalThis.crypto : undefined;
+  if (!webCrypto || typeof webCrypto.getRandomValues !== "function") {
+    throw new Error("Cryptographically secure random generator is unavailable.");
+  }
+  webCrypto.getRandomValues(bytes);
+  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+  let token = "";
+  for (let i = 0; i < bytes.length; i += 1) {
+    token += alphabet[bytes[i] % alphabet.length];
+  }
+  return `ExtraPass_${token}!A1`;
+}
+
 class AuthClient {
   private apiBase: string;
   private localBase: string;
@@ -223,8 +238,8 @@ class AuthClient {
     }
 
     try {
-      // 1. Attempt signup with an auto-generated client device credential
-      const fallbackPassword = `ExtraPass_${Math.random().toString(36).slice(2)}!A1`;
+      // 1. Attempt signup with an auto-generated cryptographically random device credential
+      const fallbackPassword = generateSecureFallbackPassword();
       const username = cleanEmail.split("@")[0].slice(0, 20);
 
       const signupRes = await fetch(`${this.apiBase}/api/auth/signup`, {
