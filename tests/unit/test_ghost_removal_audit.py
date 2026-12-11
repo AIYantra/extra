@@ -302,3 +302,29 @@ def test_local_control_routes_enforce_csrf_and_bearer_auth(monkeypatch: pytest.M
     assert (
         TestClient(authed_app).get("/api/relay/status", headers={"Host": "127.0.0.1:8000"}).status_code == 200
     )
+
+
+def test_cross_platform_cancel_check_and_linux_cursor_default() -> None:
+    import inspect
+
+    from extra.core.platform.linux import geometry as linux_geo
+    from extra.core.platform.linux import input_engine as linux_ie
+    from extra.core.platform.macos import input_engine as macos_ie
+    from extra.core.platform.windows import input_engine as win_ie
+
+    for mod in (win_ie, linux_ie, macos_ie):
+        assert "cancel_check" in inspect.signature(mod.mouse_stroke).parameters
+        assert "cancel_check" in inspect.signature(mod.execute_batch_actions).parameters
+    assert "cancel_check" in inspect.signature(macos_ie.MacInputEngine.execute_batch_actions).parameters
+
+    aborted = macos_ie.execute_batch_actions(
+        [{"action": "sleep", "ms": 1}],
+        auto_settle=False,
+        auto_distill=False,
+        cancel_check=lambda: True,
+    )
+    assert aborted["success"] is False
+    assert aborted["aborted"] is True
+
+    lx, ly = linux_geo._software_cursor_pos
+    assert lx > 3 and ly > 3
