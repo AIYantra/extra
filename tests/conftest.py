@@ -123,3 +123,18 @@ def isolate_extra_global_state():
         set_execution_mode(ExecutionMode.BALANCED)
     except Exception:
         pass
+    # ISSUE-005: create_unified_mcp_app() narrows the global FastMCP singleton to "core" (13 tools).
+    # Restore "full" only if already imported so no test leaks a truncated profile into later suites.
+    mcp_mod = sys.modules.get("extra.mcp.server")
+    if mcp_mod is not None:
+        if hasattr(mcp_mod, "_stall_breaker"):
+            mcp_mod._stall_breaker.is_paused = False
+        if hasattr(mcp_mod, "_is_engine_paused"):
+            mcp_mod._is_engine_paused = False
+        if hasattr(mcp_mod, "server"):
+            try:
+                from extra.mcp.tool_profiles import apply_tool_profile
+
+                apply_tool_profile(mcp_mod.server, "full")
+            except Exception:
+                pass

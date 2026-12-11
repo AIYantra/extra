@@ -21,10 +21,20 @@ profile without telling the user; never attaches to file:// secrets.
 
 from __future__ import annotations
 
+import concurrent.futures
 import json
+import logging
 import time
 import urllib.request
 from typing import Any, Dict, List, Mapping, Optional
+
+from extra.fastpath.browser import (
+    DEFAULT_PLAYWRIGHT_SHUTDOWN_TIMEOUT_SEC,
+    PlaywrightAffinityExecutor,
+    _AffinityObjectProxy,
+)
+
+logger = logging.getLogger("extra.fastpath.cdp_attach")
 
 try:
     from playwright.sync_api import sync_playwright
@@ -126,7 +136,9 @@ class LiveBrowserSession:
     Attached live-browser session over an existing CDP endpoint.
 
     Owns only the Playwright CDP *connection* — ``close()`` disconnects the
-    client and never closes the user's browser windows.
+    client and never closes or kills the user's browser windows/processes.
+    All Playwright calls, property reads, and teardown execute on a single
+    owner thread via ``PlaywrightAffinityExecutor``.
     """
 
     def __init__(self) -> None:
@@ -134,6 +146,17 @@ class LiveBrowserSession:
         self._cdp = None
         self._page = None
         self.endpoint: Optional[str] = None
+        self._executor = PlaywrightAffinityExecutor(name="ExtraCdpAttachWorker")
+
+    @property
+    def owner_thread_id(self) -> Optional[int]:
+        """Thread ident of the single Playwright owner worker, or None if not started."""
+        return self._executor.owner_thread_id
+
+    def _require_page_on_owner(self):  # type: ignore[no-untyped-def]
+        if self._page is None:
+            raise RuntimeError("Live browser session is not attached.")
+        return self._page
 
     # -- lifecycle ------------------------------------------------------
     @classmethod
@@ -145,7 +168,7 @@ class LiveBrowserSession:
         url_match: Optional[str] = None,
         title_match: Optional[str] = None,
     ) -> "LiveBrowserSession":
-        """Attaches to a live browser; raises RuntimeError with guidance on failure."""
+        """Attaches to a live browser on an affinity thread; raises RuntimeError on failure."""
         if sync_playwright is None:
             raise RuntimeError(
                 "Playwright is not installed, so live-browser attach is unavailable. "
@@ -154,73 +177,115 @@ class LiveBrowserSession:
             )
         sess = cls()
         sess.endpoint = endpoint or endpoint_url(host, port)
-        try:
-            sess._pw = sync_playwright().start()
-            sess._cdp = sess._pw.chromium.connect_over_cdp(sess.endpoint)
-        except Exception as ex:
-            sess.close()
-            raise RuntimeError(
-                f"Could not attach to live browser at {sess.endpoint}: {ex}. "
-                + _GUIDED_RELAUNCH_COMMANDS
-            ) from ex
-        contexts = sess._cdp.contexts
-        ctx = contexts[0] if contexts else sess._cdp.new_context()
-        page = None
-        if url_match or title_match:
-            for cand in ctx.pages:
-                try:
-                    curl = (cand.url or "").lower()
-                    ctitle = (cand.title() or "").lower()
-                except Exception:
-                    continue
-                ok = True
-                if url_match and url_match.lower() not in curl:
-                    ok = False
-                if title_match and title_match.lower() not in ctitle:
-                    ok = False
-                if ok:
-                    page = cand
-                    break
-        if page is None:
+
+        def _attach_on_owner() -> None:
             try:
-                page = ctx.pages[0] if ctx.pages else ctx.new_page()
+                sess._pw = sync_playwright().start()
+                sess._cdp = sess._pw.chromium.connect_over_cdp(sess.endpoint)
             except Exception as ex:
-                sess.close()
-                raise RuntimeError(f"Live browser has no usable page: {ex}") from ex
+                raise RuntimeError(
+                    f"Could not attach to live browser at {sess.endpoint}: {ex}. " + _GUIDED_RELAUNCH_COMMANDS
+                ) from ex
+
+            contexts = sess._cdp.contexts
+            ctx = contexts[0] if contexts else sess._cdp.new_context()
+            page = None
+            if url_match or title_match:
+                for cand in ctx.pages:
+                    try:
+                        curl = (cand.url or "").lower()
+                        ctitle = (cand.title() or "").lower()
+                    except Exception:
+                        continue
+                    ok = True
+                    if url_match and url_match.lower() not in curl:
+                        ok = False
+                    if title_match and title_match.lower() not in ctitle:
+                        ok = False
+                    if ok:
+                        page = cand
+                        break
+            if page is None:
+                try:
+                    page = ctx.pages[0] if ctx.pages else ctx.new_page()
+                except Exception as ex:
+                    raise RuntimeError(f"Live browser has no usable page: {ex}") from ex
+
+            try:
+                page.bring_to_front()
+            except Exception as ex:
+                logger.debug("LiveBrowserSession bring_to_front skipped: %s", ex)
+            sess._page = page
+
         try:
-            page.bring_to_front()
+            sess._executor.run(_attach_on_owner)
         except Exception:
-            pass
-        sess._page = page
+            sess.close()
+            raise
         return sess
 
     @property
     def page(self):  # type: ignore[no-untyped-def]
-        """Returns the attached Playwright page (raises if detached)."""
+        """
+        Returns a thread-affinitized proxy for the attached Playwright page
+        (raises if detached), routing calls and property reads onto the owner thread.
+        """
         if self._page is None:
             raise RuntimeError("Live browser session is not attached.")
-        return self._page
+        return _AffinityObjectProxy(self._page, self._executor)
 
-    def close(self) -> None:
-        """Disconnects the CDP client session. The user's browser stays open."""
+    def _close_on_owner(self) -> None:
         if self._cdp is not None:
             try:
                 self._cdp.close()
-            except Exception:
-                pass
+            except Exception as ex:
+                logger.warning("Failed disconnecting CDP browser client during close: %s", ex)
             self._cdp = None
         if self._pw is not None:
             try:
                 self._pw.stop()
-            except Exception:
-                pass
+            except Exception as ex:
+                logger.warning("Failed stopping Playwright driver during CDP close: %s", ex)
             self._pw = None
         self._page = None
 
+    def close(self, timeout: float = DEFAULT_PLAYWRIGHT_SHUTDOWN_TIMEOUT_SEC) -> None:
+        """
+        Disconnects the CDP client session on the owner thread.
+        The user's browser stays open (never terminates external browser processes).
+        """
+        deadline = time.monotonic() + max(0.0, float(timeout))
+        if self._executor.is_started:
+            try:
+                self._executor.run(self._close_on_owner, timeout=timeout)
+            except (concurrent.futures.TimeoutError, TimeoutError) as ex:
+                logger.warning(
+                    "LiveBrowserSession graceful close timed out after %.2fs "
+                    "(leaving user browser untouched): %s",
+                    timeout,
+                    ex,
+                )
+            except Exception as ex:
+                logger.warning("LiveBrowserSession graceful close failed: %s", ex)
+
+            remaining = max(0.0, deadline - time.monotonic())
+            if not self._executor.shutdown(timeout=remaining):
+                logger.warning(
+                    "LiveBrowserSession PlaywrightAffinityExecutor did not exit within %.2fs.",
+                    timeout,
+                )
+        else:
+            self._close_on_owner()
+            self._executor.shutdown(timeout=timeout)
+
+        self._cdp = None
+        self._pw = None
+        self._page = None
+
     # -- page primitives ------------------------------------------------
-    def snapshot_forms(self) -> Dict[str, Any]:
-        """Lists fillable fields on the live page: selector, label, type."""
-        fields = self.page.eval_on_selector_all(
+    def _snapshot_forms_on_owner(self) -> Dict[str, Any]:
+        page = self._require_page_on_owner()
+        fields = page.eval_on_selector_all(
             "input, textarea, select",
             """els => els.map(e => {
                 const lbl = (e.getAttribute('aria-label') || e.name || e.id || e.placeholder || e.type || e.tagName);
@@ -231,7 +296,68 @@ class LiveBrowserSession:
                         placeholder: (e.placeholder || '').slice(0, 80)};
             })""",
         )
-        return {"success": True, "url": self.page.url, "fields": fields or []}
+        return {"success": True, "url": page.url, "fields": fields or []}
+
+    def snapshot_forms(self) -> Dict[str, Any]:
+        """Lists fillable fields on the live page: selector, label, type."""
+        self._require_page_on_owner()
+        return self._executor.run(self._snapshot_forms_on_owner)
+
+    def _fill_many_on_owner(
+        self,
+        fields: Mapping[str, str],
+        submit: bool = False,
+        submit_selector: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        page = self._require_page_on_owner()
+        t0 = time.perf_counter()
+        filled: List[str] = []
+        failed: List[Dict[str, str]] = []
+        for selector, value in fields.items():
+            try:
+                kind = page.eval_on_selector(
+                    selector,
+                    "e => ({tag: e.tagName.toLowerCase(), type: (e.type || '').toLowerCase()})",
+                )
+                tag = (kind or {}).get("tag", "")
+                itype = (kind or {}).get("type", "")
+                if tag == "select":
+                    page.select_option(selector, str(value), timeout=5000)
+                elif itype in ("checkbox", "radio"):
+                    want = str(value).strip().lower() in ("1", "true", "yes", "on", "checked")
+                    if want:
+                        page.check(selector, timeout=5000)
+                    else:
+                        page.uncheck(selector, timeout=5000)
+                else:
+                    page.fill(selector, str(value), timeout=10000)
+                filled.append(selector)
+            except Exception as ex:
+                failed.append({"selector": selector, "error": str(ex)[:200]})
+        submitted = False
+        if submit and not failed:
+            try:
+                if submit_selector:
+                    page.click(submit_selector, timeout=5000)
+                else:
+                    clicked = page.eval_on_selector_all(
+                        "form button[type=submit], form input[type=submit], button[type=submit]",
+                        "els => { if (els.length) { els[0].click(); return true; } return false; }",
+                    )
+                    if not clicked:
+                        page.keyboard.press("Enter")
+                submitted = True
+            except Exception as ex:
+                failed.append({"selector": submit_selector or "<submit>", "error": str(ex)[:200]})
+        duration_ms = (time.perf_counter() - t0) * 1000.0
+        return {
+            "success": len(failed) == 0,
+            "filled": filled,
+            "failed": failed,
+            "submitted": submitted,
+            "duration_ms": round(duration_ms, 2),
+            "url": page.url,
+        }
 
     def fill_many(
         self,
@@ -246,69 +372,29 @@ class LiveBrowserSession:
         """
         if not fields:
             return {"success": False, "error": "No fields provided: pass {selector: value}."}
-        t0 = time.perf_counter()
-        filled: List[str] = []
-        failed: List[Dict[str, str]] = []
-        for selector, value in fields.items():
-            try:
-                kind = self.page.eval_on_selector(
-                    selector,
-                    "e => ({tag: e.tagName.toLowerCase(), type: (e.type || '').toLowerCase()})",
-                )
-                tag = (kind or {}).get("tag", "")
-                itype = (kind or {}).get("type", "")
-                if tag == "select":
-                    self.page.select_option(selector, str(value), timeout=5000)
-                elif itype in ("checkbox", "radio"):
-                    want = str(value).strip().lower() in ("1", "true", "yes", "on", "checked")
-                    if want:
-                        self.page.check(selector, timeout=5000)
-                    else:
-                        self.page.uncheck(selector, timeout=5000)
-                else:
-                    self.page.fill(selector, str(value), timeout=10000)
-                filled.append(selector)
-            except Exception as ex:
-                failed.append({"selector": selector, "error": str(ex)[:200]})
-        submitted = False
-        if submit and not failed:
-            try:
-                if submit_selector:
-                    self.page.click(submit_selector, timeout=5000)
-                else:
-                    clicked = self.page.eval_on_selector_all(
-                        "form button[type=submit], form input[type=submit], button[type=submit]",
-                        "els => { if (els.length) { els[0].click(); return true; } return false; }",
-                    )
-                    if not clicked:
-                        self.page.keyboard.press("Enter")
-                submitted = True
-            except Exception as ex:
-                failed.append({"selector": submit_selector or "<submit>", "error": str(ex)[:200]})
-        duration_ms = (time.perf_counter() - t0) * 1000.0
-        return {
-            "success": len(failed) == 0,
-            "filled": filled,
-            "failed": failed,
-            "submitted": submitted,
-            "duration_ms": round(duration_ms, 2),
-            "url": self.page.url,
-        }
+        self._require_page_on_owner()
+        return self._executor.run(self._fill_many_on_owner, fields, submit, submit_selector)
 
-    def click_selector(self, selector: str) -> Dict[str, Any]:
-        """Clicks a selector on the live page."""
+    def _click_selector_on_owner(self, selector: str) -> Dict[str, Any]:
+        page = self._require_page_on_owner()
         t0 = time.perf_counter()
-        self.page.click(selector, timeout=10000)
+        page.click(selector, timeout=10000)
         return {
             "success": True,
             "selector": selector,
             "duration_ms": round((time.perf_counter() - t0) * 1000.0, 2),
-            "url": self.page.url,
+            "url": page.url,
         }
+
+    def click_selector(self, selector: str) -> Dict[str, Any]:
+        """Clicks a selector on the live page."""
+        self._require_page_on_owner()
+        return self._executor.run(self._click_selector_on_owner, selector)
 
     def eval_js(self, script: str) -> Any:
         """Evaluates JavaScript in the live page context."""
-        return self.page.evaluate(script)
+        self._require_page_on_owner()
+        return self._executor.run(lambda: self._require_page_on_owner().evaluate(script))
 
 
 def fill_form(
@@ -387,9 +473,7 @@ def execute_browser_fill_action(act) -> dict:
             item["available_fields"] = snap.get("fields", [])
             item["url"] = snap.get("url", "")
             return item
-        res = sess.fill_many(
-            fields, submit=submit, submit_selector=act.get("submit_selector")
-        )
+        res = sess.fill_many(fields, submit=submit, submit_selector=act.get("submit_selector"))
         item["success"] = bool(res.get("success"))
         item["filled"] = res.get("filled", [])
         item["submitted"] = res.get("submitted", False)

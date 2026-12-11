@@ -57,7 +57,7 @@ export function App() {
       <Toaster
         position="bottom-right"
         toastOptions={{
-          className: "font-sans text-xs border border-[#dfe4eb] bg-white text-[#1a1a1c] shadow-lg rounded-xl py-2.5 px-3.5 flex items-center gap-2",
+          className: "font-sans text-xs border border-[#dfe4eb] bg-white text-[#1a1a1c] shadow-lg rounded-xl py-2.5 px-3.5 flex items-center gap-2 max-w-[calc(100vw-2rem)]",
         }}
       />
     </TooltipProvider>

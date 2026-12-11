@@ -3,7 +3,7 @@
   "name": "io.github.AIYantra/extra",
   "title": "EXTRA - Native Computer Use",
   "description": "Open-source Computer Use MCP server for Windows, macOS & Linux—225x cheaper than screenshot loops",
-  "version": "0.4.4",
+  "version": "0.4.5",
   "websiteUrl": "https://extra.yantraos.com/",
   "repository": {
     "url": "https://github.com/AIYantra/extra",
@@ -13,7 +13,7 @@
     {
       "registryType": "pypi",
       "identifier": "extra-desktop",
-      "version": "0.4.4",
+      "version": "0.4.5",
       "transport": {
         "type": "stdio"
       }
@@ -21,7 +21,7 @@
     {
       "registryType": "npm",
       "identifier": "@yantraos/extra-desktop",
-      "version": "0.4.4",
+      "version": "0.4.5",
       "transport": {
         "type": "stdio"
       }

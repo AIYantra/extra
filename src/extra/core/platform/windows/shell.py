@@ -5,16 +5,16 @@ for Windows 10/11, bypassing visual desktop searching.
 """
 
 from __future__ import annotations
-import sys
 
 import ctypes
-from ctypes import wintypes
 import json
 import os
-from pathlib import Path
 import shutil
 import subprocess
+import sys
 import time
+from ctypes import wintypes
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 try:
@@ -24,15 +24,15 @@ except ImportError:
 
 from extra.core.platform.base import AbstractShellLauncher, LaunchResult
 from extra.core.platform.windows.focus import (
-    find_window_by_title,
-    find_windows_by_process,
     force_activate_window,
-    get_foreground_window,
     list_windows,
 )
-from extra.core.platform.windows.geometry import attach_input_desktop, ensure_dpi_aware
+from extra.core.platform.windows.geometry import (
+    attach_input_desktop,
+    ensure_dpi_aware,
+)
 
-if sys.platform == 'win32' and hasattr(ctypes, 'windll'):
+if sys.platform == "win32" and hasattr(ctypes, "windll"):
     shell32 = ctypes.windll.shell32
     shell32.ShellExecuteW.argtypes = [
         wintypes.HWND,
@@ -174,7 +174,10 @@ def load_seed_registry() -> Dict[str, Dict[str, str]]:
         paths = [
             Path.home() / ".extra" / "knowledge_seeds.json",
             Path(__file__).resolve().parent.parent.parent / "core" / "scout" / "knowledge_seeds.json",
-            Path(__file__).resolve().parent.parent.parent.parent / "assets" / "scout" / "knowledge_seeds.json",
+            Path(__file__).resolve().parent.parent.parent.parent
+            / "assets"
+            / "scout"
+            / "knowledge_seeds.json",
         ]
         seeds = None
         for p in paths:
@@ -298,6 +301,7 @@ def resolve_executable(name: str, auto_register: bool = True) -> Optional[str]:
     # Universal Query 1: Windows App Paths Registry (HKLM & HKCU)
     try:
         import winreg
+
         sub_key = r"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths"
         for root in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
             try:
@@ -308,7 +312,12 @@ def resolve_executable(name: str, auto_register: bool = True) -> Optional[str]:
                             expanded = os.path.expandvars(val).strip('"')
                             if os.path.exists(expanded):
                                 if auto_register and clean_name not in APP_REGISTRY:
-                                    register_app(clean_name, target=expanded, proc=os.path.basename(expanded), app_type="exe")
+                                    register_app(
+                                        clean_name,
+                                        target=expanded,
+                                        proc=os.path.basename(expanded),
+                                        app_type="exe",
+                                    )
                                 return expanded
                     except Exception:
                         pass
@@ -319,6 +328,7 @@ def resolve_executable(name: str, auto_register: bool = True) -> Optional[str]:
 
     # Universal Query 2: Standard and vendor subdirectories via generic globs
     import glob
+
     base_dirs = [
         os.path.expandvars(rf"%ProgramFiles%\{target}\{target_exe}"),
         os.path.expandvars(rf"%ProgramFiles(x86)%\{target}\{target_exe}"),
@@ -331,7 +341,7 @@ def resolve_executable(name: str, auto_register: bool = True) -> Optional[str]:
             return cand
 
     # Universal Query 3: Generic 1-level and 2-level shallow vendor globs
-    clean_target = clean_name.rstrip(".exe")
+    clean_target = clean_name.removesuffix(".exe")
     for parent in [r"%ProgramFiles%", r"%ProgramFiles(x86)%", r"%LocalAppData%\Programs"]:
         b = os.path.expandvars(parent)
         if not os.path.isdir(b):
@@ -368,7 +378,9 @@ def _format_windows_cmdline_args(args: Optional[List[str]]) -> Tuple[List[str], 
             continue
         s = str(a).strip()
         # Handle accidental double-quoted strings like '"--profile-directory=Profile 3"'
-        if len(s) >= 2 and ((s.startswith('"') and s.endswith('"')) or (s.startswith("'") and s.endswith("'"))):
+        if len(s) >= 2 and (
+            (s.startswith('"') and s.endswith('"')) or (s.startswith("'") and s.endswith("'"))
+        ):
             inner = s[1:-1].strip()
             if inner.count('"') % 2 == 0:
                 s = inner
@@ -395,6 +407,7 @@ def launch_app(
     attach_input_desktop()
 
     t_start = time.perf_counter()
+
     clean_app = app_name.strip().lower()
     target = resolve_executable(clean_app)
 
@@ -408,10 +421,7 @@ def launch_app(
 
     target_exe = os.path.basename(target).lower() if target else ""
 
-    # Universal Headless Singleton Zombie Clearance:
-    # If processes exist for target executable but have ZERO visible windows,
-    # terminate them so ShellExecute/COM can spawn a fresh interactive GUI window.
-    # Console-hosted executables (powershell, cmd, pwsh) run inside WindowsTerminal in Win11 and must not be killed.
+    # Universal Headless Singleton Zombie Clearance
     CONSOLE_HOSTED_EXES = {"powershell.exe", "cmd.exe", "pwsh.exe", "wsl.exe", "conhost.exe"}
     if wait_for_window and target_exe and target_exe not in CONSOLE_HOSTED_EXES and psutil is not None:
         try:
@@ -428,7 +438,6 @@ def launch_app(
         except Exception:
             pass
 
-    # Record existing windows before launch
     existing_hwnds = {w.hwnd for w in list_windows(visible_only=False)}
 
     # Launch via ShellExecuteW
@@ -454,7 +463,8 @@ def launch_app(
             or (target_dir and os.path.exists(os.path.join(target_dir, "chrome_elf.dll")))
         )
         is_electron = bool(
-            target_dir and (
+            target_dir
+            and (
                 os.path.exists(os.path.join(target_dir, "LICENSE.electron.txt"))
                 or os.path.exists(os.path.join(target_dir, "resources", "app.asar"))
                 or os.path.exists(os.path.join(target_dir, "LICENSES.chromium.html"))
@@ -477,101 +487,112 @@ def launch_app(
         clean_args, params = _format_windows_cmdline_args(clean_args)
 
     should_maximize = maximize or (
-        (is_chromium or is_electron) and not any(f in (clean_args or []) for f in ("--window-size", "--window-position"))
+        (is_chromium or is_electron)
+        and not any(f in (clean_args or []) for f in ("--window-size", "--window-position"))
     )
 
-    # Check if isolated child session is active
-    mgr = None
-    try:
-        from extra.core.platform.windows.child_session import get_child_session_manager, SessionTier
-        mgr = get_child_session_manager()
-    except Exception:
-        pass
+    res = shell32.ShellExecuteW(
+        None,
+        "open",
+        target,
+        params,
+        target_dir if target_dir else None,
+        SW_SHOWNORMAL,
+    )
 
-    if mgr and mgr.is_active() and mgr.get_active_tier() == SessionTier.TIER_2_VIRTUAL_DESKTOP:
+    # ShellExecute returns > 32 on success
+    if res <= 32:
+        # Fallback to subprocess.Popen if ShellExecute returned error code
         try:
             cmd = [target] + clean_args
-            proc = mgr.launch_app(cmd, cwd=target_dir if target_dir else None)
+            proc = subprocess.Popen(cmd, shell=False)
             launched_pid = proc.pid
-            res = 42  # Synthetic success code > 32
         except Exception as e:
             return LaunchResult(
                 success=False,
                 app_name=app_name,
                 target_executed=target,
-                message=f"Failed to launch '{target}' in isolated desktop: {e}",
+                message=f"Failed to launch '{target}': {e}",
             )
     else:
-        res = shell32.ShellExecuteW(None, "open", target, params, target_dir if target_dir else None, SW_SHOWNORMAL)
-
-        # ShellExecute returns > 32 on success
-        if res <= 32:
-            # Fallback to subprocess.Popen if ShellExecute returned error code
-            try:
-                cmd = [target] + clean_args
-                proc = subprocess.Popen(cmd, shell=False)
-                launched_pid = proc.pid
-            except Exception as e:
-                return LaunchResult(
-                    success=False,
-                    app_name=app_name,
-                    target_executed=target,
-                    message=f"Failed to launch '{target}': {e}",
-                )
-        else:
-            launched_pid = None
+        launched_pid = None
 
     matched_hwnd: Optional[int] = None
     matched_title: Optional[str] = None
     matched_pid: Optional[int] = launched_pid
 
     if wait_for_window:
-        deadline = time.perf_counter() + timeout
+        # WindowsApps Store/UWP AppX execution aliases take 3-5s on cold broker activation
+        effective_timeout = (
+            max(float(timeout), 6.0) if "windowsapps" in (target or "").lower() else float(timeout)
+        )
+        deadline = time.perf_counter() + effective_timeout
         expected_proc = APP_REGISTRY.get(clean_app, {}).get("proc", "")
         EXCLUDED_SHELL_CLASSES = {
-            "progman", "workerw", "shell_traywnd", "shell_secondarytraywnd",
-            "windows.ui.core.corewindow", "dv2controlhost",
+            "progman",
+            "workerw",
+            "shell_traywnd",
+            "shell_secondarytraywnd",
+            "windows.ui.core.corewindow",
+            "dv2controlhost",
         }
         EXCLUDED_SHELL_TITLES = {"program manager", "", "taskbar", "start"}
+        EXTRA_INTERNAL_TITLE_PREFIXES = (
+            "extra_overlay",
+            "extra indicator",
+            "extra edge pulse",
+        )
 
         while time.perf_counter() < deadline:
             time.sleep(0.1)
             current_windows = list_windows(visible_only=True)
 
             for win in current_windows:
-                # Universal System Shell Filter: ignore desktop backdrops and taskbars
+                # Universal System Shell Filter: ignore desktop backdrops, taskbars, and Extra overlays
                 win_class = (getattr(win, "class_name", "") or "").lower()
                 win_title = (getattr(win, "title", "") or "").strip().lower()
                 if win_class in EXCLUDED_SHELL_CLASSES or win_title in EXCLUDED_SHELL_TITLES:
                     continue
+                if any(win_title.startswith(pfx) for pfx in EXTRA_INTERNAL_TITLE_PREFIXES):
+                    continue
+
+                is_new_hwnd = win.hwnd not in existing_hwnds
+                pid_match = bool(launched_pid and win.process_id == launched_pid)
+                is_uwp_host = bool(expected_proc and expected_proc.lower() == "applicationframehost.exe")
+                proc_matches = bool(expected_proc and win.process_name.lower() == expected_proc.lower())
+                title_matches = bool(
+                    clean_app in win_title
+                    or (clean_app in ("clock", "timer", "alarms", "stopwatch") and "clock" in win_title)
+                )
+                app_affinity = bool(
+                    pid_match
+                    or (proc_matches and (not is_uwp_host or title_matches))
+                    or (
+                        clean_app in ("powershell", "cmd", "terminal")
+                        and "terminal" in win.process_name.lower()
+                    )
+                    or (title_matches and win_title not in EXCLUDED_SHELL_TITLES)
+                )
 
                 # Prioritize newly created window handles
-                if win.hwnd not in existing_hwnds:
+                if is_new_hwnd or pid_match:
                     matched_hwnd = win.hwnd
                     matched_title = win.title
                     matched_pid = win.process_id
                     break
-                # Or matches process name (including WindowsTerminal hosting console apps in Win11)
-                is_uwp_host = bool(expected_proc and expected_proc.lower() == "applicationframehost.exe")
-                proc_matches = bool(expected_proc and win.process_name.lower() == expected_proc.lower())
-                title_matches = bool(clean_app in win_title or (clean_app in ("clock", "timer", "alarms", "stopwatch") and "clock" in win_title))
 
-                if (
-                    (proc_matches and (not is_uwp_host or title_matches))
-                    or (clean_app in ("powershell", "cmd", "terminal") and "terminal" in win.process_name.lower())
-                    or (title_matches and win_title not in EXCLUDED_SHELL_TITLES)
-                ):
+                if app_affinity:
                     matched_hwnd = win.hwnd
                     matched_title = win.title
                     matched_pid = win.process_id
                     break
 
             if matched_hwnd:
-                # Force activate the new window
                 force_activate_window(matched_hwnd)
                 if should_maximize:
                     try:
                         from extra.core.platform.windows.focus import snap_window
+
                         snap_window(matched_hwnd, "maximize")
                     except Exception:
                         pass
@@ -579,6 +600,11 @@ def launch_app(
 
     duration_ms = (time.perf_counter() - t_start) * 1000.0
     is_ok = (matched_hwnd is not None) if wait_for_window else True
+    fail_msg = (
+        f"Successfully launched '{app_name}' ({target}) in {duration_ms:.1f} ms."
+        if is_ok
+        else f"Launched '{app_name}' ({target}) but no window appeared within {timeout}s."
+    )
 
     return LaunchResult(
         success=is_ok,
@@ -588,12 +614,12 @@ def launch_app(
         window_title=matched_title,
         pid=matched_pid,
         duration_ms=round(duration_ms, 2),
-        message=f"Successfully launched '{app_name}' ({target}) in {duration_ms:.1f} ms." if is_ok else f"Launched '{app_name}' ({target}) but no window appeared within {timeout}s.",
+        message=fail_msg,
     )
 
 
 def open_uri(uri: str) -> bool:
-    """Opens any web URL, folder path, or Windows protocol scheme."""
+    """Opens any web URL, folder path, or Windows protocol scheme cleanly."""
     ensure_dpi_aware()
     attach_input_desktop()
     res = shell32.ShellExecuteW(None, "open", uri.strip(), None, None, SW_SHOWNORMAL)
@@ -647,4 +673,3 @@ class WindowsShellLauncher(AbstractShellLauncher):
 
     def load_user_registry(self, custom_path: Optional[Path] = None) -> Dict[str, Dict[str, str]]:
         return load_user_registry(custom_path=custom_path)
-

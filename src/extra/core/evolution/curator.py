@@ -4,13 +4,20 @@ Scans, audits, sanitizes, detects duplicate skills, and catalogs active skills.
 Automates healing of legacy unhardened evolved fast paths and mock skills across releases.
 """
 
+import logging
 import os
 import re
 import shutil
 import time
-import logging
 from pathlib import Path
-from typing import Dict, Any, List, Optional
+from typing import Any, Dict, List, Optional
+
+from extra.core.evolution.os_tags import (
+    get_current_os_family,
+    is_skill_compatible_with_os,
+    normalize_os_family,
+    parse_skill_frontmatter_text,
+)
 
 logger = logging.getLogger("extra.evolution.curator")
 
@@ -45,19 +52,10 @@ def get_default_skill_directories() -> List[Path]:
 
 
 def _parse_skill_frontmatter(file_path: Path) -> Dict[str, str]:
-    """Extracts YAML frontmatter name and description from a SKILL.md file."""
+    """Extracts YAML frontmatter fields from a SKILL.md file."""
     try:
         content = file_path.read_text(encoding="utf-8")
-        match = re.search(r"^---\s*\n(.*?)\n---\s*\n", content, re.DOTALL)
-        if not match:
-            return {}
-        fm_text = match.group(1)
-        res = {}
-        for line in fm_text.splitlines():
-            if ":" in line:
-                k, v = line.split(":", 1)
-                res[k.strip().lower()] = v.strip().strip('"\'')
-        return res
+        return parse_skill_frontmatter_text(content)
     except Exception:
         return {}
 
@@ -132,8 +130,7 @@ def sanitize_skill_library(
                 for item in list(base_dir.iterdir()):
                     item_low = item.name.lower()
                     if item.is_dir() and (
-                        item_low in mock_names
-                        or item_low.startswith(("extra-mock", "mock-", "mock_"))
+                        item_low in mock_names or item_low.startswith(("extra-mock", "mock-", "mock_"))
                     ):
                         try:
                             shutil.rmtree(item, ignore_errors=True)
@@ -163,7 +160,6 @@ def sanitize_skill_library(
             except Exception as e:
                 logger.warning("Failed to sanitize %s: %s", skill_md, e)
 
-
     return {
         "status": "success",
         "files_inspected": files_inspected,
@@ -191,25 +187,33 @@ def ensure_startup_migration() -> Dict[str, Any]:
             encoding="utf-8",
         )
         report["status"] = "migrated"
-        logger.info("Extra v0.3.0 startup migration completed: %s files cleaned.", report.get("files_cleaned", 0))
+        logger.info(
+            "Extra v0.3.0 startup migration completed: %s files cleaned.", report.get("files_cleaned", 0)
+        )
         return report
     except Exception as e:
         logger.warning("Startup migration notice: %s", e)
         return {"status": "error", "error": str(e)}
 
 
-def curate_skill_library(sanitize: bool = False) -> Dict[str, Any]:
+def curate_skill_library(
+    sanitize: bool = False,
+    os_filter: Optional[str] = None,
+    strict_os: bool = False,
+    target_dirs: Optional[List[Path]] = None,
+) -> Dict[str, Any]:
     """
     Curates and audits the skill libraries across workspace and global paths.
-    Validates frontmatter, tracks locations, and indexes all discovered playbooks.
-    Optionally sanitizes skills before cataloging.
+    Validates frontmatter, OS compatibility tags, tracks locations, and indexes discovered playbooks.
     """
     if sanitize:
-        sanitize_skill_library(strip_legacy_evolved=True, remove_mock_skills=True)
+        sanitize_skill_library(strip_legacy_evolved=True, remove_mock_skills=True, target_dirs=target_dirs)
 
-    search_dirs = get_default_skill_directories()
+    search_dirs = target_dirs if target_dirs is not None else get_default_skill_directories()
     catalog: Dict[str, Dict[str, Any]] = {}
     corrupted_count = 0
+    filtered_out_os_count = 0
+    active_os = os_filter or get_current_os_family()
 
     for base_dir in search_dirs:
         if not base_dir.exists():
@@ -220,6 +224,14 @@ def curate_skill_library(sanitize: bool = False) -> Dict[str, Any]:
             fm = _parse_skill_frontmatter(skill_md)
             skill_name = fm.get("name", folder_name)
             desc = fm.get("description", "No description provided.")
+            skill_os = normalize_os_family(fm.get("os_family"), default="cross_platform")
+            skill_version = fm.get("skill_version", "1")
+            updated_at = fm.get("updated_at", "")
+            compatible = is_skill_compatible_with_os(skill_os, target_os=active_os, strict_os=strict_os)
+
+            if os_filter and not compatible:
+                filtered_out_os_count += 1
+                continue
 
             if not fm.get("name") or not fm.get("description"):
                 corrupted_count += 1
@@ -228,6 +240,10 @@ def curate_skill_library(sanitize: bool = False) -> Dict[str, Any]:
                 catalog[skill_name] = {
                     "name": skill_name,
                     "description": desc,
+                    "os_family": skill_os,
+                    "os_compatible": compatible,
+                    "skill_version": skill_version,
+                    "updated_at": updated_at,
                     "locations": [str(skill_md)],
                     "is_valid": bool(fm.get("name") and fm.get("description")),
                 }
@@ -237,8 +253,10 @@ def curate_skill_library(sanitize: bool = False) -> Dict[str, Any]:
 
     return {
         "status": "healthy" if corrupted_count == 0 else "needs_attention",
+        "host_os": get_current_os_family(),
+        "os_filter": os_filter or "none",
         "total_unique_skills": len(catalog),
+        "filtered_out_os_count": filtered_out_os_count,
         "corrupted_count": corrupted_count,
         "skills": list(catalog.values()),
     }
-

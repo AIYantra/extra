@@ -129,17 +129,30 @@ export class LoopbackTelemetryClient {
     }
   }
 
+  private async fetchWithTokenRetry(
+    url: string,
+    init: RequestInit,
+    customHeaders: Record<string, string> = {}
+  ): Promise<Response> {
+    const headers = await this.authHeaders(customHeaders);
+    let res = await fetch(url, { ...init, headers });
+    if (res.status === 401) {
+      this.sessionToken = null;
+      const freshHeaders = await this.authHeaders(customHeaders);
+      res = await fetch(url, { ...init, headers: freshHeaders });
+    }
+    return res;
+  }
+
   async fetchTelemetry(timeoutMs: number = 1500): Promise<LiveTelemetryResponse | null> {
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
 
     try {
-      const headers = await this.authHeaders();
-      const res = await fetch(`${this.baseUrl}/telemetry`, {
-        method: "GET",
-        headers,
-        signal: controller.signal,
-      });
+      const res = await this.fetchWithTokenRetry(
+        `${this.baseUrl}/telemetry`,
+        { method: "GET", signal: controller.signal }
+      );
       clearTimeout(timer);
       if (res.ok) {
         return (await res.json()) as LiveTelemetryResponse;
@@ -167,6 +180,15 @@ export class LoopbackTelemetryClient {
   async fetchLineage(): Promise<LineageDeliverable[]> {
     try {
       const headers = await this.authHeaders();
+      try {
+        const localRes = await fetch("/api/extra/lineage", { method: "GET", headers });
+        const ct = localRes.headers.get("content-type") || "";
+        if (localRes.ok && ct.includes("application/json")) {
+          return (await localRes.json()) as LineageDeliverable[];
+        }
+      } catch {
+        // Ignore and fall back to MCP loopback server
+      }
       const res = await fetch(`${this.baseUrl}/api/lineage`, { method: "GET", headers });
       if (res.ok) {
         return (await res.json()) as LineageDeliverable[];
@@ -180,6 +202,18 @@ export class LoopbackTelemetryClient {
   async revealFile(path: string): Promise<boolean> {
     try {
       const headers = await this.authHeaders({ "Content-Type": "application/json" });
+      try {
+        const localRes = await fetch("/api/extra/reveal", {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ path }),
+        });
+        if (localRes.ok) {
+          return true;
+        }
+      } catch {
+        // Ignore and fall back to MCP loopback server
+      }
       const res = await fetch(`${this.baseUrl}/api/reveal`, {
         method: "POST",
         headers,
@@ -246,12 +280,11 @@ export class LoopbackTelemetryClient {
 
   async setSpeedMode(mode: "turbo" | "balanced" | "smart"): Promise<boolean> {
     try {
-      const headers = await this.authHeaders({ "Content-Type": "application/json" });
-      const res = await fetch(`${this.baseUrl}/api/speed-mode`, {
-        method: "POST",
-        headers,
-        body: JSON.stringify({ mode }),
-      });
+      const res = await this.fetchWithTokenRetry(
+        `${this.baseUrl}/api/speed-mode`,
+        { method: "POST", body: JSON.stringify({ mode }) },
+        { "Content-Type": "application/json" }
+      );
       return res.ok;
     } catch {
       return false;
@@ -260,11 +293,11 @@ export class LoopbackTelemetryClient {
 
   async sendPanicStop(): Promise<boolean> {
     try {
-      const headers = await this.authHeaders({ "Content-Type": "application/json" });
-      const res = await fetch(`${this.baseUrl}/api/panic-stop`, {
-        method: "POST",
-        headers,
-      });
+      const res = await this.fetchWithTokenRetry(
+        `${this.baseUrl}/api/panic-stop`,
+        { method: "POST" },
+        { "Content-Type": "application/json" }
+      );
       return res.ok;
     } catch {
       return false;
@@ -273,11 +306,11 @@ export class LoopbackTelemetryClient {
 
   async sendResume(): Promise<boolean> {
     try {
-      const headers = await this.authHeaders({ "Content-Type": "application/json" });
-      const res = await fetch(`${this.baseUrl}/api/resume`, {
-        method: "POST",
-        headers,
-      });
+      const res = await this.fetchWithTokenRetry(
+        `${this.baseUrl}/api/resume`,
+        { method: "POST" },
+        { "Content-Type": "application/json" }
+      );
       return res.ok;
     } catch {
       return false;

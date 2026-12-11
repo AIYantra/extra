@@ -1,6 +1,6 @@
 """
 Unit Tests for Project SOUL — Phase 5: Self-Evolution & Memory Distillation
-Validates trajectory mining, KùzuDB decision logging, sub-2ms prior recall,
+Validates trajectory mining, Hybrid SQLite decision logging, sub-2ms prior recall,
 and skill crystallization of SOUL fast paths.
 """
 
@@ -9,46 +9,41 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from extra.core.evolution.crystallizer import crystallize_soul_fastpath
-from extra.core.memory.db import close_memory_db, get_memory_connection, get_memory_db
 from extra.core.memory.ingest import (
     TaskMemoryRecorder,
     finish_memory_recording,
-    get_active_recorder,
-    record_action_soul_decision,
     start_memory_recording,
 )
-from extra.core.memory.recall import recall_memory, recall_soul_decision
-from extra.core.soul.decider import SoulDecider, get_soul_decider
-from extra.core.soul.schemas import DecisionType
+from extra.core.memory.recall import (
+    clear_soul_decision_cache,
+    recall_soul_decision,
+)
+from extra.core.memory.sqlite_store import close_sqlite_connections, get_sqlite_connection
+from extra.core.soul.decider import SoulDecider
 
 
 class TestSoulEvolution(unittest.TestCase):
     """Test suite for SOUL memory ingestion, recall, and evolution."""
 
-    @classmethod
-    def setUpClass(cls):
-        try:
-            import kuzu
-        except ImportError:
-            raise unittest.SkipTest('kuzu not installed')
-
-    @classmethod
-    def setUpClass(cls):
-        try:
-            import kuzu
-        except ImportError:
-            raise unittest.SkipTest('kuzu not installed')
-
     def setUp(self):
         self.tmp_dir = tempfile.mkdtemp()
-        self.db_path = Path(self.tmp_dir) / "test_soul_graph.kuzu"
-        close_memory_db()
-        self.db = get_memory_db(self.db_path)
+        self.db_path = Path(self.tmp_dir) / "test_soul_memory.sqlite3"
+        close_sqlite_connections()
+        clear_soul_decision_cache()
+        self._path_patch = patch(
+            "extra.core.memory.sqlite_store.get_default_sqlite_path",
+            return_value=self.db_path,
+        )
+        self._path_patch.start()
+        get_sqlite_connection(self.db_path)
 
     def tearDown(self):
-        close_memory_db()
+        self._path_patch.stop()
+        clear_soul_decision_cache()
+        close_sqlite_connections(self.db_path)
         shutil.rmtree(self.tmp_dir, ignore_errors=True)
 
     def test_recorder_captures_soul_decision(self):
@@ -72,8 +67,8 @@ class TestSoulEvolution(unittest.TestCase):
         self.assertAlmostEqual(dec["latency_ms"], 0.35)
 
     def test_commit_soul_decisions_to_kuzudb(self):
-        """Verifies SOUL decisions are committed to KùzuDB and linked to Task."""
-        rec = TaskMemoryRecorder(task_name="SOUL Commit Task", goal="Test Kùzu DB linking")
+        """Verifies SOUL decisions are committed to Hybrid SQLite memory and linked to Task."""
+        rec = TaskMemoryRecorder(task_name="SOUL Commit Task", goal="Test Hybrid SQLite linking")
         rec.record_soul_decision(
             decision_type="boolean",
             condition="Is error popup open?",
@@ -91,23 +86,22 @@ class TestSoulEvolution(unittest.TestCase):
             context_summary="User asked for PNG image",
         )
 
-        success = rec.commit_to_db(summary="Successfully executed SOUL task", success=True, custom_db_path=self.db_path)
+        success = rec.commit_to_db(
+            summary="Successfully executed SOUL task", success=True, custom_db_path=self.db_path
+        )
         self.assertTrue(success)
 
-        # Query via Cypher to verify nodes and relationships
-        conn = get_memory_connection(self.db_path)
-        res = conn.execute(
+        # Query Hybrid SQLite to verify persisted linked SoulDecisions
+        conn = get_sqlite_connection(self.db_path)
+        rows = conn.execute(
             """
-            MATCH (t:Task {id: $task_id})-[:DECIDED]->(d:SoulDecision)
-            RETURN d.decision_type, d.condition, d.result, d.confidence
-            ORDER BY d.decision_type ASC
+            SELECT decision_type, condition, result, confidence
+            FROM soul_decisions
+            WHERE task_id = ?
+            ORDER BY decision_type ASC
             """,
-            {"task_id": rec.task_id},
-        )
-
-        rows = []
-        while res.has_next():
-            rows.append(res.get_next())
+            (rec.task_id,),
+        ).fetchall()
 
         self.assertEqual(len(rows), 2)
         # Verify boolean decision
@@ -120,7 +114,7 @@ class TestSoulEvolution(unittest.TestCase):
         self.assertEqual(rows[1][2], "PNG")
 
     def test_recall_soul_decision_exact_match(self):
-        """Verifies sub-2ms recall of past SOUL decisions from KùzuDB."""
+        """Verifies sub-2ms recall of past SOUL decisions from Hybrid SQLite memory."""
         rec = TaskMemoryRecorder(task_name="Prior Decision Task")
         rec.record_soul_decision(
             decision_type="boolean",

@@ -21,6 +21,7 @@ import { APP_VERSION_LABEL } from "../../utils/appMeta";
 import { soundEngine } from "../../utils/sound";
 import { Switch } from "../ui/switch";
 import { UPDATE_RELEASES_URL } from "../../services/updateService";
+import { TOTAL_NATIVE_TOOLS } from "./McpToolsView";
 
 interface SoftwareUpdateCardProps {
   onNavigateTab?: (tab: string) => void;
@@ -441,7 +442,7 @@ export function SoftwareUpdateCard({ onNavigateTab, compact = false }: SoftwareU
 
             <div className="flex items-center gap-2">
               <span className="text-[11px] text-[#525866] dark:text-[#9ea4b0]">
-                All 38 MCP tools & sensory telemetry verified
+                All {TOTAL_NATIVE_TOOLS} MCP tools &amp; sensory telemetry verified
               </span>
             </div>
           </div>

@@ -92,6 +92,7 @@ class UIElement:
     is_password: bool = False
     raw_element: Any = None
     source: str = "uia"
+    has_focus: bool = False
 
     @property
     def width(self) -> int:
@@ -114,6 +115,7 @@ class UIElement:
             "is_enabled": self.is_enabled,
             "is_offscreen": self.is_offscreen,
             "is_password": self.is_password,
+            "has_focus": self.has_focus,
             "source": self.source,
         }
 

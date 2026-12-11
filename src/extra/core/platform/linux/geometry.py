@@ -6,9 +6,7 @@ and normalized [0, 1000] bounding-box mathematics across Wayland and X11.
 
 from __future__ import annotations
 
-import ctypes
 import logging
-import os
 import re
 import shutil
 import subprocess
@@ -18,13 +16,13 @@ from typing import List, Optional, Tuple, Union
 from extra.core.platform.base import (
     AbstractGeometry,
     MonitorInfo,
-    get_bbox_center,
+    get_bbox_center,  # noqa: F401 (re-exported by linux/__init__.py)
 )
 
 logger = logging.getLogger("extra.geometry.linux")
 
 _cached_monitors: Optional[List[MonitorInfo]] = None
-_software_cursor_pos: Tuple[int, int] = (0, 0)
+_software_cursor_pos: Tuple[int, int] = (960, 540)
 
 
 def ensure_dpi_aware() -> bool:
@@ -41,6 +39,7 @@ def _discover_screens_via_qt() -> Optional[List[MonitorInfo]]:
     """Attempts to discover monitors using PySide6 QtGui QGuiApplication."""
     try:
         from PySide6.QtGui import QGuiApplication
+
         app = QGuiApplication.instance()
         if app is None:
             # Avoid creating GUI loop if not running; headless QGuiApplication is lightweight
@@ -61,7 +60,7 @@ def _discover_screens_via_qt() -> Optional[List[MonitorInfo]]:
             height = int(geo.height() * dpr)
             right = left + width
             bottom = top + height
-            is_primary = (s == QGuiApplication.primaryScreen())
+            is_primary = s == QGuiApplication.primaryScreen()
 
             dpi = int(s.logicalDotsPerInch() * dpr) if hasattr(s, "logicalDotsPerInch") else 96
 
@@ -201,9 +200,7 @@ def get_cursor_position() -> Tuple[int, int]:
     # 1. Try xdotool
     if shutil.which("xdotool"):
         try:
-            out = subprocess.check_output(
-                ["xdotool", "getmouselocation", "--shell"], text=True, timeout=0.2
-            )
+            out = subprocess.check_output(["xdotool", "getmouselocation", "--shell"], text=True, timeout=0.2)
             data = {}
             for line in out.splitlines():
                 if "=" in line:
@@ -217,6 +214,7 @@ def get_cursor_position() -> Tuple[int, int]:
     # 2. Try PySide6 QCursor
     try:
         from PySide6.QtGui import QCursor
+
         pos = QCursor.pos()
         if pos is not None:
             return (int(pos.x()), int(pos.y()))
@@ -232,9 +230,7 @@ def set_tracked_cursor_position(x: int, y: int) -> None:
     _software_cursor_pos = (x, y)
 
 
-def normalize_coordinates(
-    phys_x: int, phys_y: int, monitor_index: int = 0
-) -> Tuple[int, int]:
+def normalize_coordinates(phys_x: int, phys_y: int, monitor_index: int = 0) -> Tuple[int, int]:
     """
     Maps physical display coordinates (pixels) into normalized [0, 1000] scale.
     """
@@ -268,9 +264,7 @@ def denormalize_coordinates(
     return clamp_coordinates(phys_x, phys_y, monitor_index)
 
 
-def normalize_bbox(
-    rect: Tuple[int, int, int, int], monitor_index: int = 0
-) -> Tuple[int, int, int, int]:
+def normalize_bbox(rect: Tuple[int, int, int, int], monitor_index: int = 0) -> Tuple[int, int, int, int]:
     """Normalizes physical pixel rectangle (left, top, right, bottom) to [0, 1000]."""
     x1, y1 = normalize_coordinates(rect[0], rect[1], monitor_index)
     x2, y2 = normalize_coordinates(rect[2], rect[3], monitor_index)
@@ -287,9 +281,7 @@ def denormalize_bbox(
     return (x1, y1, x2, y2)
 
 
-def clamp_coordinates(
-    phys_x: int, phys_y: int, monitor_index: int = 0
-) -> Tuple[int, int]:
+def clamp_coordinates(phys_x: int, phys_y: int, monitor_index: int = 0) -> Tuple[int, int]:
     """Clamps physical coordinates to stay within target display boundaries."""
     monitors = get_monitors_info()
     mon = monitors[monitor_index] if 0 <= monitor_index < len(monitors) else monitors[0]
@@ -320,9 +312,7 @@ class LinuxGeometry(AbstractGeometry):
     def get_cursor_position(self) -> Tuple[int, int]:
         return get_cursor_position()
 
-    def normalize_coordinates(
-        self, phys_x: int, phys_y: int, monitor_index: int = 0
-    ) -> Tuple[int, int]:
+    def normalize_coordinates(self, phys_x: int, phys_y: int, monitor_index: int = 0) -> Tuple[int, int]:
         return normalize_coordinates(phys_x, phys_y, monitor_index=monitor_index)
 
     def denormalize_coordinates(
@@ -342,9 +332,7 @@ class LinuxGeometry(AbstractGeometry):
     ) -> Tuple[int, int, int, int]:
         return denormalize_bbox(bbox, monitor_index=monitor_index)
 
-    def clamp_coordinates(
-        self, phys_x: int, phys_y: int, monitor_index: int = 0
-    ) -> Tuple[int, int]:
+    def clamp_coordinates(self, phys_x: int, phys_y: int, monitor_index: int = 0) -> Tuple[int, int]:
         return clamp_coordinates(phys_x, phys_y, monitor_index=monitor_index)
 
 

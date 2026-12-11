@@ -103,7 +103,7 @@ Pops out into a freestanding window for deep monitoring and audit reviews.
 1. **Active Pilot Breathing Pulse:**
    When an AI assistant is injecting commands, the status pill pulses gently (`animate-pulse`) in electric emerald (`#10B981`) with a subtle radial glow.
 2. **Panic Switch Feedback:**
-   Hovering over the Panic Button scales it up by 2% (`scale-102`). Clicking triggers a crisp haptic sound effect and instantaneously converts the window border to crimson.
+   Hovering over the Panic Button crisply darkens the border and background (`hover:bg-red-600`, zero layout-shifting scale transforms). Clicking triggers a crisp haptic sound effect and instantaneously converts the window border to crimson.
 3. **Counter Rollup (NumberFlow):**
    When Extra saves vision tokens or completes a mission, the metric counter rolls smoothly using Spring physics (`@number-flow/react`).
 4. **Audit Stream Highlight:**

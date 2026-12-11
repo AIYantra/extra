@@ -17,6 +17,7 @@ import { ExtraAvatar } from "../ExtraAvatar";
 import { Tooltip, TooltipTrigger, TooltipContent } from "@/components/ui/tooltip";
 import { useAuthStore } from "../../store/useAuthStore";
 import { extraDataService, type OperatorInfo } from "../../services/extraDataService";
+import { TOTAL_NATIVE_TOOLS } from "./McpToolsView";
 import { soundEngine } from "../../utils/sound";
 
 interface DashboardSidebarProps {
@@ -46,8 +47,8 @@ export function DashboardSidebar({
 
   const navItems: NavItem[] = [
     { id: "overview", label: "Dashboard", icon: LayoutDashboard },
-    { id: "tools", label: "Tools & Skills", icon: Wrench, badge: "43" },
-    { id: "memory", label: "Memory Graph", icon: Network, badge: "Kùzu" },
+    { id: "tools", label: "Tools & Skills", icon: Wrench, badge: String(TOTAL_NATIVE_TOOLS) },
+    { id: "memory", label: "Memory Graph", icon: Network, badge: "SQLite" },
     { id: "sessions", label: "History", icon: FileCheck2 },
     { id: "integrations", label: "Integrations", icon: Cable },
     { id: "settings", label: "Settings & Health", icon: Settings },
@@ -108,7 +109,9 @@ export function DashboardSidebar({
           </div>
 
           <button
+            type="button"
             onClick={onToggleCollapsed}
+            aria-label={collapsed ? "Expand sidebar" : "Collapse sidebar"}
             className="size-7 rounded-md text-[#868c98] hover:text-[#1a1a1c] hover:bg-[#f8f9fb] flex items-center justify-center transition-colors duration-150 cursor-pointer"
             title={collapsed ? "Expand sidebar" : "Collapse sidebar"}
           >
@@ -125,6 +128,10 @@ export function DashboardSidebar({
             const btn = (
               <button
                 key={item.id}
+                type="button"
+                aria-label={item.label}
+                aria-current={isActive ? "page" : undefined}
+                title={collapsed ? item.label : undefined}
                 onClick={() => handleNavClick(item.id)}
                 className={`w-full flex items-center gap-3 px-3.5 py-2.5 rounded-2xl text-xs font-semibold transition-all duration-150 cursor-pointer ${
                   isActive
@@ -180,6 +187,8 @@ export function DashboardSidebar({
       {/* Bottom Profile Footer Card */}
       <div className="p-3 border-t border-[#dfe4eb] shrink-0">
         <button
+          type="button"
+          aria-label={user ? "View Profile" : "Account & Auth Settings"}
           onClick={() => {
             soundEngine.playTick();
             if (user) {

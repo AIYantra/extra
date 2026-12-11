@@ -4,7 +4,7 @@
 
 ## Core Capabilities & Architecture
 - **Official Cloud MCP Relay**: Connects web-based AI assistants (ChatGPT Web `chatgpt.com`, Claude on web, Google Gemini) to physical workstations via encrypted WebSockets (`extra connect --qr` 10-second QR pairing or `extra connect --key <setup_key>`) with RFC 8414 & OpenID Connect auto-discovery (`/.well-known/oauth-authorization-server`).
-- **43 Native MCP Tools + 13-Tool Progressive Core (`--profile core`)**: Default MCP startup exposes 13 essentials (~70% lower Turn-1 schema cost) while dynamically discovering and calling all 43 tools across browser, creative, automation, and verification profiles via `extra_tool_search` and `extra_call_tool`.
+- **45 Native MCP Tools + 13-Tool Progressive Core (`--profile core`)**: Default MCP startup exposes 13 essentials (~70% lower Turn-1 schema cost) while dynamically discovering and calling all 45 tools across browser, creative, automation, and verification profiles via `extra_tool_search` and `extra_call_tool`.
 - **On-Device Privacy Shield, Action Firewall & Verified Receipts**: Automatically masks `IsPassword`/`AXSecureTextField` fields, sensitive windows, secrets/cards/OTPs, enforces process/domain/foreground guardrails with 1-click snapshot rollback (`extra rollback`), holds OS sleep lock cleanly (`wakepy`), and emits SHA-256 chained execution receipts.
 - **Tri-Platform Native Engines**:
   - **Linux (Wayland & X11)**: Pure-Python Session D-Bus AT-SPI2 accessibility introspection (`org.a11y.Bus`) with `/dev/uinput` kernel-level hardware keystroke and mouse dispatch.

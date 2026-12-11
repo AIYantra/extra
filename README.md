@@ -35,7 +35,7 @@
 
 ## What is Extra and Why Does It Exist?
 
-Extra (`v0.4.4`) is an open-source Computer Use protocol and Model Context Protocol (MCP) server developed by [yantraOS](https://yantraos.com). It connects **ChatGPT (`chatgpt.com`), Claude Desktop/Code, Cursor, Windsurf, and Gemini** directly to physical Windows, macOS, and Linux desktops. Extra replaces slow, costly screenshot loops with Dual-Plane OS accessibility trees, progressive 13-tool MCP disclosure, and sub-3ms GPU frame streaming—cutting workflow token costs by **up to 225×** (`$0.04` vs. `$9.00`) with zero Docker or `$200/mo` cloud VM fees.
+Extra (`v0.4.5`) is an open-source Computer Use protocol and Model Context Protocol (MCP) server developed by [yantraOS](https://yantraos.com). It connects **ChatGPT (`chatgpt.com`), Claude Desktop/Code, Cursor, Windsurf, and Gemini** directly to physical Windows, macOS, and Linux desktops. Extra replaces slow, costly screenshot loops with Dual-Plane OS accessibility trees, progressive 13-tool MCP disclosure, and sub-3ms GPU frame streaming—cutting workflow token costs by **up to 225×** (`$0.04` vs. `$9.00`) with zero Docker or `$200/mo` cloud VM fees.
 
 Today's AI assistants can write brilliant essays and code, but native "computer use" APIs either lock you into a `$200/mo` cloud browser (ChatGPT Operator) or burn 1,500–3,000 image tokens per click inside Linux Docker containers (Claude Computer Use).
 
@@ -44,7 +44,7 @@ Today's AI assistants can write brilliant essays and code, but native "computer 
 * **225× Lower Token Costs:** Extracts compact `distilled_ui` accessibility trees (~420 tokens per 10-step workflow vs. 6,400+ tokens in vision loops).
 * **Works With Any Model:** Plugs into ChatGPT Web (`https://extra.yantraos.com/mcp`), Claude Desktop, Claude Code, Cursor, Windsurf, Antigravity, and local Ollama models.
 * **No Docker, No Cloud VMs, No $200/mo Lock-In:** Runs bare-metal on your real desktop software, spreadsheets, terminals, and browsers.
-* **Progressive Tool Disclosure (`--profile core`):** Default MCP startup exposes **13 essential tools** (~70% lower Turn-1 schema overhead) while dynamically discovering and activating all **43 native tools** on demand via `extra_tool_search` and `extra_call_tool`.
+* **Progressive Tool Disclosure (`--profile core`):** Default MCP startup exposes **13 essential tools** (~70% lower Turn-1 schema overhead) while dynamically discovering and activating all **45 native tools** on demand via `extra_tool_search` and `extra_call_tool`.
 * **100% Open Source (MIT) & Defense-in-Depth Security:** Zero cloud screen recording, 3-tier On-Device Privacy Shield (`IsPassword`/`AXSecureTextField`/OCR masking), Local Action Firewall + 1-click workspace snapshot rollback (`extra rollback`), Unattended Wake Guard (`wakepy`), SHA-256 chained execution receipts, and 10-second RFC 8628 QR pairing (`extra connect --qr`).
 
 ---
@@ -206,7 +206,7 @@ Extra is engineered from the ground up for speed, reliability, and token efficie
 
 ## 📊 Performance & Cost Comparison (2026 Benchmarks)
 
-| Metric / Capability | PyAutoGUI Scripts | Claude Computer Use / Vision Loops | ChatGPT Operator (`$200/mo`) | **Extra MCP (`v0.4.4`)** |
+| Metric / Capability | PyAutoGUI Scripts | Claude Computer Use / Vision Loops | ChatGPT Operator (`$200/mo`) | **Extra MCP (`v0.4.5`)** |
 | :--- | :--- | :--- | :--- | :--- |
 | **Screen Grab Speed** | 150 – 300 ms | 1,200 ms+ (encode + upload) | 145 ms+ cloud VNC | **2.8 ms (DirectX DXGI / Metal)** |
 | **10-Step Token Footprint** | High (full screenshot) | 6,400+ tokens + history bloat | Fixed `$200/mo` tier | **~420 tokens (`distilled_ui`)** |
@@ -219,9 +219,9 @@ Extra is engineered from the ground up for speed, reliability, and token efficie
 
 ---
 
-## 🛠️ Included Tools (MCP Suite — 43 Native Tools · 13-Tool Default Core)
+## 🛠️ Included Tools (MCP Suite — 45 Native Tools · 13-Tool Default Core)
 
-Extra exposes **43 native tools** across 5 domain profiles (`core`, `browser`, `creative`, `automation`, `verification`) plus progressive discovery meta-tools (`extra_tool_search`, `extra_call_tool`). By default (`--profile core`), MCP sessions load **13 essentials** to keep agent context lean; pass `--profile full` or discover hidden tools on demand. Key tools include:
+Extra exposes **45 native tools** across 5 domain profiles (`core`, `browser`, `creative`, `automation`, `verification`) plus progressive discovery meta-tools (`extra_tool_search`, `extra_call_tool`). By default (`--profile core`), MCP sessions load **13 essentials** to keep agent context lean; pass `--profile full` or discover hidden tools on demand. Key tools include:
 
 | Tool Name | What It Does |
 | :--- | :--- |
@@ -283,13 +283,13 @@ extra/
 │   ├── fs.py               # CFA-compliant batch filesystem engine
 │   └── web/                # Synthesized Web-to-API fast-paths
 ├── mcp/                    # Model Context Protocol
-│   └── server.py           # Standard JSON-RPC stdio/SSE server (43 native tools across 5 profiles)
+│   └── server.py           # Standard JSON-RPC stdio/SSE server (45 native tools across 5 profiles)
 ├── tests/                  # Full unit, integration, and protocol test suites
 ├── cli.py                  # CLI runner (extra doctor, connect --qr, rollback, run, serve --profile, stats)
 ├── install.ps1             # 1-line PowerShell installer (Windows)
 ├── install.sh              # 1-line bash installer (macOS & Linux)
-├── pyproject.toml          # PyPI package manifest (extra-desktop v0.4.4)
-├── package.json            # npm package manifest (@yantraos/extra-desktop v0.4.4)
+├── pyproject.toml          # PyPI package manifest (extra-desktop v0.4.5)
+├── package.json            # npm package manifest (@yantraos/extra-desktop v0.4.5)
 ├── server.json             # Official MCP registry manifest
 ├── glama.json              # Glama MCP ecosystem manifest
 ├── smithery.yaml           # Smithery 1-click deployment manifest

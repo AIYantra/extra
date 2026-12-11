@@ -23,7 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 try:
     from extra import __version__
 except Exception:
-    __version__ = "0.4.4"
+    __version__ = "0.4.5"
 
 from extra.core.capture import capture_screen
 from extra.core.focus import (
@@ -385,24 +385,21 @@ def cmd_doctor(args: Optional[argparse.Namespace] = None) -> int:
         # Windows Desktop Isolation
         print("\n[Windows Desktop Isolation]")
         try:
-            from extra.core.platform.windows.child_session import (
-                SessionTier,
-                detect_child_session_capabilities,
-            )
+            from extra.core.platform.windows.child_session import detect_child_session_capabilities
 
             caps = detect_child_session_capabilities()
-            if caps.recommended_tier == SessionTier.TIER_1_NATIVE_CHILD_SESSION:
-                tier_str = "Tier 1 (Native Child Session)"
-            elif caps.recommended_tier == SessionTier.TIER_2_VIRTUAL_DESKTOP:
-                tier_str = "Tier 2 (Win32 Isolated Virtual Desktop)"
-            else:
-                tier_str = "Tier 3 (Plane 2 Fast-Path)"
-            print(f"  Recommended Tier: {tier_str}")
+            tier_labels = {
+                "native_child_session": "Tier 1 (Native Win32 WTS Child Session)",
+                "virtual_desktop": "Tier 2 (Isolated Win32 VirtualDesktop)",
+                "plane_2_fastpath": "Tier 3 (Plane 2 CLI Fast-Path)",
+            }
+            tier_str = tier_labels.get(caps.recommended_tier.value, caps.recommended_tier.value)
+            print(f"  Recommended Tier:       {tier_str}")
             print(
-                f"  Virtual Desktop:  {'[OK] Available (Confined background execution)' if caps.can_virtual_desktop else '[WARN] Unavailable'}"
+                f"  Native Child WTS:       {'[OK] Available' if caps.can_native_child_session else '[NOTICE] ' + caps.metadata.get('wts_reason', 'Requires Admin elevation')}"
             )
             print(
-                f"  Native Child WTS: {'[OK] Available' if caps.can_native_child_session else '[NOTICE] ' + caps.metadata.get('wts_reason', 'Requires Admin elevation')}"
+                f"  VirtualDesktop API:     {'[OK] Available' if caps.can_virtual_desktop else '[WARN] Unavailable'}"
             )
         except Exception as ex:
             print(f"  Desktop Isolation: Notice ({ex})")
@@ -555,16 +552,21 @@ def cmd_doctor(args: Optional[argparse.Namespace] = None) -> int:
             print("  ONNX Runtime:       [WARN] onnxruntime not installed.")
 
         try:
-            from extra.core.memory.db import get_memory_connection
+            from extra.core.memory.migrate import inspect_kuzu_migration_status
+            from extra.core.memory.sqlite_store import sqlite_get_memory_stats
 
-            conn = get_memory_connection()
-            tasks_count = conn.execute("MATCH (t:Task) RETURN count(t)").get_next()[0]
-            decisions_count = conn.execute("MATCH (d:SoulDecision) RETURN count(d)").get_next()[0]
+            mstats = sqlite_get_memory_stats()
+            mig = inspect_kuzu_migration_status()
             print(
-                f"  KuzuDB Memory:      [OK] Connected ({tasks_count} tasks, {decisions_count} decisions in graph.kuzu)"
+                f"  Hybrid SQLite Mem:  [OK] {mstats['vector_backend']} + FTS5 "
+                f"({mstats['tasks']} tasks, {mstats['decisions']} decisions, {mstats['quirks']} quirks)"
             )
-        except Exception as kuzu_ex:
-            print(f"  KuzuDB Memory:      [INFO] Not initialized or notice: {kuzu_ex}")
+            if mig.get("needs_migration"):
+                print(
+                    f"  Legacy Kuzu Graph:  [INFO] Unmigrated graph.kuzu detected ({mig['kuzu_size_bytes']} bytes). Run 'extra memory migrate-kuzu'."
+                )
+        except Exception as mem_ex:
+            print(f"  Hybrid SQLite Mem:  [INFO] Not initialized or notice: {mem_ex}")
     except Exception as e:
         print(f"  [WARN] SOUL perception & memory notice: {e}")
 
@@ -898,6 +900,389 @@ def cmd_rollback(args: argparse.Namespace) -> int:
         f"(restored={res['restored_count']}, removed={res['removed_count']}, dir={res['base_dir']})"
     )
     return 0
+
+
+def cmd_memory(args: argparse.Namespace) -> int:
+    """Inspects Hybrid SQLite Memory status or migrates legacy graph.kuzu."""
+    from extra.core.memory.migrate import inspect_kuzu_migration_status, migrate_kuzu_to_sqlite
+
+    use_json = bool(getattr(args, "json", False))
+    action = getattr(args, "action", "status") or "status"
+
+    if action == "status":
+        status = inspect_kuzu_migration_status()
+        if use_json:
+            print(json.dumps(status, indent=2))
+            return 0
+        stats = status["sqlite_stats"]
+        print("\nExtra Hybrid SQLite Memory Status:")
+        print(f"  SQLite DB:       {status['sqlite_path']}")
+        print(
+            f"  Vector Backend:  {stats['vector_backend']} (FTS5={'on' if stats['fts5_enabled'] else 'off'})"
+        )
+        print(
+            f"  Entities:        tasks={stats['tasks']}, apps={stats['apps']}, "
+            f"quirks={stats['quirks']}, decisions={stats['decisions']}, sessions={stats['sessions']}"
+        )
+        print(
+            f"  Legacy KuzuDB:   {'present' if status['kuzu_exists'] else 'none'} (migrated={status['migrated']})"
+        )
+        if status.get("needs_migration"):
+            print("\nRun 'extra memory migrate-kuzu' to migrate legacy graph.kuzu data.")
+        return 0
+
+    if action == "migrate-kuzu":
+        res = migrate_kuzu_to_sqlite(
+            purge_legacy=bool(getattr(args, "purge_legacy", False)),
+            dry_run=bool(getattr(args, "dry_run", False)),
+        )
+        if use_json:
+            print(json.dumps(res, indent=2))
+            return 0 if res.get("success") else 1
+        if not res.get("success"):
+            print(f"[!] Memory migration failed: {res.get('error')}")
+            return 1
+        if not res.get("migrated"):
+            print(f"[OK] No migration needed ({res.get('reason', 'up to date')}).")
+            return 0
+        c = res.get("counts", {})
+        prefix = "[DRY-RUN]" if res.get("dry_run") else "[OK]"
+        print(
+            f"{prefix} Migrated graph.kuzu -> {res['sqlite_path']} "
+            f"(tasks={c.get('tasks', 0)}, apps={c.get('apps', 0)}, quirks={c.get('quirks', 0)}, "
+            f"decisions={c.get('decisions', 0)}, sessions={c.get('sessions', 0)})"
+        )
+        return 0
+
+    print(f"[!] Unknown memory action: {action}")
+    return 1
+
+
+def cmd_sync(args: argparse.Namespace) -> int:
+    """Manages Cloud Brain delta synchronization (`extra sync [status|push|pull|now]`)."""
+    from extra.core.sync.cloud_sync import get_sync_status, sync_now
+
+    use_json = bool(getattr(args, "json", False))
+    action = getattr(args, "action", "status") or "status"
+
+    try:
+        if action == "status":
+            status = get_sync_status(fetch_remote=bool(getattr(args, "remote", False)))
+            if use_json:
+                print(json.dumps(status, indent=2))
+                return 0
+            print("\nExtra Cloud Brain Sync Status:")
+            print(f"  Device ID:        {status['device_id']} ({status['os_family']})")
+            print(f"  Cloud Hub:        {status['hub_url']} (configured={status['cloud_configured']})")
+            print(f"  E2EE Session:     {'unlocked' if status['e2ee_unlocked'] else 'locked'}")
+            print(
+                f"  Delta Sequence:   next={status['next_seq']}, last_pushed={status['last_pushed_seq']}, pending={status['pending_deltas']}"
+            )
+            print(
+                f"  Local Vault:      {status['local_vault_files']} files ({status['local_vault_bytes']} bytes) at {status['vault_dir']}"
+            )
+            return 0
+
+        push_flag = action in ("push", "now")
+        pull_flag = action in ("pull", "now")
+        pwd = getattr(args, "passphrase", None) or os.environ.get("EXTRA_VAULT_PASSPHRASE")
+        res = sync_now(push=push_flag, pull=pull_flag, passphrase=pwd)
+        if use_json:
+            print(json.dumps(res, indent=2))
+            return 0 if res.get("success") else 1
+        q = res.get("quota", {})
+        used_mb = round(float(q.get("used_bytes", 0)) / (1024 * 1024), 2)
+        quota_mb = round(float(q.get("quota_bytes", 1)) / (1024 * 1024), 1)
+        prefix = "[OK]" if res.get("success") else "[WARN]"
+        status_word = "complete" if res.get("success") else "incomplete"
+        print(
+            f"{prefix} Sync {action} {status_word}: uploaded={res['uploaded_count']}, "
+            f"downloaded={res['downloaded_count']}, applied_deltas={res['merge']['applied']}, "
+            f"quota={used_mb}/{quota_mb} MB ({q.get('plan', 'free')})"
+        )
+        for err_msg in res.get("errors") or []:
+            print(f"  - {err_msg}")
+        return 0 if res.get("success") else 1
+    except Exception as ex:
+        if use_json:
+            print(json.dumps({"success": False, "error": str(ex)}, indent=2))
+        else:
+            print(f"[!] Sync failed: {ex}")
+        return 1
+
+
+def cmd_vault(args: argparse.Namespace) -> int:
+    """Manages AWS S3 Vault files and opt-in E2EE passphrase locks."""
+    from extra.core.sync.cloud_sync import (
+        delete_vault_object,
+        fetch_vault_manifest,
+        get_vault_file,
+        put_vault_file,
+    )
+    from extra.core.sync.crypto import is_e2ee_unlocked, lock_e2ee_passphrase, unlock_e2ee_passphrase
+
+    use_json = bool(getattr(args, "json", False))
+    action = getattr(args, "action", "ls") or "ls"
+    target = getattr(args, "target", None)
+
+    try:
+        if action == "lock":
+            lock_e2ee_passphrase()
+            out = {"success": True, "e2ee_unlocked": False}
+            print(
+                json.dumps(out, indent=2) if use_json else "[OK] Vault E2EE passphrase cleared from memory."
+            )
+            return 0
+
+        if action == "unlock":
+            import getpass
+
+            pwd = getattr(args, "passphrase", None) or os.environ.get("EXTRA_VAULT_PASSPHRASE")
+            if not pwd:
+                pwd = getpass.getpass("Enter E2EE Vault passphrase: ")
+            unlock_e2ee_passphrase(pwd)
+            out = {"success": True, "e2ee_unlocked": is_e2ee_unlocked()}
+            print(json.dumps(out, indent=2) if use_json else "[OK] Vault E2EE session unlocked in memory.")
+            return 0
+
+        if action == "ls":
+            man = fetch_vault_manifest(category=getattr(args, "category", None))
+            if use_json:
+                print(json.dumps(man, indent=2))
+                return 0
+            used_mb = round(man.get("used_bytes", 0) / (1024 * 1024), 2)
+            quota_mb = round(man.get("quota_bytes", 1) / (1024 * 1024), 1)
+            print(f"\nExtra Cloud Vault ({man.get('plan', 'free')} — {used_mb} / {quota_mb} MB):")
+            for item in man.get("items", []):
+                print(f"  - {item['key']} ({item['size_bytes']} bytes)")
+            return 0
+
+        if action == "put":
+            if not target:
+                raise ValueError("Specify a local file path to upload: extra vault put <file>")
+            pwd = getattr(args, "passphrase", None) or os.environ.get("EXTRA_VAULT_PASSPHRASE")
+            res = put_vault_file(Path(target), vault_key=getattr(args, "key", None), passphrase=pwd)
+            print(
+                json.dumps(res, indent=2)
+                if use_json
+                else f"[OK] Uploaded {res['key']} ({res['size_bytes']} bytes)"
+            )
+            return 0
+
+        if action == "get":
+            if not target:
+                raise ValueError("Specify a vault key to download: extra vault get <key>")
+            out_arg = Path(args.out) if getattr(args, "out", None) else None
+            pwd = getattr(args, "passphrase", None) or os.environ.get("EXTRA_VAULT_PASSPHRASE")
+            res = get_vault_file(target, dest_path=out_arg, passphrase=pwd)
+            print(
+                json.dumps(res, indent=2)
+                if use_json
+                else f"[OK] Downloaded {res['key']} -> {res['saved_path']}"
+            )
+            return 0
+
+        if action == "rm":
+            if not target:
+                raise ValueError("Specify a vault key to remove: extra vault rm <key>")
+            res = delete_vault_object(target)
+            print(json.dumps(res, indent=2) if use_json else f"[OK] Removed {res['deleted_key']}")
+            return 0
+
+        raise ValueError(f"Unknown vault action: {action}")
+    except Exception as ex:
+        if use_json:
+            print(json.dumps({"success": False, "error": str(ex)}, indent=2))
+        else:
+            print(f"[!] Vault command failed: {ex}")
+        return 1
+
+
+def cmd_workflow(args: argparse.Namespace) -> int:
+    """Manages deterministic workflows: record, stop, list, run, export, schedule, unschedule."""
+    import zipfile
+
+    from extra.core.workflows import (
+        WorkflowRecorder,
+        WorkflowRunner,
+        WorkflowScheduler,
+        compile_trace_to_workflow,
+        get_workflow_flow_path,
+        get_workflow_skill_path,
+        list_compiled_workflows,
+        slugify_workflow_name,
+    )
+
+    use_json = bool(getattr(args, "json", False))
+    action = (getattr(args, "action", "list") or "list").strip().lower()
+    target = getattr(args, "target", None)
+
+    try:
+        if action == "list":
+            workflows = list_compiled_workflows()
+            scheduler = WorkflowScheduler(utc=bool(getattr(args, "utc", False)))
+            schedules = scheduler.list_schedules()
+            payload = {"success": True, "workflows": workflows, "schedules": schedules}
+            if use_json:
+                print(json.dumps(payload, indent=2))
+            else:
+                print(f"\nCompiled Workflows ({len(workflows)}):")
+                for wf in workflows:
+                    sec_flag = " [SECRET_PLACEHOLDER]" if wf.get("has_secret_placeholder") else ""
+                    print(f"  - {wf['slug']} ({wf['step_count']} steps, {wf['os_family']}){sec_flag}")
+                print(f"\nCron Schedules ({len(schedules)}):")
+                for sc in schedules:
+                    print(
+                        f"  - {sc['id']}: {sc['slug']} [{sc['cron_expr']}] status={sc['last_status']} enabled={sc['enabled']}"
+                    )
+            return 0
+
+        if action == "record":
+            raw_slug = target or getattr(args, "name", None) or f"workflow-{int(time.time())}"
+            clean_slug = slugify_workflow_name(raw_slug)
+            recorder = WorkflowRecorder(install_os_hooks=not bool(getattr(args, "headless", False)))
+            info = recorder.start(
+                slug=clean_slug,
+                name=getattr(args, "name", None) or clean_slug,
+                description=getattr(args, "description", None) or "",
+            )
+            duration = getattr(args, "duration", None)
+            if not use_json:
+                print(
+                    f"[Extra Workflow] Recording '{clean_slug}' (mode={info['hook_mode']}). "
+                    + (
+                        f"Waiting {duration}s..."
+                        if duration
+                        else "Press Enter or Ctrl+C to stop & compile..."
+                    )
+                )
+            if duration is not None and float(duration) > 0:
+                recorder.wait_until_stopped(timeout=float(duration))
+            else:
+                try:
+                    input()
+                except (EOFError, KeyboardInterrupt):
+                    pass
+            events = recorder.stop()
+            compiled = compile_trace_to_workflow(
+                slug=clean_slug,
+                events=events,
+                name=getattr(args, "name", None) or clean_slug,
+                description=getattr(args, "description", None) or "",
+            )
+            compiled["raw_events"] = len(events)
+            compiled["suppressed_secret_events"] = recorder.get_redacted_event_count()
+            if use_json:
+                print(json.dumps(compiled, indent=2))
+            else:
+                print(
+                    f"[OK] Compiled '{compiled['slug']}' ({compiled['step_count']} steps) -> {compiled['flow_path']}"
+                )
+            return 0
+
+        if action == "stop":
+            # Signals any active MCP-hosted recorder session when running in the same process,
+            # or prints clean status for external CLI usage.
+            from extra.mcp import server as mcp_server_mod
+
+            res = mcp_server_mod.extra_workflow_record(action="stop")
+            if use_json:
+                print(json.dumps(res, indent=2))
+            elif res.get("success"):
+                print(f"[OK] Stopped and compiled '{res.get('slug', '')}'.")
+            else:
+                print(f"[!] {res.get('error', 'No active recording found.')}")
+            return 0 if res.get("success") else 1
+
+        if action == "run":
+            if not target:
+                raise ValueError("Specify workflow slug: extra workflow run <slug>")
+            runner = WorkflowRunner()
+            res = runner.run_slug(
+                slug=target,
+                unattended=bool(getattr(args, "unattended", False)),
+                dry_run=bool(getattr(args, "dry_run", False)),
+                create_snapshot=not bool(getattr(args, "no_snapshot", False)),
+                rollback_on_failure=bool(getattr(args, "rollback_on_failure", False)),
+                healing_provider=getattr(args, "healing_provider", None),
+            )
+            if use_json:
+                print(json.dumps(res, indent=2))
+            else:
+                state = "OK" if res.get("success") else "FAILED"
+                print(
+                    f"[{state}] workflow '{res.get('slug', target)}' status={res.get('status')} steps={res.get('steps_executed', 0)}"
+                )
+            return 0 if res.get("success") else 1
+
+        if action == "export":
+            if not target:
+                raise ValueError("Specify workflow slug: extra workflow export <slug>")
+            clean_slug = slugify_workflow_name(target)
+            flow_path = get_workflow_flow_path(clean_slug)
+            skill_path = get_workflow_skill_path(clean_slug)
+            if not flow_path.is_file():
+                raise FileNotFoundError(f"Compiled workflow '{clean_slug}' not found at {flow_path}")
+            out_path = (
+                Path(args.out).resolve()
+                if getattr(args, "out", None)
+                else (Path.cwd() / f"{clean_slug}.extraflow.zip")
+            )
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            with zipfile.ZipFile(out_path, "w", zipfile.ZIP_DEFLATED) as zf:
+                zf.write(flow_path, arcname=f"{clean_slug}/flow.json")
+                if skill_path.is_file():
+                    zf.write(skill_path, arcname=f"{clean_slug}/SKILL.md")
+            out = {
+                "success": True,
+                "slug": clean_slug,
+                "export_path": str(out_path),
+                "size_bytes": out_path.stat().st_size,
+            }
+            print(json.dumps(out, indent=2) if use_json else f"[OK] Exported '{clean_slug}' -> {out_path}")
+            return 0
+
+        if action == "schedule":
+            if not target:
+                raise ValueError('Specify workflow slug: extra workflow schedule <slug> --cron "*/5 * * * *"')
+            cron_expr = getattr(args, "cron", None)
+            if not cron_expr:
+                raise ValueError("--cron expression is required for 'schedule'")
+            scheduler = WorkflowScheduler(utc=bool(getattr(args, "utc", False)))
+            sched = scheduler.schedule_workflow(
+                slug=target,
+                cron_expr=cron_expr,
+                schedule_id=getattr(args, "id", None),
+                notify_bridge=bool(getattr(args, "notify_bridge", False)),
+            )
+            out = {"success": True, "schedule": sched}
+            print(
+                json.dumps(out, indent=2)
+                if use_json
+                else f"[OK] Scheduled '{sched['slug']}' ({sched['id']}) [{sched['cron_expr']}]"
+            )
+            return 0
+
+        if action == "unschedule":
+            if not target:
+                raise ValueError("Specify schedule ID: extra workflow unschedule <id>")
+            scheduler = WorkflowScheduler()
+            deleted = scheduler.unschedule_workflow(target)
+            out = {"success": bool(deleted), "schedule_id": target}
+            print(
+                json.dumps(out, indent=2)
+                if use_json
+                else f"[{'OK' if deleted else '!'}] Unschedule '{target}': {deleted}"
+            )
+            return 0 if deleted else 1
+
+        raise ValueError(f"Unknown workflow action: {action}")
+    except Exception as ex:
+        if use_json:
+            print(json.dumps({"success": False, "error": str(ex)}, indent=2))
+        else:
+            print(f"[!] Workflow command failed: {ex}")
+        return 1
 
 
 def relaunch_elevated(command_args: Optional[List[str]] = None) -> int:
@@ -1836,8 +2221,8 @@ def cmd_license(key: Optional[str] = None) -> int:
             print("  ChatGPT Bridge:  Enabled (Web & Mobile Phone Bridge)")
             print("  Watchdog Engine: Autonomous Perceptual Stall-Breaker Active")
         else:
-            print("  Plan:        Free Community Edition (Local Engine Only)")
-            print("  Status:      Community Edition (Unlicensed)")
+            print("  Plan:        Local Core / Cloud Free (100 MB Backup)")
+            print("  Status:      Free Tier (Local MIT Unlimited)")
             print("  Cloud Relay: Limited (100 actions/month)")
             print("  Fleet Limit: 1 local machine")
             print("  To activate: extra --license EXTRA-PRO-LIFETIME-XXXX-XXXX-XXXX-XXXX")
@@ -2408,6 +2793,114 @@ def build_parser() -> argparse.ArgumentParser:
     rollback_parser.add_argument("--list", action="store_true", help="List available workspace snapshots")
     rollback_parser.add_argument("--json", action="store_true", help="Output result as JSON")
 
+    # memory (Hybrid SQLite Memory Status & Legacy Migration)
+    memory_parser = subparsers.add_parser(
+        "memory",
+        help="Inspect Hybrid SQLite Memory status or migrate legacy graph.kuzu",
+    )
+    memory_parser.add_argument(
+        "action",
+        nargs="?",
+        default="status",
+        choices=["status", "migrate-kuzu"],
+        help="Action: status (default) or migrate-kuzu",
+    )
+    memory_parser.add_argument(
+        "--purge-legacy", action="store_true", help="Delete graph.kuzu after successful migration"
+    )
+    memory_parser.add_argument(
+        "--dry-run", action="store_true", help="Preview migration counts without modifying SQLite"
+    )
+    memory_parser.add_argument("--json", action="store_true", help="Output result as JSON")
+
+    # sync (Cloud Brain Delta Sync)
+    sync_parser = subparsers.add_parser(
+        "sync",
+        help="Inspect sync status or push/pull skills and memory deltas with Cloud Brain",
+    )
+    sync_parser.add_argument(
+        "action",
+        nargs="?",
+        default="status",
+        choices=["status", "push", "pull", "now"],
+        help="Sync action: status, push, pull, or now (bidirectional)",
+    )
+    sync_parser.add_argument(
+        "--remote", action="store_true", help="Fetch remote manifest during status check"
+    )
+    sync_parser.add_argument(
+        "--passphrase", default=None, help="E2EE passphrase (prefer EXTRA_VAULT_PASSPHRASE)"
+    )
+    sync_parser.add_argument("--json", action="store_true", help="Output result as JSON")
+
+    # vault (Encrypted S3 Vault)
+    vault_parser = subparsers.add_parser(
+        "vault",
+        help="Manage AWS S3 Vault files and opt-in E2EE passphrase locks",
+    )
+    vault_parser.add_argument(
+        "action",
+        nargs="?",
+        default="ls",
+        choices=["ls", "put", "get", "rm", "lock", "unlock"],
+        help="Vault action: ls, put <file>, get <key>, rm <key>, lock, unlock",
+    )
+    vault_parser.add_argument(
+        "target", nargs="?", default=None, help="Local file path (put) or vault key (get/rm)"
+    )
+    vault_parser.add_argument("--key", default=None, help="Explicit vault key override for 'put'")
+    vault_parser.add_argument("--out", default=None, help="Local destination path for 'get'")
+    vault_parser.add_argument("--category", default=None, help="Optional filter for 'ls' (skills|sync|vault)")
+    vault_parser.add_argument(
+        "--passphrase",
+        default=None,
+        help="E2EE passphrase (prefer EXTRA_VAULT_PASSPHRASE or interactive prompt)",
+    )
+    vault_parser.add_argument("--json", action="store_true", help="Output result as JSON")
+
+    # workflow (Deterministic Record-Once Workflow Compiler & Cron Scheduler)
+    workflow_parser = subparsers.add_parser(
+        "workflow",
+        help="Record, compile, run, export, or schedule deterministic $0 workflows",
+    )
+    workflow_parser.add_argument(
+        "action",
+        nargs="?",
+        default="list",
+        choices=["record", "stop", "list", "run", "export", "schedule", "unschedule"],
+        help="Workflow action: record <slug>, stop, list, run <slug>, export <slug>, schedule <slug>, unschedule <id>",
+    )
+    workflow_parser.add_argument("target", nargs="?", default=None, help="Workflow slug or schedule ID")
+    workflow_parser.add_argument("--name", default=None, help="Display name for recorded workflow")
+    workflow_parser.add_argument("--description", default=None, help="Workflow description")
+    workflow_parser.add_argument(
+        "--duration", type=float, default=None, help="Auto-stop recording after N seconds"
+    )
+    workflow_parser.add_argument(
+        "--headless", action="store_true", help="Record without installing OS global hooks"
+    )
+    workflow_parser.add_argument("--cron", default=None, help="5-field cron expression for 'schedule'")
+    workflow_parser.add_argument("--id", default=None, help="Optional explicit schedule ID")
+    workflow_parser.add_argument(
+        "--notify-bridge", action="store_true", help="Send run status summary over Messaging Bridge"
+    )
+    workflow_parser.add_argument("--utc", action="store_true", help="Interpret cron schedule in UTC")
+    workflow_parser.add_argument(
+        "--unattended", action="store_true", help="Enforce unattended secret/approval rules"
+    )
+    workflow_parser.add_argument(
+        "--dry-run", action="store_true", help="Validate workflow without actuating inputs"
+    )
+    workflow_parser.add_argument("--no-snapshot", action="store_true", help="Skip pre-run workspace snapshot")
+    workflow_parser.add_argument(
+        "--rollback-on-failure", action="store_true", help="Restore snapshot automatically on failure"
+    )
+    workflow_parser.add_argument(
+        "--healing-provider", default=None, help="Override Level-2 anchor healing provider (none|ollama|byok)"
+    )
+    workflow_parser.add_argument("--out", default=None, help="Export zip destination for 'export'")
+    workflow_parser.add_argument("--json", action="store_true", help="Output result as JSON")
+
     return parser
 
 
@@ -2474,6 +2967,14 @@ def main() -> None:
         sys.exit(cmd_key(args))
     elif args.command == "rollback":
         sys.exit(cmd_rollback(args))
+    elif args.command == "memory":
+        sys.exit(cmd_memory(args))
+    elif args.command == "sync":
+        sys.exit(cmd_sync(args))
+    elif args.command == "vault":
+        sys.exit(cmd_vault(args))
+    elif args.command == "workflow":
+        sys.exit(cmd_workflow(args))
     elif args.command == "elevate":
         sys.exit(cmd_elevate(args))
     elif args.command == "inspect":

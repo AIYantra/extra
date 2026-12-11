@@ -133,6 +133,26 @@ def _resolve_safe_dir(dir_path: Optional[str]) -> Path:
     return base
 
 
+def count_delete_targets(target_dir: Path, deletes: Optional[List[str]]) -> int:
+    """Counts total valid, sandbox-contained filesystem items covered by a delete list."""
+    target_resolved = target_dir.resolve()
+    delete_item_count = 0
+    for d_entry in deletes or []:
+        d_path = Path(d_entry) if Path(d_entry).is_absolute() else target_dir / d_entry
+        if not _is_safe_path(d_path) or not _is_contained_in(d_path, target_resolved):
+            # Protected system roots and outside paths are rejected per-item; never walk them.
+            continue
+        if d_path.is_dir() and not d_path.is_symlink():
+            delete_item_count += 1
+            for _, _, sub_files in os.walk(d_path, followlinks=False):
+                delete_item_count += len(sub_files)
+                if delete_item_count >= 1000:
+                    break
+        else:
+            delete_item_count += 1
+    return delete_item_count
+
+
 def execute_fs_batch(
     operation: str,
     base_dir: Optional[str] = None,
@@ -168,17 +188,7 @@ def execute_fs_batch(
         try:
             from extra.core.security.firewall import check_destructive_delete_allowed
 
-            delete_item_count = 0
-            for d_entry in deletes or []:
-                d_path = Path(d_entry) if Path(d_entry).is_absolute() else target_dir / d_entry
-                if d_path.is_dir() and not d_path.is_symlink():
-                    delete_item_count += 1
-                    for _, _, sub_files in os.walk(d_path, followlinks=False):
-                        delete_item_count += len(sub_files)
-                        if delete_item_count >= 1000:
-                            break
-                else:
-                    delete_item_count += 1
+            delete_item_count = count_delete_targets(target_dir, deletes)
 
             del_decision = check_destructive_delete_allowed(delete_item_count, confirm=confirm)
             if not del_decision.allowed:

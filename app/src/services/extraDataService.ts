@@ -47,7 +47,74 @@ export interface RealSkill {
   name: string;
   description: string;
   framework: string;
+  os_family?: "windows" | "macos" | "linux" | "cross_platform";
+  skill_version?: string;
+  updated_at?: string;
   status: "Active" | "Inactive";
+}
+
+export interface MemoryBackendStatus {
+  kuzu_exists: boolean;
+  kuzu_path?: string;
+  kuzu_size_bytes: number;
+  kuzu_package_installed?: boolean;
+  migrated: boolean;
+  needs_migration: boolean;
+  receipt?: Record<string, any> | null;
+  sqlite_path?: string;
+  sqlite_stats?: {
+    tasks: number;
+    decisions: number;
+    quirks: number;
+    apps: number;
+    facts: number;
+    backend?: string;
+    vector_backend?: string;
+    vec_enabled?: boolean;
+    sqlite_vec_enabled?: boolean;
+  };
+  error?: string;
+}
+
+export interface SyncStatusResponse {
+  success?: boolean;
+  device_id: string;
+  os_family: string;
+  hub_url: string;
+  cloud_configured: boolean;
+  e2ee_unlocked: boolean;
+  next_seq: number;
+  last_pushed_seq: number;
+  pending_deltas: number;
+  vault_dir?: string;
+  local_vault_files: number;
+  local_vault_bytes: number;
+  remote_manifest?: VaultManifestResponse;
+  remote_error?: string;
+  error?: string;
+}
+
+export interface VaultManifestItem {
+  key: string;
+  category: "skills" | "sync" | "vault" | string;
+  size_bytes: number;
+  etag: string;
+  last_modified: string;
+}
+
+export interface VaultManifestResponse {
+  success: boolean;
+  cloud_configured?: boolean;
+  user_id?: string;
+  plan: "free" | "pro" | string;
+  used_bytes: number;
+  quota_bytes: number;
+  max_file_bytes?: number;
+  sync_deltas_enabled?: boolean;
+  count?: number;
+  items: VaultManifestItem[];
+  local?: SyncStatusResponse;
+  error?: string;
 }
 
 export interface ConnectedClient {
@@ -194,6 +261,84 @@ export interface KuzuTopologyNode {
   y?: number;
 }
 
+export interface WorkflowStepItem {
+  step_id: string;
+  order: number;
+  action: string;
+  target_app: string;
+  target_window: string;
+  anchor?: {
+    automation_id?: string;
+    name?: string;
+    control_type?: string;
+    window_title?: string;
+    fallback_xy?: number[];
+  } | null;
+  text: string;
+  keys: string[];
+  is_secret_placeholder: boolean;
+}
+
+export interface WorkflowSummary {
+  slug: string;
+  name: string;
+  description: string;
+  os_family: string;
+  step_count: number;
+  has_secret_placeholder: boolean;
+  updated_at: string;
+  flow_path: string;
+  has_skill_md: boolean;
+}
+
+export interface WorkflowDetail {
+  slug: string;
+  name: string;
+  description: string;
+  os_family: string;
+  healing: {
+    level1_fuzzy: boolean;
+    provider: string;
+    model: string;
+  };
+  safety: {
+    has_secret_placeholder: boolean;
+    requires_confirmation: boolean;
+  };
+  steps: WorkflowStepItem[];
+}
+
+export interface WorkflowRecorderState {
+  recording: boolean;
+  slug: string;
+  hook_mode: string;
+  captured_events: number;
+  suppressed_secret_events: number;
+}
+
+export interface WorkflowScheduleItem {
+  id: string;
+  slug: string;
+  cron_expr: string;
+  enabled: boolean;
+  notify_bridge: boolean;
+  next_run_ts: number;
+  last_run_ts: number | null;
+  last_status: string;
+}
+
+export interface CockpitPendingApproval {
+  approval_id: string;
+  status: string;
+  kind: string;
+  risk_level: string;
+  reason: string;
+  tool_name: string;
+  created_at: number;
+  expires_at: number;
+  has_preview?: boolean;
+}
+
 export interface KuzuTopologyEdge {
   id: string;
   source: string;
@@ -329,7 +474,7 @@ export class ExtraDataService {
       capture_latency_ms: 0,
       screen_captures_count: 0,
       active_skills_count: 0,
-      native_tools_count: 40,
+      native_tools_count: 45,
       kuzu_facts_count: 0,
       blueprints_count: 0,
       health_score: "100%",
@@ -527,7 +672,8 @@ export class ExtraDataService {
 
   async fetchOperator(): Promise<OperatorInfo> {
     try {
-      const res = await fetch(`${API_BASE}/api/extra/operator`);
+      const headers = await telemetryClient.authHeaders();
+      const res = await fetch(`${API_BASE}/api/extra/operator`, { headers });
       if (res.ok) {
         return await res.json();
       }
@@ -549,7 +695,8 @@ export class ExtraDataService {
 
   async fetchConfig(): Promise<Record<string, any>> {
     try {
-      const res = await fetch(`${API_BASE}/api/extra/config`);
+      const headers = await telemetryClient.authHeaders();
+      const res = await fetch(`${API_BASE}/api/extra/config`, { headers });
       if (res.ok) {
         return await res.json();
       }
@@ -561,9 +708,10 @@ export class ExtraDataService {
 
   async updateConfig(newConfig: Record<string, any>): Promise<boolean> {
     try {
+      const headers = await telemetryClient.authHeaders({ "Content-Type": "application/json" });
       const res = await fetch(`${API_BASE}/api/extra/config`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers,
         body: JSON.stringify(newConfig),
       });
       return res.ok;
@@ -634,7 +782,8 @@ export class ExtraDataService {
 
   async fetchApiKeys(): Promise<RealApiKey[]> {
     try {
-      const res = await fetch(`${API_BASE}/api/extra/keys`);
+      const headers = await telemetryClient.authHeaders();
+      const res = await fetch(`${API_BASE}/api/extra/keys`, { headers });
       if (res.ok) {
         const data = await res.json();
         return data.keys || [];
@@ -648,7 +797,7 @@ export class ExtraDataService {
         id: "key_local_master",
         name: "Workstation Master Key",
         prefix: "ext_local_",
-        token: "ext_local_4b048fc826fd654834ff7e5719890efdbe00",
+        token: "***be00",
         scope: "all",
         created_at: "2026-10-25T10:00:00Z",
         last_used_at: "Just now",
@@ -659,9 +808,10 @@ export class ExtraDataService {
 
   async createApiKey(name: string, scope: string = "all", isCloud: boolean = false): Promise<RealApiKey | null> {
     try {
+      const headers = await telemetryClient.authHeaders({ "Content-Type": "application/json" });
       const res = await fetch(`${API_BASE}/api/extra/keys`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers,
         body: JSON.stringify({ action: "create", name, scope, is_cloud: isCloud }),
       });
       if (res.ok) {
@@ -676,9 +826,10 @@ export class ExtraDataService {
 
   async revokeApiKey(keyId: string): Promise<boolean> {
     try {
+      const headers = await telemetryClient.authHeaders({ "Content-Type": "application/json" });
       const res = await fetch(`${API_BASE}/api/extra/keys`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers,
         body: JSON.stringify({ action: "revoke", id: keyId }),
       });
       return res.ok;
@@ -690,7 +841,8 @@ export class ExtraDataService {
 
   async fetchRelayInfo(): Promise<CloudRelayInfo> {
     try {
-      const res = await fetch(`${API_BASE}/api/extra/relay`);
+      const headers = await telemetryClient.authHeaders();
+      const res = await fetch(`${API_BASE}/api/extra/relay`, { headers });
       if (res.ok) {
         return await res.json();
       }
@@ -726,7 +878,8 @@ export class ExtraDataService {
 
   async fetchConnectorsInfo(): Promise<ConnectorsInfo> {
     try {
-      const res = await fetch(`${API_BASE}/api/extra/connectors`);
+      const headers = await telemetryClient.authHeaders();
+      const res = await fetch(`${API_BASE}/api/extra/connectors`, { headers });
       if (res.ok) {
         return await res.json();
       }
@@ -827,9 +980,10 @@ export class ExtraDataService {
         try {
           const cLocal = new AbortController();
           const tLocal = setTimeout(() => cLocal.abort(), 2000);
+          const localHeaders = await telemetryClient.authHeaders({ Accept: "application/json" });
           res = await fetch(`${API_BASE}/api/extra/relay/status`, {
             signal: cLocal.signal,
-            headers: { Accept: "application/json" },
+            headers: localHeaders,
           });
           clearTimeout(tLocal);
         } catch {}
@@ -1000,12 +1154,28 @@ export class ExtraDataService {
         body: JSON.stringify({ enabled, minimized }),
       });
       if (res.ok) {
-        return await res.json();
+        const data = (await res.json()) as AutostartInfo;
+        return {
+          ...data,
+          success: data.success !== false,
+        };
       }
+      const errBody = (await res.json().catch(() => ({}))) as { error?: string };
+      return {
+        supported: true,
+        enabled: !enabled,
+        success: false,
+        error: errBody?.error || `HTTP ${res.status}`,
+      };
     } catch (e) {
       console.warn("[ExtraDataService] setAutostart error:", e);
+      return {
+        supported: true,
+        enabled: !enabled,
+        success: false,
+        error: e instanceof Error ? e.message : "Failed to reach daemon",
+      };
     }
-    return { supported: true, enabled };
   }
 
   async fetchLiveKuzuGraph(): Promise<LiveKuzuGraphResponse> {
@@ -1064,6 +1234,172 @@ export class ExtraDataService {
     return await res.json();
   }
 
+  private async parseSafeJson<T extends Record<string, any>>(
+    res: Response,
+    fallbackError: string
+  ): Promise<T & { success: boolean; error?: string }> {
+    const text = await res.text();
+    let parsed: any = null;
+    if (text) {
+      try {
+        parsed = JSON.parse(text);
+      } catch {
+        parsed = null;
+      }
+    }
+    if (!res.ok) {
+      const arrayFirstError =
+        parsed && Array.isArray(parsed.errors) && typeof parsed.errors[0] === "string"
+          ? parsed.errors[0]
+          : "";
+      const msg =
+        (parsed && (parsed.error || arrayFirstError || parsed.message)) ||
+        (text && !text.trim().startsWith("<") ? text.trim().slice(0, 160) : "") ||
+        `${fallbackError} (HTTP ${res.status})`;
+      return { ...(parsed && typeof parsed === "object" ? parsed : {}), success: false, error: msg };
+    }
+    if (parsed && typeof parsed === "object") {
+      return { success: parsed.success !== false, ...parsed };
+    }
+    return { success: false, error: `${fallbackError}: invalid response` } as T & {
+      success: boolean;
+      error?: string;
+    };
+  }
+
+  async fetchMemoryStatus(): Promise<MemoryBackendStatus | null> {
+    try {
+      const headers = await telemetryClient.authHeaders();
+      const res = await fetch(`${API_BASE}/api/extra/memory/status`, { headers });
+      if (res.ok) {
+        return await res.json();
+      }
+    } catch (e) {
+      console.warn("[ExtraDataService] Memory status fallback:", e);
+    }
+    return null;
+  }
+
+  async migrateLegacyKuzu(purgeLegacy: boolean = false): Promise<{
+    success: boolean;
+    migrated?: boolean;
+    already_migrated?: boolean;
+    counts?: Record<string, number>;
+    error?: string;
+  }> {
+    try {
+      const headers = await telemetryClient.authHeaders({ "Content-Type": "application/json" });
+      const res = await fetch(`${API_BASE}/api/extra/memory/migrate`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ purge_legacy: purgeLegacy }),
+      });
+      return await this.parseSafeJson(res, "Legacy migration failed");
+    } catch (e: any) {
+      return { success: false, error: e?.message || "Legacy migration failed" };
+    }
+  }
+
+  async fetchSyncStatus(fetchRemote: boolean = false): Promise<SyncStatusResponse | null> {
+    try {
+      const headers = await telemetryClient.authHeaders();
+      const suffix = fetchRemote ? "?remote=1" : "";
+      const res = await fetch(`${API_BASE}/api/extra/sync/status${suffix}`, { headers });
+      return await this.parseSafeJson<SyncStatusResponse>(res, "Sync status failed");
+    } catch (e: any) {
+      console.warn("[ExtraDataService] Sync status fallback:", e);
+      return null;
+    }
+  }
+
+  async runCloudSync(opts: {
+    push?: boolean;
+    pull?: boolean;
+    passphrase?: string;
+  } = {}): Promise<{ success: boolean; sync_pro_required?: boolean; [key: string]: any }> {
+    try {
+      const headers = await telemetryClient.authHeaders({ "Content-Type": "application/json" });
+      const res = await fetch(`${API_BASE}/api/extra/sync/run`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          push: opts.push ?? true,
+          pull: opts.pull ?? true,
+          ...(opts.passphrase ? { passphrase: opts.passphrase } : {}),
+        }),
+      });
+      return await this.parseSafeJson(res, "Cloud Brain sync failed");
+    } catch (e: any) {
+      return { success: false, error: e?.message || "Cloud Brain sync failed" };
+    }
+  }
+
+  async setE2eeLock(
+    action: "unlock" | "lock" | "status",
+    passphrase?: string
+  ): Promise<{ success: boolean; e2ee_unlocked?: boolean; error?: string }> {
+    try {
+      const headers = await telemetryClient.authHeaders({ "Content-Type": "application/json" });
+      const res = await fetch(`${API_BASE}/api/extra/sync/e2ee`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          action,
+          ...(passphrase ? { passphrase } : {}),
+        }),
+      });
+      return await this.parseSafeJson(res, "E2EE action failed");
+    } catch (e: any) {
+      return { success: false, error: e?.message || "E2EE action failed" };
+    }
+  }
+
+  async fetchVaultManifest(category?: string): Promise<VaultManifestResponse | null> {
+    try {
+      const headers = await telemetryClient.authHeaders();
+      const qs = category && category !== "all" ? `?category=${encodeURIComponent(category)}` : "";
+      const res = await fetch(`${API_BASE}/api/extra/vault${qs}`, { headers });
+      return await this.parseSafeJson<VaultManifestResponse>(res, "Vault manifest fetch failed");
+    } catch (e) {
+      console.warn("[ExtraDataService] Vault manifest fallback:", e);
+      return null;
+    }
+  }
+
+  async uploadVaultItem(payload: {
+    key: string;
+    local_path?: string;
+    content?: string;
+    encoding?: "utf8" | "base64";
+    content_type?: string;
+    passphrase?: string;
+  }): Promise<{ success: boolean; [key: string]: any }> {
+    try {
+      const headers = await telemetryClient.authHeaders({ "Content-Type": "application/json" });
+      const res = await fetch(`${API_BASE}/api/extra/vault/upload`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify(payload),
+      });
+      return await this.parseSafeJson(res, "Vault upload failed");
+    } catch (e: any) {
+      return { success: false, error: e?.message || "Vault upload failed" };
+    }
+  }
+
+  async deleteVaultItem(key: string): Promise<{ success: boolean; [key: string]: any }> {
+    try {
+      const headers = await telemetryClient.authHeaders();
+      const res = await fetch(
+        `${API_BASE}/api/extra/vault/object?key=${encodeURIComponent(key)}`,
+        { method: "DELETE", headers }
+      );
+      return await this.parseSafeJson(res, "Vault delete failed");
+    } catch (e: any) {
+      return { success: false, error: e?.message || "Vault delete failed" };
+    }
+  }
+
   async triggerSystemBeep(): Promise<{ success: boolean; hardware_audio?: string }> {
     const res = await fetch(`${API_BASE}/api/extra/action/beep`, {
       method: "POST",
@@ -1074,6 +1410,186 @@ export class ExtraDataService {
       throw new Error(`System beep failed: HTTP ${res.status}`);
     }
     return await res.json();
+  }
+
+  async fetchWorkflows(slug?: string): Promise<{
+    success: boolean;
+    workflows: WorkflowSummary[];
+    recorder: WorkflowRecorderState;
+    selected?: WorkflowDetail;
+  }> {
+    try {
+      const headers = await telemetryClient.authHeaders();
+      const qs = slug ? `?slug=${encodeURIComponent(slug)}` : "";
+      const res = await fetch(`${API_BASE}/api/extra/workflows${qs}`, { headers });
+      if (res.ok) {
+        return await res.json();
+      }
+    } catch {}
+    return {
+      success: false,
+      workflows: [],
+      recorder: { recording: false, slug: "", hook_mode: "idle", captured_events: 0, suppressed_secret_events: 0 },
+    };
+  }
+
+  async startWorkflowRecording(payload: {
+    slug: string;
+    name?: string;
+    description?: string;
+    install_os_hooks?: boolean;
+  }): Promise<{ success: boolean; slug?: string; hook_mode?: string; error?: string }> {
+    try {
+      const headers = await telemetryClient.authHeaders({ "Content-Type": "application/json" });
+      const res = await fetch(`${API_BASE}/api/extra/workflows`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ action: "start_record", ...payload }),
+      });
+      return await this.parseSafeJson(res, "Failed to start workflow recording");
+    } catch (e: any) {
+      return { success: false, error: e?.message || "Failed to start workflow recording" };
+    }
+  }
+
+  async stopWorkflowRecording(slug?: string): Promise<{
+    success: boolean;
+    slug?: string;
+    step_count?: number;
+    has_secret_placeholder?: boolean;
+    error?: string;
+  }> {
+    try {
+      const headers = await telemetryClient.authHeaders({ "Content-Type": "application/json" });
+      const res = await fetch(`${API_BASE}/api/extra/workflows`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ action: "stop_record", ...(slug ? { slug } : {}) }),
+      });
+      return await this.parseSafeJson(res, "Failed to stop workflow recording");
+    } catch (e: any) {
+      return { success: false, error: e?.message || "Failed to stop workflow recording" };
+    }
+  }
+
+  async runWorkflowNow(
+    slug: string,
+    opts?: { dry_run?: boolean; unattended?: boolean; rollback_on_failure?: boolean }
+  ): Promise<{ success: boolean; status?: string; steps_executed?: number; cost_usd?: number; error?: string }> {
+    try {
+      const headers = await telemetryClient.authHeaders({ "Content-Type": "application/json" });
+      const res = await fetch(`${API_BASE}/api/extra/workflows`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ action: "run", slug, ...opts }),
+      });
+      return await this.parseSafeJson(res, "Workflow replay failed");
+    } catch (e: any) {
+      return { success: false, error: e?.message || "Workflow replay failed" };
+    }
+  }
+
+  async deleteWorkflow(slug: string): Promise<{ success: boolean; error?: string }> {
+    try {
+      const headers = await telemetryClient.authHeaders({ "Content-Type": "application/json" });
+      const res = await fetch(`${API_BASE}/api/extra/workflows`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ action: "delete", slug }),
+      });
+      return await this.parseSafeJson(res, "Failed to delete workflow");
+    } catch (e: any) {
+      return { success: false, error: e?.message || "Failed to delete workflow" };
+    }
+  }
+
+  async fetchSchedules(): Promise<WorkflowScheduleItem[]> {
+    try {
+      const headers = await telemetryClient.authHeaders();
+      const res = await fetch(`${API_BASE}/api/extra/schedules`, { headers });
+      if (res.ok) {
+        const data = await res.json();
+        return Array.isArray(data?.schedules) ? data.schedules : [];
+      }
+    } catch {}
+    return [];
+  }
+
+  async createSchedule(payload: {
+    slug: string;
+    cron_expr: string;
+    notify_bridge?: boolean;
+  }): Promise<{ success: boolean; schedule?: WorkflowScheduleItem; error?: string }> {
+    try {
+      const headers = await telemetryClient.authHeaders({ "Content-Type": "application/json" });
+      const res = await fetch(`${API_BASE}/api/extra/schedules`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ action: "create", ...payload }),
+      });
+      return await this.parseSafeJson(res, "Failed to create schedule");
+    } catch (e: any) {
+      return { success: false, error: e?.message || "Failed to create schedule" };
+    }
+  }
+
+  async toggleSchedule(id: string, enabled: boolean): Promise<{ success: boolean; error?: string }> {
+    try {
+      const headers = await telemetryClient.authHeaders({ "Content-Type": "application/json" });
+      const res = await fetch(`${API_BASE}/api/extra/schedules`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ action: "toggle", id, enabled }),
+      });
+      return await this.parseSafeJson(res, "Failed to update schedule");
+    } catch (e: any) {
+      return { success: false, error: e?.message || "Failed to update schedule" };
+    }
+  }
+
+  async deleteSchedule(id: string): Promise<{ success: boolean; error?: string }> {
+    try {
+      const headers = await telemetryClient.authHeaders();
+      const res = await fetch(`${API_BASE}/api/extra/schedules?id=${encodeURIComponent(id)}`, {
+        method: "DELETE",
+        headers,
+      });
+      return await this.parseSafeJson(res, "Failed to remove schedule");
+    } catch (e: any) {
+      return { success: false, error: e?.message || "Failed to remove schedule" };
+    }
+  }
+
+  async fetchPendingApprovals(): Promise<CockpitPendingApproval[]> {
+    try {
+      const headers = await telemetryClient.authHeaders();
+      const res = await fetch(`${API_BASE}/api/extra/approvals`, { headers });
+      if (res.ok) {
+        const data = await res.json();
+        return Array.isArray(data?.pending) ? data.pending : [];
+      }
+    } catch {}
+    return [];
+  }
+
+  async resolvePendingApproval(
+    approvalId: string,
+    decision: "approved" | "denied" | "solved"
+  ): Promise<{ success: boolean; error?: string }> {
+    try {
+      const headers = await telemetryClient.authHeaders({ "Content-Type": "application/json" });
+      const res = await fetch(
+        `${API_BASE}/api/extra/approvals/${encodeURIComponent(approvalId)}/resolve`,
+        {
+          method: "POST",
+          headers,
+          body: JSON.stringify({ decision }),
+        }
+      );
+      return await this.parseSafeJson(res, "Failed to resolve approval");
+    } catch (e: any) {
+      return { success: false, error: e?.message || "Failed to resolve approval" };
+    }
   }
 
 }

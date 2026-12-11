@@ -14,6 +14,7 @@ import json
 import logging
 import os
 import sys
+import threading
 import time
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
@@ -66,12 +67,14 @@ from extra.core.focus import (
     force_activate_window,
     get_foreground_window,
     get_window_executable_path,
+    get_window_info,
     snap_layout,
 )
 from extra.core.geometry import (
     attach_input_desktop,
     denormalize_coordinates,
     ensure_dpi_aware,
+    get_monitors_info,
 )
 from extra.core.indicators import get_indicator_controller
 from extra.core.input_engine import (
@@ -140,7 +143,7 @@ logger = logging.getLogger("extra.mcp")
 try:
     from extra import __version__ as _EXTRA_VERSION
 except ImportError:
-    _EXTRA_VERSION = "0.4.4"
+    _EXTRA_VERSION = "0.4.5"
 
 
 # Initialize Server
@@ -443,6 +446,9 @@ def extra_mouse_move(
 
     _stall_breaker.check_safety_abort()
 
+    if fw_err := _firewall_block_response("extra_mouse_move", check_foreground=True):
+        return fw_err
+
     if normalized:
         phys_x, phys_y = denormalize_coordinates(x, y, monitor_index=monitor_index)
 
@@ -583,6 +589,18 @@ def _firewall_block_response(
             "error": f"Firewall evaluation error (fail-closed): {fw_err}",
         }
     return None
+
+
+def _monitor_local_point(px: int, py: int, monitor_index: int) -> Tuple[int, int]:
+    """Translates desktop coordinates into local coordinates inside a captured monitor image."""
+    try:
+        monitors = get_monitors_info()
+        if 0 <= int(monitor_index) < len(monitors):
+            mon = monitors[int(monitor_index)]
+            return (int(px) - int(mon.left), int(py) - int(mon.top))
+    except Exception:
+        pass
+    return (int(px), int(py))
 
 
 @server.tool()
@@ -751,11 +769,13 @@ def extra_click(
 
     cap_before = capture_screen(monitor_index=monitor_index)
 
+    local_x, local_y = _monitor_local_point(phys_x, phys_y, monitor_index)
+
     roi_box = (
-        max(0, phys_x - 100),
-        max(0, phys_y - 100),
-        min(cap_before.width, phys_x + 100),
-        min(cap_before.height, phys_y + 100),
+        max(0, local_x - 100),
+        max(0, local_y - 100),
+        min(cap_before.width, max(1, local_x + 100)),
+        min(cap_before.height, max(1, local_y + 100)),
     )
 
     roi_before = cap_before.image.crop(roi_box)
@@ -958,6 +978,8 @@ def extra_type(
         auto_distill: If True (or if press_enter is True), returns updated compact UI state after typing settles.
 
         html: Optional rich HTML fragment (e.g. '<table>...</table>') to inject via Windows CF_HTML format.
+
+        force: If True, bypasses duplicate consequential Enter guard.
 
     """
 
@@ -1285,7 +1307,9 @@ def extra_inspect_ui(
         from extra.core.security.screen_shield import get_privacy_shield_config, is_sensitive_window
 
         _ui_sanitizer = ZeroPiiSanitizer
-        fg_check_win = win or get_foreground_window()
+        fg_check_win = (
+            win or (get_window_info(target_hwnd) if target_hwnd else None) or get_foreground_window()
+        )
         fg_t = getattr(fg_check_win, "title", "") if fg_check_win else (window_title or "")
         fg_p = getattr(fg_check_win, "process_name", "") if fg_check_win else ""
         if is_sensitive_window(fg_t, fg_p, get_privacy_shield_config()):
@@ -1301,9 +1325,12 @@ def extra_inspect_ui(
     except Exception:
         pass
 
-    elements = _uia_plane.inspect_window(
-        hwnd=target_hwnd, interactive_only=interactive_only, max_elements=effective_max
-    )
+    if hwnd is None and window_title and target_hwnd is None:
+        elements = []
+    else:
+        elements = _uia_plane.inspect_window(
+            hwnd=target_hwnd, interactive_only=interactive_only, max_elements=effective_max
+        )
 
     duration_ms = (time.perf_counter() - t0) * 1000.0
 
@@ -1485,13 +1512,16 @@ def extra_subtask_run(
         unwanted_elements=unwanted_elements,
         timeout_sec=timeout_sec,
         mode=mode,
+        cancel_check=lambda: bool(_is_engine_paused or _stall_breaker.is_paused),
     )
+
+    res_dict = res.to_dict()
+    if not res.success:
+        return res_dict
 
     _stall_breaker.reset()
 
     record_action_step("extra_subtask_run", {"intent": intent, "steps": res.steps_executed}, res.duration_ms)
-
-    res_dict = res.to_dict()
 
     b_warn = _track_active_blueprint_turn()
 
@@ -1530,6 +1560,8 @@ def extra_click_element(
         element_id: Optional integer ID of the element discovered via extra_inspect_ui.
 
         query: Optional semantic target name (e.g. 'Search bar', 'Presentation', 'Export', 'Close') for SOUL-Eyes visual grounding.
+
+        force: If True, bypasses duplicate consequential click guard.
 
     """
 
@@ -1654,6 +1686,8 @@ def extra_launch(
     ensure_dpi_aware()
 
     attach_input_desktop()
+
+    _stall_breaker.check_safety_abort()
 
     from extra.core.security.firewall import extract_url_candidates
 
@@ -1834,6 +1868,7 @@ def extra_browser(
     target: str = "sandbox",
     channel: Optional[str] = None,
     url_match: Optional[str] = None,
+    persist_session: bool = False,
 ) -> Dict[str, Any]:
     """
 
@@ -1900,7 +1935,24 @@ def extra_browser(
             url_match=url_match,
         )
 
-    return execute_browser_action(action=action, url=url, selector=selector, value=value)
+    try:
+        if persist_session:
+            return execute_browser_action(
+                action=action,
+                url=url,
+                selector=selector,
+                value=value,
+                persist_session=True,
+            )
+
+        return execute_browser_action(
+            action=action,
+            url=url,
+            selector=selector,
+            value=value,
+        )
+    except ValueError as err:
+        return {"success": False, "error": str(err)}
 
 
 @server.tool()
@@ -1913,6 +1965,7 @@ def extra_form_fill(
     submit_selector: Optional[str] = None,
     channel: Optional[str] = None,
     title_match: Optional[str] = None,
+    persist_session: bool = False,
 ) -> Dict[str, Any]:
     """
 
@@ -1961,7 +2014,14 @@ def extra_form_fill(
         failed = []
 
         for sel, val in clean.items():
-            r = execute_browser_action(action="fill", selector=sel, value=val)
+            try:
+                r = (
+                    execute_browser_action(action="fill", selector=sel, value=val, persist_session=True)
+                    if persist_session
+                    else execute_browser_action(action="fill", selector=sel, value=val)
+                )
+            except ValueError as exc:
+                r = {"success": False, "error": str(exc)}
 
             if r.get("success"):
                 filled.append(sel)
@@ -2021,6 +2081,8 @@ def extra_focus_window(
     ensure_dpi_aware()
 
     attach_input_desktop()
+
+    _stall_breaker.check_safety_abort()
 
     if fw_err := _firewall_block_response("extra_focus_window", target_app=window_title or ""):
         return fw_err
@@ -2085,6 +2147,8 @@ def extra_scroll(
     ensure_dpi_aware()
 
     attach_input_desktop()
+
+    _stall_breaker.check_safety_abort()
 
     if fw_err := _firewall_block_response("extra_scroll", check_foreground=True):
         return fw_err
@@ -2371,7 +2435,14 @@ def extra_stroke(
 
     t0 = time.perf_counter()
 
-    mouse_stroke(phys_points, button=button, duration=duration, smooth=smooth, monitor_index=monitor_index)
+    mouse_stroke(
+        phys_points,
+        button=button,
+        duration=duration,
+        smooth=smooth,
+        monitor_index=monitor_index,
+        cancel_check=lambda: bool(_is_engine_paused or _stall_breaker.is_paused),
+    )
 
     duration_ms = (time.perf_counter() - t0) * 1000.0
 
@@ -2417,10 +2488,11 @@ def extra_stroke(
 
             for px, py in sampled_points:
                 sampled_count += 1
+                lx, ly = _monitor_local_point(px, py, monitor_index)
 
-                y0, y1 = max(0, py - 8), min(h, py + 9)
+                y0, y1 = max(0, ly - 8), min(h, ly + 9)
 
-                x0, x1 = max(0, px - 8), min(w, px + 9)
+                x0, x1 = max(0, lx - 8), min(w, lx + 9)
 
                 if np.any(changed_mask[y0:y1, x0:x1]):
                     path_hits += 1
@@ -2651,6 +2723,8 @@ def extra_batch_actions(
 
     attach_input_desktop()
 
+    _stall_breaker.check_safety_abort()
+
     if actions is None and actions_file:
         from pathlib import Path
 
@@ -2710,12 +2784,17 @@ def extra_batch_actions(
 
     if has_strokes:
         try:
-            cap_before = capture_screen()
+            cap_before = capture_screen(monitor_index=0)
 
         except Exception:
             pass
 
-    res = execute_batch_actions(actions, auto_settle=effective_settle, auto_distill=auto_distill)
+    res = execute_batch_actions(
+        actions,
+        auto_settle=effective_settle,
+        auto_distill=auto_distill,
+        cancel_check=lambda: bool(_is_engine_paused or _stall_breaker.is_paused),
+    )
 
     _stall_breaker.reset()
 
@@ -2751,7 +2830,7 @@ def extra_batch_actions(
         sampled_count = 0
 
         try:
-            cap_after = capture_screen()
+            cap_after = capture_screen(monitor_index=0)
 
             import numpy as np
 
@@ -2791,10 +2870,11 @@ def extra_batch_actions(
 
                 for px, py in sampled_points:
                     sampled_count += 1
+                    lx, ly = _monitor_local_point(px, py, 0)
 
-                    y0, y1 = max(0, py - 3), min(h, py + 4)
+                    y0, y1 = max(0, ly - 3), min(h, ly + 4)
 
-                    x0, x1 = max(0, px - 3), min(w, px + 4)
+                    x0, x1 = max(0, lx - 3), min(w, lx + 4)
 
                     if np.any(changed_mask[y0:y1, x0:x1]):
                         path_hits += 1
@@ -2935,6 +3015,11 @@ def extra_snap_layout(
 
     attach_input_desktop()
 
+    _stall_breaker.check_safety_abort()
+
+    if fw_err := _firewall_block_response("extra_snap_layout", check_foreground=True):
+        return fw_err
+
     res = snap_layout(
         layout=layout,
         left_window=left_window,
@@ -2982,6 +3067,7 @@ def extra_confirm_modal(
     """
     ensure_dpi_aware()
     attach_input_desktop()
+    _stall_breaker.check_safety_abort()
 
     if fw_err := _firewall_block_response(
         "extra_confirm_modal", target_app=window_title or "", check_foreground=True
@@ -2993,6 +3079,12 @@ def extra_confirm_modal(
             extra_focus_window(window_title=window_title, timeout=min(timeout_sec, 2.0))
         except Exception as e:
             logger.debug("extra_confirm_modal: focus window '%s' skipped: %s", window_title, e)
+
+    before_win = None
+    try:
+        before_win = get_foreground_window()
+    except Exception:
+        before_win = None
 
     action_lower = action.lower().strip()
     action_queries = {
@@ -3012,7 +3104,7 @@ def extra_confirm_modal(
             continue
         try:
             res = extra_click_element(query=target)
-            if res.get("success"):
+            if isinstance(res, dict) and res.get("success"):
                 clicked = True
                 clicked_target = target
                 break
@@ -3037,20 +3129,26 @@ def extra_confirm_modal(
         time.sleep(0.3)
 
     active_win = ""
+    after_win = None
     try:
-        from extra.core.platform import get_active_window_info
-
-        info = get_active_window_info()
-        active_win = info.title if info else ""
+        after_win = get_foreground_window()
+        active_win = after_win.title if after_win else ""
     except Exception:
-        pass
+        after_win = None
+
+    window_changed = bool(
+        before_win is not None
+        and (after_win is None or getattr(after_win, "hwnd", None) != getattr(before_win, "hwnd", None))
+    )
+    modal_dismissed = bool(clicked or window_changed)
 
     return {
         "success": True,
         "action": action,
         "method": method,
         "actuated_target": clicked_target,
-        "modal_dismissed": True,
+        "modal_dismissed": modal_dismissed,
+        "hotkey_dispatched": not clicked,
         "active_window": active_win,
     }
 
@@ -3064,6 +3162,8 @@ def extra_fs_batch(
     renames: Optional[List[Dict[str, str]]] = None,
     deletes: Optional[List[str]] = None,
     confirm: bool = False,
+    approval_id: Optional[str] = None,
+    wait_sec: int = 10,
 ) -> Dict[str, Any]:
     """
 
@@ -3090,6 +3190,84 @@ def extra_fs_batch(
       - 'batch_delete': Safely deletes list of file paths.
 
     """
+    from extra.fastpath.fs import _resolve_safe_dir, count_delete_targets
+
+    op_low = str(operation or "").strip().lower()
+    effective_confirm = confirm
+    clean_aid = str(approval_id or "").strip()
+    try:
+        clamped_wait = max(0.0, min(10.0, float(wait_sec)))
+    except (TypeError, ValueError):
+        clamped_wait = 10.0
+
+    def _compute_fs_delete_scope() -> str:
+        import hashlib as _hashlib
+
+        try:
+            canon_dir = str(_resolve_safe_dir(base_dir))
+        except Exception:
+            canon_dir = os.path.abspath(str(base_dir or ""))
+        norm_targets = sorted(str(d or "").replace("\\", "/").strip() for d in (deletes or []))
+        raw = json.dumps({"op": op_low, "dir": canon_dir, "deletes": norm_targets}, sort_keys=True)
+        return _hashlib.sha256(raw.encode("utf-8")).hexdigest()[:32]
+
+    if op_low in ("delete", "cleanup", "remove", "batch_delete") and deletes and not effective_confirm:
+        from extra.core.security.approval_gate import get_approval_gate
+        from extra.core.security.firewall import (
+            check_destructive_delete_allowed,
+            evaluate_or_request_approval,
+        )
+
+        fs_scope_key = _compute_fs_delete_scope()
+        if clean_aid:
+            outcome = get_approval_gate().consume_approval(
+                clean_aid,
+                expected_tools=("extra_fs_batch",),
+                expected_scope=fs_scope_key,
+                allowed_statuses=("approved",),
+                timeout_sec=clamped_wait,
+                mode="mcp_inline",
+                poll_cloud=True,
+            )
+            if outcome.approved:
+                effective_confirm = True
+            else:
+                res_out = outcome.to_dict()
+                res_out["operation"] = op_low
+                if outcome.status == "pending_approval":
+                    res_out["success"] = False
+                return res_out
+        else:
+            try:
+                safe_dir = _resolve_safe_dir(base_dir)
+                del_count = count_delete_targets(safe_dir, deletes)
+            except Exception:
+                del_count = len(deletes)
+            pre = check_destructive_delete_allowed(del_count, confirm=False)
+            if not pre.allowed:
+                fw_res = evaluate_or_request_approval(
+                    tool_name="extra_fs_batch",
+                    delete_count=del_count,
+                    confirm=False,
+                    caller_context="mcp",
+                    wait_sec=clamped_wait,
+                    metadata={"scope_key": fs_scope_key},
+                )
+                if fw_res.allowed:
+                    effective_confirm = True
+                else:
+                    aid_part = ""
+                    if ":" in str(fw_res.matched_rule or ""):
+                        aid_part = str(fw_res.matched_rule).split(":", 1)[1]
+                    return {
+                        "success": False,
+                        "status": fw_res.action_taken,
+                        "pending_approval": fw_res.action_taken == "pending_approval",
+                        "approval_id": aid_part,
+                        "operation": op_low,
+                        "matched_rule": fw_res.matched_rule,
+                        "error": fw_res.reason,
+                    }
 
     res = execute_fs_batch(
         operation=operation,
@@ -3098,7 +3276,7 @@ def extra_fs_batch(
         files=files,
         renames=renames,
         deletes=deletes,
-        confirm=confirm,
+        confirm=effective_confirm,
     )
 
     record_action_step("extra_fs_batch", {"operation": operation, "success": res.get("success")})
@@ -3878,12 +4056,13 @@ def extra_indicate_status(
 @server.tool()
 def extra_curate_skills(
     sanitize: bool = False,
+    os_filter: Optional[str] = None,
 ) -> Dict[str, Any]:
     """
 
     Curates, audits, and optionally sanitizes skill playbooks across workspace and user directories.
 
-    Detects corrupted skills, strips legacy unhardened evolved fast paths, removes mock skills,
+    Detects corrupted skills, tags OS compatibility, strips legacy unhardened evolved fast paths, removes mock skills,
 
     and returns a complete audit catalog of all verified active skills.
 
@@ -3893,9 +4072,11 @@ def extra_curate_skills(
 
         sanitize: If True, purges legacy/unhardened evolved fast paths and removes mock skill folders.
 
+        os_filter: Optional OS filter ('windows', 'macos', 'linux', 'cross_platform', or 'all').
+
     """
 
-    return curate_skill_library(sanitize=sanitize)
+    return curate_skill_library(sanitize=sanitize, os_filter=os_filter)
 
 
 # Active in-memory blueprints cache (declared above)
@@ -4679,40 +4860,260 @@ def extra_verify_state(
 @server.tool()
 def extra_child_session_status() -> Dict[str, Any]:
     """
-
-    Returns the real-time status and hardware isolation capabilities of the desktop session.
-
-    Probes Windows Terminal Services (WTS) Child Sessions (Tier 1),
-
-    Win32 Isolated Virtual Desktops (Tier 2), and Plane 2 Fast-Path execution (Tier 3).
-
+    Returns real-time status and hardware isolation capabilities of the desktop session.
     """
 
     ensure_dpi_aware()
 
     if sys.platform != "win32":
         return {
-            "success": True,
+            "success": False,
             "supported": False,
-            "platform": sys.platform,
-            "message": "Child session isolation is currently available on Windows.",
+            "message": "Child Session / VirtualDesktop isolation is currently supported on Windows.",
         }
 
     try:
         from extra.core.platform.windows.child_session import get_child_session_manager
 
         mgr = get_child_session_manager()
-
         status = mgr.get_status()
-
         status["success"] = True
-
         status["supported"] = True
-
         return status
 
     except Exception as e:
         return {"success": False, "error": str(e)}
+
+
+@server.tool()
+def extra_request_approval(
+    reason: str = "",
+    risk_level: str = "medium",
+    include_preview: bool = False,
+    wait_sec: int = 10,
+    approval_id: Optional[str] = None,
+    kind: str = "approval",
+) -> Dict[str, Any]:
+    """
+    Requests or polls out-of-band Human-in-the-Loop (HITL) approval / CAPTCHA handoff
+    via the Local Station Cockpit and Unified Mobile Bridge (Telegram / ntfy).
+
+    Enforces a strict <= 10s inline wait ceiling (`R3`) so HTTP `/mcp` callers receive
+    a clean `pending_approval` status token before gateway timeouts.
+    """
+    ensure_dpi_aware()
+    from extra.core.security.approval_gate import MCP_INLINE_WAIT_CEILING_SEC, get_approval_gate
+
+    gate = get_approval_gate()
+    try:
+        clamped_wait = max(0.0, min(MCP_INLINE_WAIT_CEILING_SEC, float(wait_sec)))
+    except (TypeError, ValueError):
+        clamped_wait = MCP_INLINE_WAIT_CEILING_SEC
+
+    clean_id = str(approval_id or "").strip()
+    if clean_id:
+        return gate.wait_for_decision(
+            clean_id,
+            timeout_sec=clamped_wait,
+            mode="mcp_inline",
+        ).to_dict()
+
+    t0 = time.monotonic()
+    rec = gate.create_request(
+        reason=reason or "Operator approval requested.",
+        risk_level=risk_level,
+        tool_name="extra_request_approval",
+        kind=kind,
+        include_preview=include_preview,
+    )
+    elapsed = time.monotonic() - t0
+    remaining_wait = clamped_wait if elapsed < 0.05 else max(0.0, clamped_wait - elapsed)
+    return gate.wait_for_decision(
+        rec.approval_id,
+        timeout_sec=remaining_wait,
+        mode="mcp_inline",
+    ).to_dict()
+
+
+_MCP_RECORDER_LOCK = threading.Lock()
+_MCP_WORKFLOW_RECORDER: Optional[Any] = None
+_MCP_WORKFLOW_META: Dict[str, str] = {}
+_MCP_WORKFLOW_LAST_COMPILED: Optional[Dict[str, Any]] = None
+
+
+def _finalize_mcp_recording(
+    *,
+    expected_rec: Optional[Any] = None,
+    slug: str = "",
+    name: str = "",
+    description: str = "",
+) -> Optional[Dict[str, Any]]:
+    from extra.core.workflows import compile_trace_to_workflow, slugify_workflow_name
+
+    global _MCP_WORKFLOW_RECORDER, _MCP_WORKFLOW_META, _MCP_WORKFLOW_LAST_COMPILED
+    with _MCP_RECORDER_LOCK:
+        rec = _MCP_WORKFLOW_RECORDER
+        if rec is None:
+            return None
+        if expected_rec is not None and rec is not expected_rec:
+            return None
+        meta = dict(_MCP_WORKFLOW_META)
+        _MCP_WORKFLOW_RECORDER = None
+        _MCP_WORKFLOW_META = {}
+
+    events = rec.stop()
+    target_slug = slugify_workflow_name(slug or meta.get("slug") or f"workflow-{int(time.time())}")
+    compiled = compile_trace_to_workflow(
+        slug=target_slug,
+        events=events,
+        name=name or meta.get("name") or target_slug,
+        description=description or meta.get("description") or "",
+    )
+    compiled["raw_events"] = len(events)
+    compiled["suppressed_secret_events"] = rec.get_redacted_event_count()
+    compiled["dropped_events"] = rec.dropped_events
+    with _MCP_RECORDER_LOCK:
+        _MCP_WORKFLOW_LAST_COMPILED = dict(compiled)
+    return compiled
+
+
+def _poll_mcp_recorder_stop_hotkey() -> Optional[Dict[str, Any]]:
+    with _MCP_RECORDER_LOCK:
+        rec = _MCP_WORKFLOW_RECORDER
+    if rec is not None and rec.wait_until_stopped(timeout=0.0):
+        return _finalize_mcp_recording(expected_rec=rec)
+    return None
+
+
+def _spawn_mcp_recorder_hotkey_watcher(rec: Any) -> None:
+    def _watch() -> None:
+        while not rec.wait_until_stopped(timeout=0.25):
+            if not rec.is_recording:
+                return
+        _finalize_mcp_recording(expected_rec=rec)
+
+    threading.Thread(target=_watch, daemon=True, name="ExtraMCPRecorderStopWatcher").start()
+
+
+@server.tool()
+def extra_workflow_record(
+    action: str = "start",
+    slug: str = "",
+    name: str = "",
+    description: str = "",
+    install_os_hooks: bool = True,
+) -> Dict[str, Any]:
+    """
+    Controls deterministic record-once workflow capture (`start`, `stop`, `status`, `list`).
+    Privacy-safe by default: password fields and sensitive windows are suppressed
+    to `is_secret_placeholder=True` with zero plaintext keystrokes stored.
+    """
+    ensure_dpi_aware()
+    from extra.core.workflows import (
+        WorkflowRecorder,
+        list_compiled_workflows,
+        slugify_workflow_name,
+    )
+
+    global _MCP_WORKFLOW_RECORDER, _MCP_WORKFLOW_META, _MCP_WORKFLOW_LAST_COMPILED
+    act = (action or "start").strip().lower()
+
+    if act == "list":
+        workflows = list_compiled_workflows()
+        return {"success": True, "count": len(workflows), "workflows": workflows}
+
+    if act == "status":
+        _poll_mcp_recorder_stop_hotkey()
+        with _MCP_RECORDER_LOCK:
+            rec = _MCP_WORKFLOW_RECORDER
+            meta = dict(_MCP_WORKFLOW_META)
+            last_compiled = dict(_MCP_WORKFLOW_LAST_COMPILED) if _MCP_WORKFLOW_LAST_COMPILED else None
+        if rec is None:
+            out_status: Dict[str, Any] = {"success": True, "recording": False}
+            if last_compiled is not None:
+                out_status["last_compiled"] = last_compiled
+            return out_status
+        return {
+            "success": True,
+            "recording": rec.is_recording,
+            "slug": meta.get("slug", ""),
+            "hook_mode": rec.hook_mode,
+            "captured_events": len(rec.get_events()),
+            "suppressed_secret_events": rec.get_redacted_event_count(),
+            "dropped_events": rec.dropped_events,
+        }
+
+    if act == "start":
+        clean_slug = slugify_workflow_name(slug or name or f"workflow-{int(time.time())}")
+        with _MCP_RECORDER_LOCK:
+            if _MCP_WORKFLOW_RECORDER is not None and _MCP_WORKFLOW_RECORDER.is_recording:
+                return {
+                    "success": False,
+                    "error": f"Recorder is already active for '{_MCP_WORKFLOW_META.get('slug', '')}'. Call action='stop' first.",
+                }
+            rec = WorkflowRecorder(install_os_hooks=bool(install_os_hooks))
+            try:
+                info = rec.start(slug=clean_slug, name=name or clean_slug, description=description)
+            except RuntimeError as exc:
+                return {"success": False, "error": str(exc)}
+            _MCP_WORKFLOW_RECORDER = rec
+            _MCP_WORKFLOW_LAST_COMPILED = None
+            _MCP_WORKFLOW_META = {
+                "slug": clean_slug,
+                "name": name or clean_slug,
+                "description": description or "",
+            }
+        _spawn_mcp_recorder_hotkey_watcher(rec)
+        return {"success": True, **info}
+
+    if act == "stop":
+        compiled = _finalize_mcp_recording(slug=slug, name=name, description=description)
+        if compiled is None:
+            with _MCP_RECORDER_LOCK:
+                last_compiled = dict(_MCP_WORKFLOW_LAST_COMPILED) if _MCP_WORKFLOW_LAST_COMPILED else None
+            if last_compiled is not None:
+                return last_compiled
+            return {"success": False, "error": "No active workflow recording to stop."}
+        return compiled
+
+    return {"success": False, "error": f"Unsupported action '{action}'. Use start, stop, status, or list."}
+
+
+@server.tool()
+def extra_workflow_run(
+    slug: str,
+    trigger_id: str = "",
+    unattended: bool = False,
+    dry_run: bool = False,
+    create_snapshot: bool = True,
+    rollback_on_failure: bool = False,
+    healing_provider: Optional[str] = None,
+    caller_context: Optional[str] = None,
+    approval_wait_sec: Optional[float] = None,
+    approved_by_id: str = "",
+) -> Dict[str, Any]:
+    """
+    Replays a compiled deterministic workflow (`flow.json`) at $0 Tier-1 cost with
+    shared Firewall / secret gate enforcement (`R6`), Pre-Run Snapshot, Level-1 fuzzy
+    anchor healing, and Chained Execution Receipts.
+    """
+    ensure_dpi_aware()
+    from extra.core.workflows import WorkflowRunner
+
+    eff_context = caller_context if caller_context is not None else ("cron" if unattended else "mcp")
+    runner = WorkflowRunner()
+    return runner.run_slug(
+        slug=slug,
+        trigger_id=trigger_id,
+        unattended=unattended,
+        dry_run=dry_run,
+        create_snapshot=create_snapshot,
+        rollback_on_failure=rollback_on_failure,
+        healing_provider=healing_provider,
+        caller_context=eff_context,
+        approval_wait_sec=approval_wait_sec,
+        approved_by_id=approved_by_id,
+    )
 
 
 @server.tool()
@@ -4873,7 +5274,7 @@ async def _telemetry_endpoint(request: Any) -> Any:
             "turns_saved": turns_saved,
             "top_apps": top_apps,
             "speed_mode": speed_mode_val,
-            "is_paused": _is_engine_paused,
+            "is_paused": bool(_is_engine_paused or getattr(_stall_breaker, "is_paused", False)),
             "last_action": _last_dispatched_action,
         }
     )
@@ -4996,6 +5397,9 @@ async def _reveal_endpoint(request: Any) -> Any:
     from pathlib import Path
 
     from starlette.responses import JSONResponse
+
+    if err_resp := _authorize_local_control_request(request):
+        return err_resp
 
     try:
         body = await request.json()
@@ -5176,6 +5580,9 @@ async def _speed_mode_endpoint(request: Any) -> Any:
 
     from starlette.responses import JSONResponse
 
+    if err_resp := _authorize_local_control_request(request):
+        return err_resp
+
     try:
         body = await request.json()
 
@@ -5192,8 +5599,9 @@ async def _speed_mode_endpoint(request: Any) -> Any:
 
 
 def _authorize_local_control_request(request: Any) -> Any:
-    """Enforces DNS rebinding Host validation and Bearer auth when configured."""
+    """Enforces DNS rebinding Host validation, anti-CSRF Origin/Sec-Fetch-Site checks, and Bearer auth."""
     import secrets
+    from urllib.parse import urlparse
 
     from starlette.responses import JSONResponse
 
@@ -5202,6 +5610,34 @@ def _authorize_local_control_request(request: Any) -> Any:
     if host_name not in ("127.0.0.1", "localhost", "::1", "[::1]", "testserver"):
         return JSONResponse(
             {"status": "error", "message": "Bad Request: Invalid Host header"}, status_code=400
+        )
+
+    origin = (request.headers.get("origin") or "").strip()
+    if origin:
+        if origin.lower() == "null":
+            return JSONResponse(
+                {"status": "error", "message": "Forbidden: Invalid Origin header"}, status_code=403
+            )
+        try:
+            parsed_orig = urlparse(origin)
+            orig_host = (parsed_orig.hostname or "").strip().lower()
+            if parsed_orig.scheme not in ("http", "https") or orig_host not in (
+                "127.0.0.1",
+                "localhost",
+                "::1",
+            ):
+                return JSONResponse(
+                    {"status": "error", "message": "Forbidden: Cross-origin request denied"}, status_code=403
+                )
+        except Exception:
+            return JSONResponse(
+                {"status": "error", "message": "Forbidden: Invalid Origin header"}, status_code=403
+            )
+
+    sec_fetch_site = (request.headers.get("sec-fetch-site") or "").strip().lower()
+    if sec_fetch_site and sec_fetch_site not in ("same-origin", "same-site", "none"):
+        return JSONResponse(
+            {"status": "error", "message": "Forbidden: Cross-site request denied"}, status_code=403
         )
 
     configured_token = os.environ.get("EXTRA_AUTH_TOKEN")
@@ -5213,6 +5649,13 @@ def _authorize_local_control_request(request: Any) -> Any:
             return JSONResponse(
                 {"status": "error", "message": "Unauthorized: Valid Bearer token required"}, status_code=401
             )
+    elif str(getattr(request, "method", "GET") or "GET").upper() in ("POST", "PUT", "DELETE", "PATCH"):
+        ctype = (request.headers.get("content-type") or "").strip().lower()
+        if ctype and ctype.split(";", 1)[0].strip() != "application/json":
+            return JSONResponse(
+                {"status": "error", "message": "Unsupported Media Type: application/json required"},
+                status_code=415,
+            )
     return None
 
 
@@ -5223,8 +5666,14 @@ async def _config_sync_endpoint(request: Any) -> Any:
     if err_resp := _authorize_local_control_request(request):
         return err_resp
 
+    from extra.core.config_secrets import CONFIG_SYNC_ALLOWLIST, merge_workflow_healing_patch
+
     try:
         body = await request.json()
+        if not isinstance(body, dict):
+            return JSONResponse(
+                {"status": "error", "config_saved": False, "message": "Invalid JSON object"}, status_code=400
+            )
         cfg_path = Path.home() / ".extra" / "config.json"
         cfg_path.parent.mkdir(parents=True, exist_ok=True)
         data: Dict[str, Any] = {}
@@ -5234,25 +5683,28 @@ async def _config_sync_endpoint(request: Any) -> Any:
                     data = json.load(f)
             except Exception:
                 data = {}
-        for k in [
-            "auth_token",
-            "relay_token",
-            "user_id",
-            "email",
-            "plan",
-            "is_local_mode",
-            "speed_mode",
-            "privacy_shield",
-            "privacy_blocked_windows",
-            "keep_awake",
-            "keep_awake_relay",
-            "keep_awake_mode",
-        ]:
+        for k in CONFIG_SYNC_ALLOWLIST:
             if k in body:
                 data[k] = body[k]
+
+        if isinstance(body.get("workflow_healing"), dict):
+            prev_wh = data.get("workflow_healing") if isinstance(data.get("workflow_healing"), dict) else {}
+            try:
+                data["workflow_healing"] = merge_workflow_healing_patch(body["workflow_healing"], prev_wh)
+            except ValueError as ve:
+                return JSONResponse(
+                    {"status": "error", "config_saved": False, "message": str(ve)}, status_code=400
+                )
+
         from extra.relay.client import save_extra_config
 
         save_extra_config(cfg_path, data)
+
+        if "speed_mode" in body and body["speed_mode"]:
+            try:
+                set_execution_mode(str(body["speed_mode"]), persist=False)
+            except Exception as mode_err:
+                logger.warning("Ignoring invalid speed_mode in /api/config/sync: %s", mode_err)
 
         # Reactive Relay Lifecycle Hook: Auto-start or stop relay based on credentials
         relay_token = data.get("relay_token")
@@ -5294,19 +5746,16 @@ async def _config_get_endpoint(request: Any) -> Any:
     if request.method == "POST":
         return await _config_sync_endpoint(request)
     try:
+        from extra.core.config_secrets import sanitize_config_payload
+
         cfg_path = Path.home() / ".extra" / "config.json"
         if cfg_path.exists():
             with open(cfg_path, "r", encoding="utf-8") as f:
                 data = json.load(f)
-                if isinstance(data, dict):
-                    for sec_key in ("auth_token", "relay_token", "passkey", "api_key"):
-                        val = data.get(sec_key)
-                        if isinstance(val, str) and val:
-                            data[sec_key] = f"***{val[-4:]}" if len(val) > 4 else "***"
-                return JSONResponse({"status": "ok", "config": data})
+                return JSONResponse({"status": "ok", "config": sanitize_config_payload(data)})
         return JSONResponse({"status": "ok", "config": {}})
     except Exception as e:
-        logger.error("Error in /api/relay/status: %s", e, exc_info=True)
+        logger.error("Error in /api/config: %s", e, exc_info=True)
         return JSONResponse({"status": "error", "message": str(e)}, status_code=500)
 
 
@@ -5378,6 +5827,9 @@ async def _relay_status_endpoint(request: Any) -> Any:
 async def _relay_start_endpoint(request: Any) -> Any:
     from starlette.responses import JSONResponse
 
+    if err_resp := _authorize_local_control_request(request):
+        return err_resp
+
     try:
         token = None
         try:
@@ -5426,6 +5878,9 @@ async def _relay_start_endpoint(request: Any) -> Any:
 async def _relay_stop_endpoint(request: Any) -> Any:
     from starlette.responses import JSONResponse
 
+    if err_resp := _authorize_local_control_request(request):
+        return err_resp
+
     try:
         from extra.relay.manager import RelayManager
 
@@ -5452,6 +5907,9 @@ async def _relay_stop_endpoint(request: Any) -> Any:
 async def _relay_ping_endpoint(request: Any) -> Any:
     from starlette.responses import JSONResponse
 
+    if err_resp := _authorize_local_control_request(request):
+        return err_resp
+
     try:
         from extra.relay.manager import RelayManager
 
@@ -5465,6 +5923,9 @@ async def _relay_ping_endpoint(request: Any) -> Any:
 async def _autostart_get_endpoint(request: Any) -> Any:
     from starlette.responses import JSONResponse
 
+    if err_resp := _authorize_local_control_request(request):
+        return err_resp
+
     try:
         from extra.core.platform.windows.autostart import get_autostart_info
 
@@ -5477,6 +5938,9 @@ async def _autostart_get_endpoint(request: Any) -> Any:
 @server.custom_route("/api/autostart", methods=["POST"])
 async def _autostart_post_endpoint(request: Any) -> Any:
     from starlette.responses import JSONResponse
+
+    if err_resp := _authorize_local_control_request(request):
+        return err_resp
 
     try:
         body = await request.json()
@@ -5505,6 +5969,9 @@ async def _autostart_post_endpoint(request: Any) -> Any:
 async def _clients_list_endpoint(request: Any) -> Any:
     from starlette.responses import JSONResponse
 
+    if err_resp := _authorize_local_control_request(request):
+        return err_resp
+
     try:
         from extra.core.onboard import detect_installed_clients
 
@@ -5530,6 +5997,9 @@ async def _clients_list_endpoint(request: Any) -> Any:
 async def _clients_configure_endpoint(request: Any) -> Any:
     from starlette.responses import JSONResponse
 
+    if err_resp := _authorize_local_control_request(request):
+        return err_resp
+
     try:
         body = await request.json()
         target_client = body.get("client_id")
@@ -5551,7 +6021,7 @@ async def _clients_configure_endpoint(request: Any) -> Any:
         success = configure_client(matched[0])
         return JSONResponse({"status": "ok", "results": {target_client: success}})
     except Exception as e:
-        logger.error("Error in /api/relay/status: %s", e, exc_info=True)
+        logger.error("Error in /api/clients/configure: %s", e, exc_info=True)
         return JSONResponse({"status": "error", "message": str(e)}, status_code=500)
 
 
@@ -5559,13 +6029,16 @@ async def _clients_configure_endpoint(request: Any) -> Any:
 async def _indicators_test_endpoint(request: Any) -> Any:
     from starlette.responses import JSONResponse
 
+    if err_resp := _authorize_local_control_request(request):
+        return err_resp
+
     try:
         from extra.core.onboard import run_sensory_handshake
 
         result = run_sensory_handshake(skip_handshake=False)
         return JSONResponse({"status": "ok", "handshake": result})
     except Exception as e:
-        logger.error("Error in /api/relay/status: %s", e, exc_info=True)
+        logger.error("Error in /api/indicators/test: %s", e, exc_info=True)
         return JSONResponse({"status": "error", "message": str(e)}, status_code=500)
 
 
@@ -5578,6 +6051,9 @@ async def _indicators_pulse_endpoint(request: Any) -> Any:
     after ~2.5s so the overlay never sticks on screen.
     """
     from starlette.responses import JSONResponse
+
+    if err_resp := _authorize_local_control_request(request):
+        return err_resp
 
     try:
         from extra.core.indicators import get_indicator_controller
@@ -5605,7 +6081,7 @@ async def _indicators_pulse_endpoint(request: Any) -> Any:
         _threading.Thread(target=_auto_complete, daemon=True).start()
         return JSONResponse({"status": "ok", "visual": True})
     except Exception as e:
-        logger.error("Error in /api/relay/status: %s", e, exc_info=True)
+        logger.error("Error in /api/indicators/pulse: %s", e, exc_info=True)
         return JSONResponse({"status": "error", "message": str(e)}, status_code=500)
 
 
@@ -5614,7 +6090,13 @@ async def _panic_stop_endpoint(request: Any) -> Any:
 
     global _is_engine_paused
 
+    import asyncio
+
     from starlette.responses import JSONResponse
+
+    if request is not None:
+        if err_resp := _authorize_local_control_request(request):
+            return err_resp
 
     _is_engine_paused = True
 
@@ -5624,7 +6106,21 @@ async def _panic_stop_endpoint(request: Any) -> Any:
     except Exception:
         pass
 
+    try:
+        from extra.core.security.approval_gate import get_approval_gate
+
+        get_approval_gate().abort_all(reason="Emergency panic stop triggered by operator.")
+    except Exception:
+        pass
+
     if sys.platform == "win32":
+        try:
+            from extra.core.platform.windows.child_session import get_child_session_manager
+
+            await asyncio.to_thread(get_child_session_manager().cancel_active_operations)
+        except Exception as exc:
+            logger.warning("Failed to cancel child session operations on panic stop: %s", exc)
+
         try:
             import win32api
             import win32con
@@ -5652,6 +6148,10 @@ async def _resume_endpoint(request: Any) -> Any:
 
     from starlette.responses import JSONResponse
 
+    if request is not None:
+        if err_resp := _authorize_local_control_request(request):
+            return err_resp
+
     _is_engine_paused = False
 
     try:
@@ -5663,31 +6163,278 @@ async def _resume_endpoint(request: Any) -> Any:
     return JSONResponse({"status": "ok", "is_paused": False, "message": "Automation resumed"})
 
 
-@server.custom_route("/api/dispatch", methods=["POST"])
-async def _dispatch_endpoint(request: Any) -> Any:
-    import os
-    import secrets
+@server.custom_route("/api/approvals", methods=["GET"])
+async def _list_approvals_endpoint(request: Any) -> Any:
+    from starlette.responses import JSONResponse
+
+    if request is not None:
+        if err_resp := _authorize_local_control_request(request):
+            return err_resp
+    from extra.core.security.approval_gate import get_approval_gate
+
+    return JSONResponse({"success": True, "pending": get_approval_gate().list_pending()})
+
+
+@server.custom_route("/api/approvals/{approval_id}/resolve", methods=["POST"])
+async def _resolve_approval_endpoint(request: Any) -> Any:
+    from starlette.responses import JSONResponse
+
+    if request is not None:
+        if err_resp := _authorize_local_control_request(request):
+            return err_resp
+    from extra.core.security.approval_gate import get_approval_gate
+
+    approval_id = str((getattr(request, "path_params", None) or {}).get("approval_id") or "").strip()
+    if not approval_id:
+        return JSONResponse({"success": False, "error": "missing_approval_id"}, status_code=400)
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"success": False, "error": "Invalid JSON body."}, status_code=400)
+    decision = str((body or {}).get("decision") or (body or {}).get("action") or "").strip()
+    ok = get_approval_gate().resolve(approval_id, decision, resolved_via="cockpit")
+    if not ok:
+        return JSONResponse({"success": False, "error": "not_found_or_already_resolved"}, status_code=409)
+    return JSONResponse(
+        {"success": True, "approval_id": approval_id, "decision": decision, "resolved_via": "cockpit"}
+    )
+
+
+@server.custom_route("/api/workflows", methods=["GET", "POST"])
+async def _workflows_endpoint(request: Any) -> Any:
+    import asyncio
+    import shutil
 
     from starlette.responses import JSONResponse
 
-    # 1. DNS Rebinding Protection: Host header validation
-    host_header = request.headers.get("host", "")
-    host_name = host_header.split(":")[0].strip().lower()
-    if host_name not in ("127.0.0.1", "localhost", "::1", "testserver"):
+    if request is not None:
+        if err_resp := _authorize_local_control_request(request):
+            return err_resp
+
+    from extra.core.workflows import (
+        get_workflow_dir,
+        get_workflows_skills_dir,
+        list_compiled_workflows,
+        load_workflow_definition,
+    )
+
+    if request.method == "GET":
+        _poll_mcp_recorder_stop_hotkey()
+        slug_q = str((getattr(request, "query_params", None) or {}).get("slug") or "").strip()
+        workflows = list_compiled_workflows()
+        with _MCP_RECORDER_LOCK:
+            rec = _MCP_WORKFLOW_RECORDER
+            meta = dict(_MCP_WORKFLOW_META)
+        rec_state = (
+            {
+                "recording": bool(rec.is_recording),
+                "slug": meta.get("slug", ""),
+                "hook_mode": rec.hook_mode,
+                "captured_events": len(rec.get_events()),
+                "suppressed_secret_events": rec.get_redacted_event_count(),
+            }
+            if rec is not None
+            else {
+                "recording": False,
+                "slug": "",
+                "hook_mode": "idle",
+                "captured_events": 0,
+                "suppressed_secret_events": 0,
+            }
+        )
+        out: Dict[str, Any] = {"success": True, "workflows": workflows, "recorder": rec_state}
+        if slug_q:
+            try:
+                out["selected"] = load_workflow_definition(slug_q).to_dict()
+            except FileNotFoundError:
+                return JSONResponse(
+                    {"success": False, "error": f"Workflow '{slug_q}' not found."}, status_code=404
+                )
+            except Exception as exc:
+                return JSONResponse({"success": False, "error": str(exc)}, status_code=400)
+        return JSONResponse(out)
+
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"success": False, "error": "Invalid JSON body."}, status_code=400)
+
+    action = str((body or {}).get("action") or "").strip().lower()
+    slug = str((body or {}).get("slug") or "").strip()
+
+    if action == "start_record":
+        res = await asyncio.to_thread(
+            extra_workflow_record,
+            action="start",
+            slug=slug,
+            name=str((body or {}).get("name") or ""),
+            description=str((body or {}).get("description") or ""),
+            install_os_hooks=bool((body or {}).get("install_os_hooks", True)),
+        )
+        return JSONResponse(res, status_code=200 if res.get("success") else 400)
+
+    if action == "stop_record":
+        res = await asyncio.to_thread(
+            extra_workflow_record,
+            action="stop",
+            slug=slug,
+            name=str((body or {}).get("name") or ""),
+            description=str((body or {}).get("description") or ""),
+        )
+        return JSONResponse(res, status_code=200 if res.get("success") else 400)
+
+    if action == "run":
+        if not slug:
+            return JSONResponse({"success": False, "error": "slug is required"}, status_code=400)
+        res = await asyncio.to_thread(
+            extra_workflow_run,
+            slug=slug,
+            trigger_id=str((body or {}).get("trigger_id") or "cockpit"),
+            unattended=bool((body or {}).get("unattended", False)),
+            dry_run=bool((body or {}).get("dry_run", False)),
+            create_snapshot=bool((body or {}).get("create_snapshot", True)),
+            rollback_on_failure=bool((body or {}).get("rollback_on_failure", False)),
+            healing_provider=(body or {}).get("healing_provider"),
+            caller_context="cockpit",
+            approved_by_id=str((body or {}).get("approved_by_id") or ""),
+        )
+        return JSONResponse(res, status_code=200 if res.get("success") else 400)
+
+    if action == "delete":
+        if not slug:
+            return JSONResponse({"success": False, "error": "slug is required"}, status_code=400)
+        try:
+            root = get_workflows_skills_dir().resolve()
+            wf_dir = get_workflow_dir(slug).resolve()
+            wf_dir.relative_to(root)
+            if wf_dir.is_dir():
+                shutil.rmtree(wf_dir)
+                return JSONResponse({"success": True, "deleted": slug})
+            return JSONResponse({"success": False, "error": "Workflow directory not found."}, status_code=404)
+        except Exception as exc:
+            return JSONResponse({"success": False, "error": str(exc)}, status_code=400)
+
+    return JSONResponse({"success": False, "error": f"Unsupported action '{action}'"}, status_code=400)
+
+
+@server.custom_route("/api/schedules", methods=["GET", "POST", "DELETE"])
+async def _schedules_endpoint(request: Any) -> Any:
+    import asyncio
+
+    from starlette.responses import JSONResponse
+
+    if request is not None:
+        if err_resp := _authorize_local_control_request(request):
+            return err_resp
+
+    from extra.core.memory.sqlite_store import sqlite_get_workflow_schedule, sqlite_upsert_workflow_schedule
+    from extra.core.workflows import WorkflowScheduler, compute_next_run_ts
+
+    sched = WorkflowScheduler()
+
+    if request.method == "GET":
+        return JSONResponse({"success": True, "schedules": sched.list_schedules()})
+
+    if request.method == "DELETE":
+        sid = str((getattr(request, "query_params", None) or {}).get("id") or "").strip()
+        if not sid:
+            try:
+                body = await request.json()
+                sid = str((body or {}).get("id") or "").strip()
+            except Exception:
+                sid = ""
+        if not sid:
+            return JSONResponse({"success": False, "error": "Missing schedule id"}, status_code=400)
+        deleted = sched.unschedule_workflow(sid)
         return JSONResponse(
-            {"status": "error", "message": "Bad Request: Invalid Host header"}, status_code=400
+            {"success": bool(deleted), "schedule_id": sid}, status_code=200 if deleted else 404
         )
 
-    # 2. Check authorization token if configured in environment
-    configured_token = os.environ.get("EXTRA_AUTH_TOKEN")
-    if configured_token:
-        auth_h = request.headers.get("authorization", "")
-        if not auth_h.startswith("Bearer ") or not secrets.compare_digest(
-            auth_h[7:].strip(), configured_token
-        ):
+    try:
+        body = await request.json()
+    except Exception:
+        return JSONResponse({"success": False, "error": "Invalid JSON body."}, status_code=400)
+
+    action = str((body or {}).get("action") or "create").strip().lower()
+    if action == "create":
+        slug = str((body or {}).get("slug") or "").strip()
+        cron_expr = str((body or {}).get("cron_expr") or "").strip()
+        if not slug or not cron_expr:
             return JSONResponse(
-                {"status": "error", "message": "Unauthorized: Valid Bearer token required"}, status_code=401
+                {"success": False, "error": "slug and cron_expr are required."}, status_code=400
             )
+        try:
+            created = WorkflowScheduler(utc=bool((body or {}).get("utc", False))).schedule_workflow(
+                slug=slug,
+                cron_expr=cron_expr,
+                schedule_id=(body or {}).get("id"),
+                enabled=bool((body or {}).get("enabled", True)),
+                notify_bridge=bool((body or {}).get("notify_bridge", False)),
+            )
+            return JSONResponse({"success": True, "schedule": created})
+        except Exception as exc:
+            return JSONResponse({"success": False, "error": str(exc)}, status_code=400)
+
+    if action == "toggle":
+        sid = str((body or {}).get("id") or "").strip()
+        existing = sqlite_get_workflow_schedule(sid) if sid else None
+        if not existing:
+            return JSONResponse({"success": False, "error": "Schedule not found."}, status_code=404)
+        want_enabled = bool((body or {}).get("enabled", not existing["enabled"]))
+        sched_utc = bool(existing.get("utc", False))
+        next_ts = existing["next_run_ts"]
+        if want_enabled:
+            try:
+                next_ts = compute_next_run_ts(existing["cron_expr"], utc=sched_utc)
+            except Exception:
+                pass
+        updated = sqlite_upsert_workflow_schedule(
+            schedule_id=existing["id"],
+            slug=existing["slug"],
+            cron_expr=existing["cron_expr"],
+            next_run_ts=next_ts,
+            enabled=want_enabled,
+            notify_bridge=bool(existing.get("notify_bridge", False)),
+            utc=sched_utc,
+            last_status=str(existing.get("last_status") or "scheduled"),
+        )
+        return JSONResponse({"success": True, "schedule": updated})
+
+    if action == "run_now":
+        slug = str((body or {}).get("slug") or "").strip()
+        if not slug:
+            return JSONResponse({"success": False, "error": "slug is required."}, status_code=400)
+        res = await asyncio.to_thread(
+            extra_workflow_run, slug=slug, trigger_id="schedule:manual", unattended=True
+        )
+        return JSONResponse(res, status_code=200 if res.get("success") else 400)
+
+    return JSONResponse({"success": False, "error": f"Unsupported action '{action}'"}, status_code=400)
+
+
+@server.custom_route("/api/schedules/{schedule_id}", methods=["DELETE"])
+async def _schedule_delete_by_id_endpoint(request: Any) -> Any:
+    from starlette.responses import JSONResponse
+
+    if request is not None:
+        if err_resp := _authorize_local_control_request(request):
+            return err_resp
+
+    from extra.core.workflows import WorkflowScheduler
+
+    sid = str((getattr(request, "path_params", None) or {}).get("schedule_id") or "").strip()
+    if not sid:
+        return JSONResponse({"success": False, "error": "Missing schedule_id"}, status_code=400)
+    deleted = WorkflowScheduler().unschedule_workflow(sid)
+    return JSONResponse({"success": bool(deleted), "schedule_id": sid}, status_code=200 if deleted else 404)
+
+
+@server.custom_route("/api/dispatch", methods=["POST"])
+async def _dispatch_endpoint(request: Any) -> Any:
+    from starlette.responses import JSONResponse
+
+    if err_resp := _authorize_local_control_request(request):
+        return err_resp
 
     try:
         body = await request.json()
@@ -6048,10 +6795,19 @@ def create_unified_mcp_app() -> Any:
         )
     ]
 
+    async def _json_not_found(request: Any, exc: Any) -> Any:
+        from starlette.responses import JSONResponse
+
+        return JSONResponse(
+            {"status": "error", "error": "Not found", "path": request.url.path},
+            status_code=404,
+        )
+
     return Starlette(
         debug=server.settings.debug,
         routes=routes,
         middleware=middleware,
+        exception_handlers={404: _json_not_found},
         lifespan=lifespan,
     )
 
@@ -6214,6 +6970,20 @@ def run_sse_server(
 
     finally:
         try:
+            from extra.core.workflows import get_workflow_scheduler
+
+            get_workflow_scheduler().stop()
+        except Exception:
+            pass
+
+        try:
+            from extra.core.memory.sqlite_store import close_sqlite_connections
+
+            close_sqlite_connections()
+        except Exception:
+            pass
+
+        try:
             from extra.relay.manager import RelayManager
 
             RelayManager.get_instance().stop()
@@ -6305,6 +7075,14 @@ def main(
     except Exception as e:
         logger.debug("First-run activation check skipped: %s", e)
 
+    if transport in ("sse", "http", "streamable-http"):
+        try:
+            from extra.core.workflows import get_workflow_scheduler
+
+            get_workflow_scheduler().start()
+        except Exception as e:
+            logger.debug("Workflow scheduler startup skipped: %s", e)
+
     if transport in ("sse", "http"):
         run_sse_server(
             host=host, port=port, auth_token=auth_token, allowed_hosts=allowed_hosts, tunnel=tunnel
@@ -6319,12 +7097,34 @@ def main(
 
         server.settings.port = port
 
-        server.run(transport="streamable-http")
+        try:
+            server.run(transport="streamable-http")
+        finally:
+            try:
+                from extra.core.workflows import get_workflow_scheduler
+
+                get_workflow_scheduler().stop()
+            except Exception:
+                pass
+            try:
+                from extra.core.memory.sqlite_store import close_sqlite_connections
+
+                close_sqlite_connections()
+            except Exception:
+                pass
 
     else:
         logger.info("Extra Flashless MCP Server initializing on stdio transport...")
 
-        server.run(transport="stdio")
+        try:
+            server.run(transport="stdio")
+        finally:
+            try:
+                from extra.core.memory.sqlite_store import close_sqlite_connections
+
+                close_sqlite_connections()
+            except Exception:
+                pass
 
 
 if __name__ == "__main__":

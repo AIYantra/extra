@@ -8,17 +8,23 @@ from __future__ import annotations
 import datetime
 import json
 import logging
-from typing import Any, Dict, List, Optional
+from pathlib import Path
+from typing import Any, Dict, Optional
 
-from extra.core.memory.db import close_memory_db, get_memory_connection, has_kuzu
+from extra.core.memory.db import get_memory_connection, has_kuzu
+from extra.core.memory.embeddings import cosine_similarity, get_embedding
 from extra.core.memory.sqlite_store import (
+    sqlite_recall_app_session,
     sqlite_recall_memory,
     sqlite_recall_soul_decision,
-    sqlite_recall_app_session,
 )
-from extra.core.memory.embeddings import cosine_similarity, get_embedding
 
 logger = logging.getLogger("Extra-Memory-Recall")
+
+
+def _use_legacy_kuzu(custom_db_path: Optional[Any] = None) -> bool:
+    """Uses legacy KùzuDB only when explicitly passed a .kuzu path by legacy callers/tests."""
+    return custom_db_path is not None and str(custom_db_path).lower().endswith(".kuzu") and has_kuzu()
 
 
 def recall_memory(
@@ -33,13 +39,18 @@ def recall_memory(
     Performs hybrid vector similarity on task goals + Cypher graph traversal.
     """
     try:
-        if not has_kuzu():
+        if not _use_legacy_kuzu(custom_db_path):
+            sqlite_path = (
+                Path(custom_db_path)
+                if custom_db_path and not str(custom_db_path).lower().endswith(".kuzu")
+                else None
+            )
             return sqlite_recall_memory(
                 query=query,
                 app_name=app_name,
                 top_k=top_k,
                 min_similarity=min_similarity,
-                custom_path=custom_db_path,
+                custom_path=sqlite_path,
             )
         conn = get_memory_connection(custom_db_path)
         query_vec = get_embedding(query)
@@ -67,16 +78,18 @@ def recall_memory(
             t_id, goal, summary, ts, dur, steps, success, emb = row
             sim = cosine_similarity(query_vec, emb)
             if sim >= min_similarity:
-                candidates.append({
-                    "task_id": t_id,
-                    "goal": goal,
-                    "summary": summary,
-                    "timestamp": ts,
-                    "duration_ms": dur,
-                    "total_steps": steps,
-                    "success": success,
-                    "similarity": round(sim, 3),
-                })
+                candidates.append(
+                    {
+                        "task_id": t_id,
+                        "goal": goal,
+                        "summary": summary,
+                        "timestamp": ts,
+                        "duration_ms": dur,
+                        "total_steps": steps,
+                        "success": success,
+                        "similarity": round(sim, 3),
+                    }
+                )
 
         # Sort by similarity descending
         candidates.sort(key=lambda x: x["similarity"], reverse=True)
@@ -126,14 +139,20 @@ def recall_memory(
                 try:
                     p_obj = json.loads(param_preview)
                     # summarize
-                    param_preview = {k: v for k, v in p_obj.items() if k in ["app_name", "window_title", "text", "keys", "delta", "action", "url"]}
-                except:
+                    param_preview = {
+                        k: v
+                        for k, v in p_obj.items()
+                        if k in ["app_name", "window_title", "text", "keys", "delta", "action", "url"]
+                    }
+                except Exception:
                     pass
-                key_steps.append({
-                    "step": r[0],
-                    "tool": r[1],
-                    "params": param_preview,
-                })
+                key_steps.append(
+                    {
+                        "step": r[0],
+                        "tool": r[1],
+                        "params": param_preview,
+                    }
+                )
 
             human_time = datetime.datetime.fromtimestamp(task["timestamp"]).strftime("%Y-%m-%d %H:%M:%S")
 
@@ -150,30 +169,36 @@ def recall_memory(
                 soul_decisions = []
                 while dec_res.has_next():
                     dr = dec_res.get_next()
-                    soul_decisions.append({
-                        "decision_type": dr[0],
-                        "condition": dr[1],
-                        "result": dr[2],
-                        "confidence": dr[3],
-                    })
+                    soul_decisions.append(
+                        {
+                            "decision_type": dr[0],
+                            "condition": dr[1],
+                            "result": dr[2],
+                            "confidence": dr[3],
+                        }
+                    )
             except Exception:
                 soul_decisions = []
 
-            enriched_results.append({
-                "task_id": t_id,
-                "goal": task["goal"],
-                "summary": task["summary"],
-                "datetime": human_time,
-                "similarity": task["similarity"],
-                "success": task["success"],
-                "apps": apps,
-                "artifacts": artifacts,
-                "key_steps": key_steps,
-                "soul_decisions": soul_decisions,
-            })
+            enriched_results.append(
+                {
+                    "task_id": t_id,
+                    "goal": task["goal"],
+                    "summary": task["summary"],
+                    "datetime": human_time,
+                    "similarity": task["similarity"],
+                    "success": task["success"],
+                    "apps": apps,
+                    "artifacts": artifacts,
+                    "key_steps": key_steps,
+                    "soul_decisions": soul_decisions,
+                }
+            )
 
         # 3. Query Quirks / Workarounds for relevant apps
-        queried_apps = [app_name] if app_name else [a["name"] for t in enriched_results for a in t.get("apps", [])]
+        queried_apps = (
+            [app_name] if app_name else [a["name"] for t in enriched_results for a in t.get("apps", [])]
+        )
         for app in set(queried_apps):
             if not app:
                 continue
@@ -188,12 +213,14 @@ def recall_memory(
             )
             while q_res.has_next():
                 r = q_res.get_next()
-                app_quirks.append({
-                    "app": r[0],
-                    "issue": r[1],
-                    "workaround": r[2],
-                    "playbook": r[3],
-                })
+                app_quirks.append(
+                    {
+                        "app": r[0],
+                        "issue": r[1],
+                        "workaround": r[2],
+                        "playbook": r[3],
+                    }
+                )
 
         # 4. Check for active environmental session / browser profile
         session_info = None
@@ -251,13 +278,18 @@ def recall_soul_decision(
         return None
 
     cache_key = f"{app_name or ''}:{cond_clean}"
-    if not has_kuzu():
-        ret = sqlite_recall_soul_decision(condition, app_name, custom_db_path)
+    if custom_db_path is None and cache_key in _SOUL_DECISION_CACHE:
+        return _SOUL_DECISION_CACHE[cache_key]
+    if not _use_legacy_kuzu(custom_db_path):
+        sqlite_path = (
+            Path(custom_db_path)
+            if custom_db_path and not str(custom_db_path).lower().endswith(".kuzu")
+            else None
+        )
+        ret = sqlite_recall_soul_decision(condition, app_name, sqlite_path)
         if custom_db_path is None:
             _SOUL_DECISION_CACHE[cache_key] = ret
         return ret
-    if custom_db_path is None and cache_key in _SOUL_DECISION_CACHE:
-        return _SOUL_DECISION_CACHE[cache_key]
 
     try:
         conn = get_memory_connection(custom_db_path, max_retries=0)
@@ -373,14 +405,18 @@ def recall_app_session(
     Returns matching session dict or None if not found.
     """
     clean_service = service_name.strip().lower()
-    if not has_kuzu():
-        ret = sqlite_recall_app_session(service_name, custom_db_path)
+    if custom_db_path is None and clean_service in _APP_SESSION_CACHE:
+        return _APP_SESSION_CACHE[clean_service]
+    if not _use_legacy_kuzu(custom_db_path):
+        sqlite_path = (
+            Path(custom_db_path)
+            if custom_db_path and not str(custom_db_path).lower().endswith(".kuzu")
+            else None
+        )
+        ret = sqlite_recall_app_session(service_name, sqlite_path)
         if custom_db_path is None:
             _APP_SESSION_CACHE[clean_service] = ret
         return ret
-
-    if custom_db_path is None and clean_service in _APP_SESSION_CACHE:
-        return _APP_SESSION_CACHE[clean_service]
 
     try:
         conn = get_memory_connection(custom_db_path, max_retries=0)
@@ -411,5 +447,3 @@ def recall_app_session(
     if custom_db_path is None:
         _APP_SESSION_CACHE[clean_service] = None
     return None
-
-

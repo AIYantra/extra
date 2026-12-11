@@ -8,8 +8,9 @@ from __future__ import annotations
 
 import ctypes
 import sys
+import threading
 from ctypes import wintypes
-from typing import Any, List, Tuple, Union
+from typing import Any, Dict, List, Optional, Tuple, Union
 
 from extra.core.platform.base import (
     AbstractGeometry,
@@ -71,13 +72,22 @@ class POINT(ctypes.Structure):
 
 
 # Monitor enumeration callback type
-MONITORENUMPROC = ctypes.WINFUNCTYPE(
-    wintypes.BOOL,
-    wintypes.HMONITOR,
-    wintypes.HDC,
-    ctypes.POINTER(RECT),
-    wintypes.LPARAM,
-)
+if sys.platform == "win32" and hasattr(ctypes, "WINFUNCTYPE"):
+    MONITORENUMPROC = ctypes.WINFUNCTYPE(
+        wintypes.BOOL,
+        wintypes.HMONITOR,
+        wintypes.HDC,
+        ctypes.POINTER(RECT),
+        wintypes.LPARAM,
+    )
+else:
+    MONITORENUMPROC = ctypes.CFUNCTYPE(
+        wintypes.BOOL,
+        wintypes.HMONITOR,
+        wintypes.HDC,
+        ctypes.POINTER(RECT),
+        wintypes.LPARAM,
+    )
 
 
 _dpi_initialized = False
@@ -130,41 +140,71 @@ def ensure_dpi_aware() -> bool:
     return False
 
 
+_DESKTOP_HANDLE_CACHE: Dict[str, int] = {}
+_DESKTOP_CACHE_LOCK = threading.Lock()
+
+
+def _wts_session_id_for_current_process() -> Optional[int]:
+    """Returns current Win32 process WTS session ID or None if unavailable."""
+    if kernel32 is None or not hasattr(kernel32, "ProcessIdToSessionId"):
+        return None
+    try:
+        my_session = wintypes.DWORD()
+        my_pid = kernel32.GetCurrentProcessId()
+        if kernel32.ProcessIdToSessionId(my_pid, ctypes.byref(my_session)):
+            return int(my_session.value)
+    except Exception:
+        pass
+    return None
+
+
 def is_current_session_active_console() -> bool:
-    """Verifies that the current process belongs to the active interactive console session."""
+    """
+    Verifies that the current process belongs to the active console session.
+    """
     if not hasattr(kernel32, "WTSGetActiveConsoleSessionId") or not hasattr(kernel32, "ProcessIdToSessionId"):
         return True
     try:
-        active_session = kernel32.WTSGetActiveConsoleSessionId()
+        active_session = int(kernel32.WTSGetActiveConsoleSessionId())
         if active_session == 0xFFFFFFFF:
             return True
-        my_session = wintypes.DWORD()
-        my_pid = kernel32.GetCurrentProcessId()
-        kernel32.ProcessIdToSessionId(my_pid, ctypes.byref(my_session))
-        return my_session.value == active_session
+        my_sid = _wts_session_id_for_current_process()
+        if my_sid is None:
+            return True
+        return my_sid == active_session
     except Exception:
         return True
 
 
-def attach_input_desktop() -> bool:
+def _get_desktop_name(h_desk: Any) -> str:
+    """Queries Win32 desktop object name via UOI_NAME (index 2)."""
+    if not h_desk or user32 is None:
+        return ""
+    try:
+        user32.GetUserObjectInformationW.argtypes = [
+            wintypes.HANDLE,
+            wintypes.INT,
+            ctypes.c_void_p,
+            wintypes.DWORD,
+            ctypes.POINTER(wintypes.DWORD),
+        ]
+        user32.GetUserObjectInformationW.restype = wintypes.BOOL
+        buf = ctypes.create_unicode_buffer(256)
+        needed = wintypes.DWORD(0)
+        if user32.GetUserObjectInformationW(h_desk, 2, buf, 512, ctypes.byref(needed)):
+            return str(buf.value or "")
+    except Exception:
+        pass
+    return ""
+
+
+def attach_input_desktop(prefer_virtual: bool = False) -> bool:
     """
-    Attaches the current calling thread to the active interactive input desktop
-    or isolated child virtual desktop if active.
-    Required for background agents, subshells, and automation services on Windows.
+    Attaches the current calling thread to the active interactive input desktop.
     """
     # Cross-session isolation check: prevent attaching to desktop from non-interactive sessions
     if not is_current_session_active_console():
         return False
-
-    try:
-        from extra.core.platform.windows.child_session import SessionTier, get_child_session_manager
-
-        mgr = get_child_session_manager()
-        if mgr and mgr.is_active() and mgr.get_active_tier() == SessionTier.TIER_2_VIRTUAL_DESKTOP:
-            if mgr.attach_worker_thread():
-                return True
-    except Exception:
-        pass
 
     try:
         user32.OpenInputDesktop.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
@@ -173,13 +213,45 @@ def attach_input_desktop() -> bool:
         user32.SetThreadDesktop.restype = wintypes.BOOL
         user32.GetThreadDesktop.argtypes = [wintypes.DWORD]
         user32.GetThreadDesktop.restype = wintypes.HANDLE
+        user32.CloseDesktop.argtypes = [wintypes.HANDLE]
+        user32.CloseDesktop.restype = wintypes.BOOL
 
         curDesk = user32.GetThreadDesktop(kernel32.GetCurrentThreadId())
+        cur_name = _get_desktop_name(curDesk)
         hDesk = user32.OpenInputDesktop(0, False, DESKTOP_ALL)
-        if hDesk and hDesk != curDesk:
-            res = user32.SetThreadDesktop(hDesk)
-            return bool(res)
-        return True
+        if not hDesk:
+            return False
+
+        inp_name = _get_desktop_name(hDesk)
+        if cur_name and inp_name and cur_name == inp_name:
+            user32.CloseDesktop(hDesk)
+            return True
+
+        # Keep one live desktop handle per distinct desktop name so SetThreadDesktop
+        # never retains a closed/reused handle slot while avoiding handle leaks across calls.
+        target_handle: Optional[int] = None
+        close_new = False
+        if inp_name:
+            with _DESKTOP_CACHE_LOCK:
+                cached = _DESKTOP_HANDLE_CACHE.get(inp_name)
+                if cached and _get_desktop_name(cached) == inp_name:
+                    target_handle = cached
+                    close_new = True
+                else:
+                    _DESKTOP_HANDLE_CACHE[inp_name] = int(hDesk)
+                    target_handle = int(hDesk)
+        else:
+            target_handle = int(hDesk)
+
+        res = bool(user32.SetThreadDesktop(target_handle))
+        if close_new:
+            user32.CloseDesktop(hDesk)
+        elif not res and inp_name:
+            with _DESKTOP_CACHE_LOCK:
+                if _DESKTOP_HANDLE_CACHE.get(inp_name) == int(hDesk):
+                    _DESKTOP_HANDLE_CACHE.pop(inp_name, None)
+            user32.CloseDesktop(hDesk)
+        return res
     except Exception:
         pass
     return False
@@ -187,7 +259,7 @@ def attach_input_desktop() -> bool:
 
 def get_monitors_info() -> List[MonitorInfo]:
     """
-    Discovers all physical and virtual monitors with their bounding coordinates,
+    Discovers all physical monitors with their bounding coordinates,
     primary status, and exact DPI scaling factors.
     """
     ensure_dpi_aware()
@@ -442,6 +514,5 @@ class WindowsGeometry(AbstractGeometry):
         return clamp_coordinates(phys_x, phys_y, monitor_index)
 
 
-# Automatically initialize DPI awareness and attach input desktop on module import
-ensure_dpi_aware()
-attach_input_desktop()
+# DPI awareness and desktop attachment are initialized lazily by public geometry calls
+# so importing `geometry` has no side effects on process/desktop state.

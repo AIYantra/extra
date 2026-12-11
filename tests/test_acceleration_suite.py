@@ -10,7 +10,6 @@ Validates:
 
 from __future__ import annotations
 
-import os
 import shutil
 import sys
 import tempfile
@@ -18,18 +17,17 @@ import unittest
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-from extra.core.focus import get_work_area, snap_layout, snap_window
+from extra.core.focus import get_work_area, snap_layout
 from extra.core.input_engine import execute_batch_actions
 from extra.fastpath.fs import execute_fs_batch
 from extra.mcp.server import (
     extra_batch_actions,
-    extra_fs_batch,
-    extra_snap_layout,
     server,
 )
 
-
-PLATFORM_NAME = "windows" if sys.platform == "win32" else ("linux" if sys.platform.startswith("linux") else "macos")
+PLATFORM_NAME = (
+    "windows" if sys.platform == "win32" else ("linux" if sys.platform.startswith("linux") else "macos")
+)
 
 
 class TestAccelerationSuite(unittest.TestCase):
@@ -89,15 +87,17 @@ class TestAccelerationSuite(unittest.TestCase):
         """Verify get_work_area returns a non-empty 4-tuple of display coordinates."""
         wa = get_work_area(0)
         self.assertEqual(len(wa), 4)
-        l, t, r, b = wa
-        self.assertGreaterEqual(r, l)
-        self.assertGreaterEqual(b, t)
+        left, top, right, bottom = wa
+        self.assertGreaterEqual(right, left)
+        self.assertGreaterEqual(bottom, top)
 
     @unittest.skipUnless(sys.platform == "win32", "Windows-specific snap layout")
     def test_snap_layout_side_by_side(self):
         """Verify snap_layout arranges left and right windows in a single step."""
-        with patch("extra.core.platform.windows.focus.find_window_by_title") as mock_find, \
-             patch("extra.core.platform.windows.focus.snap_window") as mock_snap:
+        with (
+            patch("extra.core.platform.windows.focus.find_window_by_title") as mock_find,
+            patch("extra.core.platform.windows.focus.snap_window") as mock_snap,
+        ):
             mock_win_left = MagicMock()
             mock_win_left.hwnd = 11111
             mock_win_right = MagicMock()
@@ -119,8 +119,10 @@ class TestAccelerationSuite(unittest.TestCase):
     @unittest.skipUnless(sys.platform == "win32", "Windows-specific snap layout")
     def test_snap_layout_thirds(self):
         """Verify snap_layout arranges 3 windows into thirds across the screen."""
-        with patch("extra.core.platform.windows.focus.find_window_by_title") as mock_find, \
-             patch("extra.core.platform.windows.focus.snap_window") as mock_snap:
+        with (
+            patch("extra.core.platform.windows.focus.find_window_by_title") as mock_find,
+            patch("extra.core.platform.windows.focus.snap_window") as mock_snap,
+        ):
             mock_calc = MagicMock(hwnd=100)
             mock_paint = MagicMock(hwnd=200)
             mock_notepad = MagicMock(hwnd=300)
@@ -155,18 +157,18 @@ class TestAccelerationSuite(unittest.TestCase):
     @unittest.skipUnless(sys.platform == "win32", "Windows-specific snap layout")
     def test_snap_layout_missing_window_reporting(self):
         """Verify snap_layout returns success=False and actionable error when a target window is missing."""
-        with patch("extra.core.platform.windows.focus.find_window_by_title") as mock_find, \
-             patch("extra.core.platform.windows.focus.snap_window") as mock_snap, \
-             patch("extra.core.platform.windows.focus.list_windows") as mock_list:
+        with (
+            patch("extra.core.platform.windows.focus.find_window_by_title") as mock_find,
+            patch("extra.core.platform.windows.focus.snap_window") as mock_snap,
+            patch("extra.core.platform.windows.focus.list_windows") as mock_list,
+        ):
             mock_win_left = MagicMock()
             mock_win_left.hwnd = 11111
 
             # Left window found, right window not found
-            mock_find.side_effect = lambda q, **kwargs: (
-                mock_win_left if "notepad" in q.lower() else None
-            )
+            mock_find.side_effect = lambda q, **kwargs: mock_win_left if "notepad" in q.lower() else None
             mock_snap.return_value = True
-            
+
             mock_w1 = MagicMock()
             mock_w1.title = "Notepad"
             mock_w2 = MagicMock()
@@ -264,7 +266,7 @@ class TestAccelerationSuite(unittest.TestCase):
         self.assertIn("error", blocked_res)
         self.assertIn("protected system path", blocked_res["error"])
 
-        # 2. Block arbitrary deletion of system root paths
+        # 2. Block arbitrary deletion of system root paths without walking them or triggering bulk confirm
         del_sys_res = execute_fs_batch(
             operation="batch_delete",
             base_dir=self.temp_dir,
@@ -273,6 +275,18 @@ class TestAccelerationSuite(unittest.TestCase):
         self.assertTrue(del_sys_res["success"])
         self.assertEqual(del_sys_res["deleted_count"], 0)
         self.assertIn("Protected system path blocked", del_sys_res["items"][0]["error"])
+
+        # 3. Regression ISSUE-001: Mixing protected path + >5 real sandbox files still enforces bulk firewall confirm
+        for idx in range(6):
+            (Path(self.temp_dir) / f"bulk_{idx}.txt").write_text("x", encoding="utf-8")
+        mixed_res = execute_fs_batch(
+            operation="batch_delete",
+            base_dir=self.temp_dir,
+            deletes=[sys_dir] + [f"bulk_{idx}.txt" for idx in range(6)],
+            confirm=False,
+        )
+        self.assertFalse(mixed_res["success"])
+        self.assertEqual(mixed_res.get("status"), "confirmation_required")
 
     # ── 4. MCP Tools Registration Tests ────────────────────────────────────────
 

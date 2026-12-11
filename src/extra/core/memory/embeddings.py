@@ -9,7 +9,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import math
-from typing import List, Optional
+from typing import List
 
 logger = logging.getLogger("Extra-Memory-Embeddings")
 
@@ -23,6 +23,7 @@ def get_embedding_model():
     if _EMBED_MODEL is None:
         try:
             from fastembed import TextEmbedding
+
             _EMBED_MODEL = TextEmbedding(model_name="BAAI/bge-small-en-v1.5")
             logger.info("Initialized FastEmbed ONNX model (BAAI/bge-small-en-v1.5)")
         except Exception as ex:
@@ -62,7 +63,7 @@ def cosine_similarity(vec1: List[float], vec2: List[float]) -> float:
     if len(vec1) != len(vec2) or not vec1:
         return 0.0
 
-    dot = sum(a * b for a, b in zip(vec1, vec2))
+    dot = sum(a * b for a, b in zip(vec1, vec2, strict=True))
     norm1 = math.sqrt(sum(a * a for a in vec1))
     norm2 = math.sqrt(sum(b * b for b in vec2))
 

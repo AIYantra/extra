@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import ctypes
 import sys
+import threading
 import time
 from dataclasses import dataclass
 from enum import Enum
@@ -109,7 +110,18 @@ class StallBreaker:
         self._recent_clicks: List[Tuple[int, int, str]] = []
         self._last_cognitive_state: str = "NORMAL_PROGRESS"
         self._consequential_history: List[ConsequentialActionRecord] = []
-        self.is_paused: bool = False
+        self._pause_lock = threading.Lock()
+        self._is_paused: bool = False
+
+    @property
+    def is_paused(self) -> bool:
+        with self._pause_lock:
+            return self._is_paused
+
+    @is_paused.setter
+    def is_paused(self, value: bool) -> None:
+        with self._pause_lock:
+            self._is_paused = bool(value)
 
     @property
     def current_strikes(self) -> int:
@@ -192,6 +204,12 @@ class StallBreaker:
 
     def _abort_with_wake_release(self, message: str) -> None:
         try:
+            from extra.core.security.approval_gate import get_approval_gate
+
+            get_approval_gate().abort_all(reason=message)
+        except Exception:
+            pass
+        try:
             from extra.core.platform.power import get_wake_guard
 
             get_wake_guard().release_all()
@@ -217,7 +235,7 @@ class StallBreaker:
         attach_input_desktop()
 
         # 0. Cockpit paused check
-        if getattr(self, "is_paused", False):
+        if self.is_paused:
             self._abort_with_wake_release(
                 "Fail-Safe Triggered: Automation paused by operator via Extra Station Cockpit."
             )
@@ -225,6 +243,7 @@ class StallBreaker:
         # 1. Corner fail-safe check
         cx, cy = get_cursor_position()
         if cx <= self.corner_abort_pixels and cy <= self.corner_abort_pixels:
+            self.is_paused = True
             self._abort_with_wake_release(
                 f"Fail-Safe Triggered: Mouse pointer detected at emergency abort corner ({cx}, {cy})."
             )
@@ -247,6 +266,7 @@ class StallBreaker:
                     )
 
                 if ctrl_down and alt_down and shift_down and q_down:
+                    self.is_paused = True
                     self._abort_with_wake_release(
                         "Fail-Safe Triggered: Emergency kill hotkey (Ctrl+Alt+Shift+Q) pressed."
                     )
@@ -589,6 +609,57 @@ class StallBreaker:
     def clear_consequential_history(self) -> None:
         """Clears the history of consequential actions."""
         self._consequential_history.clear()
+
+    def detect_human_handoff_blocker(
+        self,
+        window_title: str = "",
+        context_text: str = "",
+    ) -> Optional[str]:
+        """Detects CAPTCHA, 2FA, or human-verification gates requiring out-of-band handoff."""
+        haystack = f"{window_title or ''} {context_text or ''}".lower()
+        markers = (
+            ("captcha", "CAPTCHA challenge detected — operator handoff required."),
+            ("verify you are human", "Human verification gate detected — operator handoff required."),
+            ("attention required", "Security verification challenge detected — operator handoff required."),
+            ("two-factor", "Two-factor authentication prompt detected — operator handoff required."),
+            ("2fa", "2FA verification prompt detected — operator handoff required."),
+            ("one-time password", "OTP verification prompt detected — operator handoff required."),
+            ("verification code", "Verification code challenge detected — operator handoff required."),
+        )
+        for token, msg in markers:
+            if token in haystack:
+                return msg
+        return None
+
+    def request_human_handoff(
+        self,
+        reason: str = "",
+        window_title: str = "",
+        wait_sec: float = 300.0,
+        caller_context: str = "local",
+        include_preview: bool = True,
+        cloud_dispatch: bool = True,
+    ):
+        """Routes a CAPTCHA/2FA human handoff through the shared Firewall -> PendingApprovalGate chokepoint."""
+        from extra.core.security.firewall import evaluate_or_request_approval
+
+        resolved_reason = (
+            reason
+            or self.detect_human_handoff_blocker(window_title=window_title)
+            or ("Human verification challenge requires operator handoff.")
+        )
+        return evaluate_or_request_approval(
+            tool_name="stall_breaker.human_handoff",
+            requires_approval=True,
+            approval_reason=resolved_reason,
+            risk_level="high",
+            kind="captcha_handoff",
+            include_preview=include_preview,
+            caller_context=caller_context,
+            wait_sec=wait_sec,
+            cloud_dispatch=cloud_dispatch,
+            abort_check=lambda: bool(getattr(self, "is_paused", False)),
+        )
 
     def reset(self, clear_consequential: bool = False) -> None:
         """Resets the strike counter to zero."""

@@ -24,7 +24,10 @@ import { useUpdateStore } from "../../store/useUpdateStore";
 import { soundEngine } from "../../utils/sound";
 import { toast } from "sonner";
 import { telemetryClient } from "../../services/telemetryClient";
-import { extraDataService, type LiveRelayStatus } from "../../services/extraDataService";
+import {
+  extraDataService,
+  type LiveRelayStatus,
+} from "../../services/extraDataService";
 
 interface DashboardTopBarProps {
   currentTab?: string;
@@ -36,11 +39,25 @@ interface DashboardTopBarProps {
 const TAB_TITLES: Record<string, string> = {
   overview: "Dashboard",
   tools: "Tools & Skills",
+  skills: "Tools & Skills",
+  memory: "Knowledge Graph",
+  kuzu: "Knowledge Graph",
+  graph: "Knowledge Graph",
   sessions: "Execution History",
+  history: "Execution History",
+  automations: "Execution History",
   integrations: "AI Integrations",
+  apps: "AI Integrations",
+  connectors: "AI Integrations",
+  plugins: "AI Integrations",
+  keys: "API Keys & Billing",
+  telemetry: "Health & Telemetry",
   settings: "Settings & Health",
+  pilot: "Live Pilot Glass",
+  lineage: "Lineage Vault",
   profile: "Profile",
   about: "About",
+  updates: "Software Updates",
 };
 
 export function DashboardTopBar({
@@ -72,10 +89,11 @@ export function DashboardTopBar({
   const [isElevated, setIsElevated] = useState<boolean | null>(null);
   const [togglingOffline, setTogglingOffline] = useState(false);
   const dropdownRef = useRef<HTMLDivElement>(null);
+  const accountTriggerRef = useRef<HTMLButtonElement>(null);
 
   useEffect(() => {
     let mounted = true;
-    const updateRelay = async () => {
+    const updateStatus = async () => {
       try {
         const [stat, op] = await Promise.all([
           extraDataService.fetchRelayStatus(),
@@ -89,8 +107,8 @@ export function DashboardTopBar({
         }
       } catch {}
     };
-    updateRelay();
-    const interval = setInterval(updateRelay, 4000);
+    void updateStatus();
+    const interval = setInterval(() => void updateStatus(), 4000);
     return () => {
       mounted = false;
       clearInterval(interval);
@@ -117,11 +135,19 @@ export function DashboardTopBar({
         setIsAccountDropdownOpen(false);
       }
     }
+    function handleKeyDown(event: KeyboardEvent) {
+      if (event.key === "Escape") {
+        setIsAccountDropdownOpen(false);
+        accountTriggerRef.current?.focus();
+      }
+    }
     if (isAccountDropdownOpen) {
       document.addEventListener("mousedown", handleClickOutside);
+      document.addEventListener("keydown", handleKeyDown);
     }
     return () => {
       document.removeEventListener("mousedown", handleClickOutside);
+      document.removeEventListener("keydown", handleKeyDown);
     };
   }, [isAccountDropdownOpen]);
 
@@ -140,13 +166,13 @@ export function DashboardTopBar({
       className="h-14 shrink-0 border-b border-[#dfe4eb] bg-white px-4 sm:px-5 flex items-center justify-between gap-4 select-none shadow-[0_1px_2px_0_rgba(0,0,0,0.02)]"
     >
       {/* Left: Clean Breadcrumb & Engine Port Status (Unslop Pass 1 & 4) */}
-      <div className="flex items-center gap-3 min-w-0" data-tauri-drag-region>
-        <div className="flex items-center gap-1.5 text-xs">
-          <span className="text-[#868c98] font-normal hover:text-[#1a1a1c] transition-colors duration-150 cursor-default">
+      <div className="flex items-center gap-2 sm:gap-3 min-w-0" data-tauri-drag-region>
+        <div className="flex items-center gap-1.5 text-xs min-w-0">
+          <span className="hidden sm:inline text-[#868c98] font-normal hover:text-[#1a1a1c] transition-colors duration-150 cursor-default shrink-0">
             Extra
           </span>
-          <ChevronRight className="size-3 text-[#c2c7d0] shrink-0" />
-          <span className="text-[#1a1a1c] font-medium tracking-tight truncate max-w-[150px] sm:max-w-none">
+          <ChevronRight className="hidden sm:inline size-3 text-[#c2c7d0] shrink-0" />
+          <span className="text-[#1a1a1c] font-medium tracking-tight truncate max-w-[100px] sm:max-w-[130px] lg:max-w-none">
             {activeTitle}
           </span>
         </div>
@@ -156,16 +182,17 @@ export function DashboardTopBar({
           <Tooltip>
             <TooltipTrigger asChild>
               <button
+                type="button"
                 onClick={handleRestartEngine}
                 disabled={restartingEngine}
-                className="hidden sm:inline-flex items-center gap-1.5 px-2 py-0.5 rounded-md bg-[#fff8e6] border border-[#f5dfa8] hover:border-[#e3b008] transition-colors duration-150 cursor-pointer disabled:opacity-60"
+                className="hidden sm:inline-flex items-center gap-1.5 px-2 py-1 rounded-md bg-[#fff8e6] border border-[#f5dfa8] hover:border-[#e3b008] transition-colors duration-150 cursor-pointer disabled:opacity-60 whitespace-nowrap shrink-0"
               >
                 <span className="size-1.5 rounded-full shrink-0 bg-amber-500" />
                 <span className="text-[11px] font-mono text-[#525866] tabular-nums">
-                  {restartingEngine ? "Restarting..." : "Engine Offline — Restart"}
+                  {restartingEngine ? "Restarting..." : "Engine Offline"}
                 </span>
                 <RefreshCw
-                  className={`size-3 text-[#b7791f] ${restartingEngine ? "animate-spin" : ""}`}
+                  className={`size-3 text-[#b7791f] shrink-0 ${restartingEngine ? "animate-spin" : ""}`}
                 />
               </button>
             </TooltipTrigger>
@@ -177,27 +204,29 @@ export function DashboardTopBar({
       </div>
 
       {/* Center: Command Palette Trigger with Platform-Aware Keycap (Unslop Pass 4 & 7) */}
-      <div className="flex-1 max-w-xs sm:max-w-sm md:max-w-md">
+      <div className="sm:flex-1 sm:max-w-xs md:max-w-md shrink-0">
         <button
+          type="button"
           onClick={() => {
             soundEngine.playTick();
             onOpenCommandPalette();
           }}
-          className="w-full h-8.5 flex items-center justify-between gap-2 px-2.5 rounded-lg border border-[#dfe4eb] bg-[#f8f9fb] hover:bg-white hover:border-[#ccd2dc] transition-colors duration-150 text-left text-xs cursor-pointer group shadow-2xs"
+          aria-label="Search commands"
+          className="w-8 sm:w-full h-8.5 flex items-center justify-center sm:justify-between gap-2 px-2 sm:px-2.5 rounded-lg border border-[#dfe4eb] bg-[#f8f9fb] hover:bg-white hover:border-[#ccd2dc] transition-colors duration-150 text-left text-xs cursor-pointer group shadow-2xs"
         >
           <div className="flex items-center gap-2 min-w-0">
             <Search className="size-3.5 text-[#868c98] group-hover:text-[#1677ff] transition-colors duration-150 shrink-0" />
-            <span className="truncate text-[#868c98] group-hover:text-[#1a1a1c] font-normal text-xs">
+            <span className="hidden sm:inline truncate text-[#868c98] group-hover:text-[#1a1a1c] font-normal text-xs">
               Search commands...
             </span>
           </div>
-          <kbd className="inline-flex items-center px-1.5 py-0.5 rounded border border-[#dfe4eb] bg-white text-[10px] font-mono text-[#868c98] shadow-2xs group-hover:border-[#ccd2dc] group-hover:text-[#1a1a1c] transition-colors duration-150 shrink-0">
+          <kbd className="hidden sm:inline-flex items-center px-1.5 py-0.5 rounded border border-[#dfe4eb] bg-white text-[10px] font-mono text-[#868c98] shadow-2xs group-hover:border-[#ccd2dc] group-hover:text-[#1a1a1c] transition-colors duration-150 shrink-0">
             {shortcutLabel}
           </kbd>
         </button>
       </div>
 
-      {/* Right: Account Status, Theme Switcher & Calm Emergency Pause */}
+      {/* Right: Account Status & Calm Emergency Pause */}
       <div className="flex items-center gap-2 shrink-0">
         {/* Elevation / UIPI Status Badge */}
         {isElevated !== null && (
@@ -231,6 +260,7 @@ export function DashboardTopBar({
         {/* Subtle Update Available Pill */}
         {updateAvailable && (
           <button
+            type="button"
             onClick={() => {
               soundEngine.playTick();
               onNavigateTab?.("about");
@@ -241,7 +271,7 @@ export function DashboardTopBar({
             <span className="size-1.5 rounded-full bg-[#0e8345] animate-pulse" />
             <span>Update Available</span>
             {latestTag && (
-              <span className="font-mono text-[10px] tabular-nums font-semibold px-1 py-0.2 rounded bg-white text-[#0e8345] border border-[#bbf0cf]">
+              <span className="font-mono text-[10px] tabular-nums font-semibold px-1 py-0.5 rounded bg-white text-[#0e8345] border border-[#bbf0cf]">
                 {latestTag}
               </span>
             )}
@@ -252,6 +282,10 @@ export function DashboardTopBar({
         {isAuthenticated && user ? (
           <div className="relative" ref={dropdownRef}>
             <button
+              ref={accountTriggerRef}
+              type="button"
+              aria-expanded={isAccountDropdownOpen}
+              aria-haspopup="menu"
               onClick={() => {
                 soundEngine.playTick();
                 setIsAccountDropdownOpen((prev) => !prev);
@@ -278,7 +312,11 @@ export function DashboardTopBar({
 
             {/* Account Dropdown Card */}
             {isAccountDropdownOpen && (
-              <div className="absolute right-0 top-10 w-72 rounded-xl bg-white border border-[#dfe4eb] shadow-[0_12px_32px_rgba(0,0,0,0.08)] z-50 p-3 select-none text-left animate-in fade-in zoom-in-95 duration-100">
+              <div
+                role="menu"
+                aria-label="Account actions"
+                className="absolute right-0 top-10 w-72 rounded-xl bg-white border border-[#dfe4eb] shadow-[0_12px_32px_rgba(0,0,0,0.08)] z-50 p-3 select-none text-left animate-in fade-in zoom-in-95 duration-100"
+              >
                 {/* User Identity Header */}
                 <div className="flex items-center gap-2.5 pb-2.5 border-b border-[#dfe4eb]">
                   <ExtraAvatar seed={user.email} size={32} />
@@ -287,7 +325,7 @@ export function DashboardTopBar({
                       <span className="font-semibold text-xs text-[#0a0d14] truncate">
                         {user.username || user.email.split("@")[0]}
                       </span>
-                      <span className="text-[10px] font-mono px-1.5 py-0.2 rounded bg-[#1677ff]/10 text-[#1677ff] border border-[#1677ff]/20 font-medium shrink-0">
+                      <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-[#1677ff]/10 text-[#1677ff] border border-[#1677ff]/20 font-medium shrink-0">
                         {user.plan || "Free"}
                       </span>
                     </div>
@@ -334,6 +372,8 @@ export function DashboardTopBar({
                 {/* Dropdown Menu Items */}
                 <div className="space-y-1">
                   <button
+                    type="button"
+                    role="menuitem"
                     onClick={() => {
                       soundEngine.playTick();
                       setIsAccountDropdownOpen(false);
@@ -348,6 +388,8 @@ export function DashboardTopBar({
                     <ChevronRight className="size-3 text-[#868c98]" />
                   </button>
                   <button
+                    type="button"
+                    role="menuitem"
                     onClick={() => {
                       soundEngine.playTick();
                       setIsAccountDropdownOpen(false);
@@ -360,20 +402,16 @@ export function DashboardTopBar({
                       <span>Software Updates</span>
                     </span>
                     <span className="text-[10px] font-mono text-[#868c98]">
-                      {installedVersionLabel || "v0.4.4"}
+                      {installedVersionLabel || "v0.4.5"}
                     </span>
                   </button>
                   <button
+                    type="button"
+                    role="menuitem"
                     onClick={() => {
                       soundEngine.playTick();
                       setIsAccountDropdownOpen(false);
-                      fetch("/api/extra/open-browser", {
-                        method: "POST",
-                        headers: { "Content-Type": "application/json" },
-                        body: JSON.stringify({ url: "https://extra.yantraos.com/dashboard" }),
-                      }).catch(() => {
-                        window.open("https://extra.yantraos.com/dashboard", "_blank");
-                      });
+                      void extraDataService.openBrowserUrl("https://extra.yantraos.com/dashboard");
                     }}
                     className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-md hover:bg-[#f8f9fb] text-xs text-[#1a1a1c] transition-colors cursor-pointer"
                   >
@@ -385,6 +423,8 @@ export function DashboardTopBar({
                   </button>
 
                   <button
+                    type="button"
+                    role="menuitem"
                     onClick={() => {
                       const tokenToCopy = relayToken || user.relay_token || "";
                       if (!tokenToCopy) {
@@ -392,10 +432,16 @@ export function DashboardTopBar({
                         return;
                       }
                       soundEngine.playTick();
-                      navigator.clipboard.writeText(tokenToCopy);
-                      setCopiedRelay(true);
-                      toast.success("Cloud Relay passkey copied to clipboard");
-                      setTimeout(() => setCopiedRelay(false), 2000);
+                      void navigator.clipboard
+                        .writeText(tokenToCopy)
+                        .then(() => {
+                          setCopiedRelay(true);
+                          toast.success("Cloud Relay passkey copied to clipboard");
+                          setTimeout(() => setCopiedRelay(false), 2000);
+                        })
+                        .catch(() => {
+                          toast.error("Clipboard write blocked");
+                        });
                     }}
                     className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-md hover:bg-[#f8f9fb] text-xs text-[#1a1a1c] transition-colors cursor-pointer"
                   >
@@ -501,10 +547,11 @@ export function DashboardTopBar({
                   soundEngine.playTick();
                   openAuthModal();
                 }}
-                className="h-8 px-2.5 rounded-lg border border-[#dfe4eb] bg-white hover:bg-[#f8f9fb] hover:border-[#ccd2dc] transition-colors duration-150 flex items-center gap-1.5 text-xs text-[#525866] hover:text-[#1a1a1c] cursor-pointer shadow-2xs"
+                aria-label="Local Engine"
+                className="h-8 px-2 sm:px-2.5 rounded-lg border border-[#dfe4eb] bg-white hover:bg-[#f8f9fb] hover:border-[#ccd2dc] transition-colors duration-150 flex items-center gap-1.5 text-xs text-[#525866] hover:text-[#1a1a1c] cursor-pointer shadow-2xs"
               >
                 <Laptop className="size-3.5 text-[#868c98]" />
-                <span className="text-xs font-medium">Local Engine</span>
+                <span className="hidden sm:inline text-xs font-medium">Local Engine</span>
               </button>
             </TooltipTrigger>
             <TooltipContent side="bottom" className="text-xs">

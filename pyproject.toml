@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "extra-desktop"
-version = "0.4.4"
+version = "0.4.5"
 description = "Open-source Computer Use MCP server for Windows, macOS & Linux — connect ChatGPT, Claude & Cursor to your real desktop at 225x lower token cost"
 readme = "README.md"
 requires-python = ">=3.10"
@@ -35,6 +35,7 @@ classifiers = [
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
+    "Programming Language :: Python :: 3.14",
     "Topic :: Software Development :: Libraries :: Python Modules",
     "Topic :: System :: Emulators",
 ]
@@ -68,13 +69,20 @@ dependencies = [
 
 [project.optional-dependencies]
 memory = [
-    "kuzu>=0.11.0; python_version < '3.14'",
+    "sqlite-vec>=0.1.6",
     "fastembed>=0.8.0",
     "onnxruntime>=1.19.0",
+]
+migrate = [
+    "kuzu>=0.11.0; python_version < '3.14'",
+]
+sync = [
+    "cryptography>=42.0.0",
 ]
 all = [
     "extra-desktop[memory]",
     "extra-desktop[livebrowser]",
+    "extra-desktop[sync]",
 ]
 livebrowser = [
     "playwright>=1.40",

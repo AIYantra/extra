@@ -36,22 +36,32 @@ export function ReportsAndDoctorView() {
     setIsRunningDoctor(true);
     soundEngine.playTick();
     try {
+      let nextDoc: DoctorDiagnostic | null = null;
       const res = await fetch("/api/extra/doctor/run", { method: "POST" });
-      if (res.ok) {
-        const data = await res.json();
-        setDoctor(data.results || data);
-      } else {
-        const doc = await extraDataService.fetchDoctor();
-        setDoctor(doc);
-      }
+      const data = await res.json();
+      nextDoc = data.results || data;
+      setDoctor(nextDoc);
+      const statuses = [
+        nextDoc?.screen_capture?.status,
+        nextDoc?.dpi_awareness?.status,
+        nextDoc?.controlled_folder_access?.status === "offline"
+          ? "offline"
+          : nextDoc?.controlled_folder_access?.probe_passed === false
+            ? "warning"
+            : "healthy",
+        nextDoc?.python_runtime?.status,
+        nextDoc?.memory_graph?.status,
+        nextDoc?.uipi_integrity?.status,
+      ].map((s) => String(s || "healthy").toLowerCase());
+      const probeCount = statuses.length;
+      const healthyTotal = statuses.filter((s) => s !== "offline" && s !== "error" && s !== "warning").length;
       soundEngine.playSuccessChime();
-      toast.success("Hardware diagnostics verified: 5/5 subsystems healthy");
+      toast.success(`Hardware diagnostics verified: ${healthyTotal}/${probeCount} subsystems healthy`);
       setLastCheckTime(new Date().toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }));
     } catch {
       const doc = await extraDataService.fetchDoctor();
       setDoctor(doc);
-      soundEngine.playSuccessChime();
-      toast.success("Diagnostics verified locally");
+      toast.error("Diagnostics probe failed — loaded cached subsystem status");
     } finally {
       setIsRunningDoctor(false);
     }
@@ -75,62 +85,89 @@ export function ReportsAndDoctorView() {
     generic: "#8c8c8c",
   };
 
+  const mapStatus = (raw: string | undefined, fallback: "Healthy" | "Warning" | "Offline" = "Healthy") => {
+    if (!raw) return fallback;
+    const norm = raw.toLowerCase();
+    if (norm === "offline" || norm === "error") return "Offline";
+    if (norm === "warning") return "Warning";
+    return "Healthy";
+  };
+
   const diagnosticChecks = [
     {
       title: "Screen Capture Pipeline",
       backend: doctor?.screen_capture.backend || "DXGI Desktop Duplication (DirectX 11)",
       latency: (doctor?.screen_capture.latency_ms || telemetry?.capture_latency_ms) ? `${(doctor?.screen_capture.latency_ms || telemetry?.capture_latency_ms || 0).toFixed(1)}ms` : "—",
-      status: "Healthy",
+      status: mapStatus(doctor?.screen_capture.status),
       subtext: "Sub-15ms optical visual frame settling",
     },
     {
       title: "DPI Virtualization",
       backend: `PerMonitorV2 (${doctor?.dpi_awareness.scaling || "1.0x"} virtual scale)`,
       latency: "< 0.5ms",
-      status: "Healthy",
+      status: mapStatus(doctor?.dpi_awareness.status),
       subtext: "Multi-monitor desktop coordinate normalization",
     },
     {
       title: "Controlled Folder Access",
       backend: "Isolated Workspace Directory (~/.extra/workspace)",
       latency: "Compliant",
-      status: doctor?.controlled_folder_access.probe_passed !== false ? "Healthy" : "Warning",
-      subtext: "Windows Defender CFA probe passed",
+      status:
+        doctor?.controlled_folder_access.status === "offline"
+          ? "Offline"
+          : doctor?.controlled_folder_access.probe_passed !== false
+            ? "Healthy"
+            : "Warning",
+      subtext: "Windows Defender CFA probe status",
     },
     {
       title: "Python Engine Bridge",
       backend: `Python ${doctor?.python_runtime.version || "3.13"} (Local Loopback 127.0.0.1:8000)`,
       latency: "Active",
-      status: "Healthy",
+      status: mapStatus(doctor?.python_runtime.status),
       subtext: "Native MCP stdio and SSE transport",
     },
     {
-      title: "Episodic Memory Graph",
-      backend: "KùzuDB Vector Store + FastEmbed",
+      title: "Hybrid Memory Graph",
+      backend: "Hybrid SQLite (sqlite-vec + FTS5) + FastEmbed",
       latency: "< 3ms",
-      status: "Healthy",
-      subtext: `${telemetry?.kuzu_facts_count ? telemetry.kuzu_facts_count.toLocaleString() : "0"} knowledge graph nodes and learned quirks`,
+      status: mapStatus(doctor?.memory_graph.status),
+      subtext: `${telemetry?.kuzu_facts_count ? telemetry.kuzu_facts_count.toLocaleString() : "0"} episodic nodes and learned quirks`,
     },
     {
       title: "Platform Composite Integrity",
-      backend: "Windows 11 (64-bit) Win32 Actuator Subsystem",
+      backend: doctor?.uipi_integrity?.level || "Win32 Actuator Subsystem",
       latency: "Optimal",
-      status: "Healthy",
+      status: mapStatus(doctor?.uipi_integrity?.status),
       subtext: "Zero-latency SendInput + UIA accessibility tree",
     },
   ];
+
+  const healthyCount = diagnosticChecks.filter((c) => c.status === "Healthy").length;
+  const warningCount = diagnosticChecks.filter((c) => c.status === "Warning").length;
+  const offlineCount = diagnosticChecks.filter((c) => c.status === "Offline").length;
+  const totalCount = diagnosticChecks.length;
+  const allHealthy = healthyCount === totalCount;
 
   return (
     <div className="space-y-4 pb-12 animate-in fade-in duration-150">
       {/* Calm Unboxed Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-[#dfe4eb] select-none">
         <div>
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
             <h2 className="text-sm font-semibold text-[#0a0d14] tracking-tight">
               Reports & System Doctor
             </h2>
-            <span className="text-[11px] font-mono text-[#0e8345] bg-[#edfcf2] border border-[#bbf0cf] px-1.5 py-0.5 rounded-md">
-              6/6 subsystems healthy
+            <span
+              className={`text-[11px] font-mono px-1.5 py-0.5 rounded-md border tabular-nums ${
+                allHealthy
+                  ? "text-[#0e8345] bg-[#edfcf2] border-[#bbf0cf]"
+                  : offlineCount > 0
+                    ? "text-[#b91c1c] bg-[#fee2e2] border-[#fca5a5]"
+                    : "text-[#92400e] bg-[#fdf7bc] border-[#f59e0b]/40"
+              }`}
+            >
+              {healthyCount}/{totalCount} subsystems healthy
             </span>
           </div>
           <p className="text-xs text-[#525866] mt-0.5">
@@ -157,8 +194,10 @@ export function ReportsAndDoctorView() {
           <h3 className="font-semibold text-xs text-[#0a0d14] tracking-tight">
             Subsystem Health & Pipeline Diagnostics
           </h3>
-          <span className="text-[11px] font-mono text-[#525866]">
-            All probes passing
+          <span className="text-[11px] font-mono text-[#525866] tabular-nums">
+            {allHealthy
+              ? "All probes passing"
+              : `${warningCount} warning${warningCount === 1 ? "" : "s"}${offlineCount ? `, ${offlineCount} offline` : ""}`}
           </span>
         </div>
 
@@ -174,28 +213,36 @@ export function ReportsAndDoctorView() {
               </tr>
             </thead>
             <tbody className="divide-y divide-[#eceff4]">
-              {diagnosticChecks.map((check, idx) => (
-                <tr key={idx} className="hover:bg-[#f8f9fb] transition-colors duration-150">
-                  <td className="py-2.5 px-3.5 font-medium text-[#1a1a1c]">
-                    {check.title}
-                  </td>
-                  <td className="py-2.5 px-3 text-[#525866] font-mono text-[11px]">
-                    {check.backend}
-                  </td>
-                  <td className="py-2.5 px-3 font-mono text-[11px] text-[#1a1a1c] tabular-nums">
-                    {check.latency}
-                  </td>
-                  <td className="py-2.5 px-3 text-[#868c98] text-xs">
-                    {check.subtext}
-                  </td>
-                  <td className="py-2.5 px-3 text-right">
-                    <span className="inline-flex items-center gap-1.5 text-xs text-[#525866] font-normal">
-                      <span className="size-1.5 rounded-full bg-[#0e8345]" />
-                      <span>{check.status}</span>
-                    </span>
-                  </td>
-                </tr>
-              ))}
+              {diagnosticChecks.map((check, idx) => {
+                const dotColor =
+                  check.status === "Healthy"
+                    ? "bg-[#0e8345]"
+                    : check.status === "Offline"
+                      ? "bg-[#ef4444]"
+                      : "bg-[#f59e0b]";
+                return (
+                  <tr key={idx} className="hover:bg-[#f8f9fb] transition-colors duration-150">
+                    <td className="py-2.5 px-3.5 font-medium text-[#1a1a1c]">
+                      {check.title}
+                    </td>
+                    <td className="py-2.5 px-3 text-[#525866] font-mono text-[11px]">
+                      {check.backend}
+                    </td>
+                    <td className="py-2.5 px-3 font-mono text-[11px] text-[#1a1a1c] tabular-nums">
+                      {check.latency}
+                    </td>
+                    <td className="py-2.5 px-3 text-[#868c98] text-xs">
+                      {check.subtext}
+                    </td>
+                    <td className="py-2.5 px-3 text-right">
+                      <span className="inline-flex items-center gap-1.5 text-xs text-[#525866] font-normal">
+                        <span className={`size-1.5 rounded-full ${dotColor}`} />
+                        <span>{check.status}</span>
+                      </span>
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>
@@ -220,7 +267,7 @@ export function ReportsAndDoctorView() {
         {/* Unified Proportional Stacked Segment Bar */}
         <div className="h-3 w-full rounded-md bg-[#f0f2f6] overflow-hidden flex shadow-inner">
           {Object.entries(topApps).map(([appKey, count]) => {
-            const pct = (Number(count) / totalTasks) * 100;
+            const pct = totalTasks > 0 ? (Number(count) / totalTasks) * 100 : 0;
             const color = segmentColors[appKey] || "#868c98";
             return (
               <div
@@ -236,7 +283,7 @@ export function ReportsAndDoctorView() {
         {/* Clean Legend Strip */}
         <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-6 gap-2 pt-2 border-t border-[#eceff4]">
           {Object.entries(topApps).map(([appKey, count]) => {
-            const pct = Math.round((Number(count) / totalTasks) * 100);
+            const pct = totalTasks > 0 ? Math.round((Number(count) / totalTasks) * 100) : 0;
             const label = appKey.replace(/_/g, " ").replace(/\b\w/g, (c) => c.toUpperCase());
             const color = segmentColors[appKey] || "#868c98";
 

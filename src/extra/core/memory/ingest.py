@@ -7,21 +7,36 @@ from __future__ import annotations
 
 import json
 import logging
-import os
 import threading
 import time
 import uuid
 from pathlib import Path
 from typing import Any, Dict, List, Optional
 
-from extra.core.memory.db import close_memory_db, get_memory_connection, has_kuzu
+from extra.core.memory.db import get_memory_connection, has_kuzu
 from extra.core.memory.embeddings import get_embedding
 from extra.core.memory.sqlite_store import (
-    sqlite_save_task,
-    sqlite_save_quirk,
-    sqlite_save_soul_decision,
+    sqlite_save_app,
     sqlite_save_app_session,
+    sqlite_save_quirk,
+    sqlite_save_task,
 )
+
+
+def _use_legacy_kuzu(custom_db_path: Optional[Any] = None) -> bool:
+    """Uses legacy KùzuDB only when explicitly passed a .kuzu path by legacy callers/tests."""
+    return custom_db_path is not None and str(custom_db_path).lower().endswith(".kuzu") and has_kuzu()
+
+
+def _emit_memory_delta(event_type: str, entity_key: str, payload: Dict[str, Any]) -> None:
+    """Best-effort emission of sanitized local-first sync delta events."""
+    try:
+        from extra.core.sync.delta_log import append_delta_event
+
+        append_delta_event(event_type=event_type, entity_key=entity_key, payload=payload)
+    except Exception as ex:
+        logger.debug("Delta emission skipped (%s:%s): %s", event_type, entity_key, ex)
+
 
 logger = logging.getLogger("Extra-Memory-Ingest")
 
@@ -57,14 +72,18 @@ class TaskMemoryRecorder:
                 else:
                     clean_params[k] = str(v)
 
-            self.steps.append({
-                "step_num": step_num,
-                "tool_name": tool_name,
-                "parameters": json.dumps(clean_params, ensure_ascii=False),
-                "duration_ms": float(duration_ms),
-            })
+            self.steps.append(
+                {
+                    "step_num": step_num,
+                    "tool_name": tool_name,
+                    "parameters": json.dumps(clean_params, ensure_ascii=False),
+                    "duration_ms": float(duration_ms),
+                }
+            )
 
-    def record_app(self, app_name: str, exe_path: Optional[str] = None, ui_type: Optional[str] = None) -> None:
+    def record_app(
+        self, app_name: str, exe_path: Optional[str] = None, ui_type: Optional[str] = None
+    ) -> None:
         with self._lock:
             key = app_name.strip().lower()
             if key not in self.apps:
@@ -78,28 +97,34 @@ class TaskMemoryRecorder:
         with self._lock:
             p = Path(file_path)
             size = p.stat().st_size if p.exists() else 0
-            self.artifacts.append({
-                "file_path": str(file_path),
-                "mime_type": mime_type or (p.suffix[1:] if p.suffix else "unknown"),
-                "size_bytes": size,
-            })
+            self.artifacts.append(
+                {
+                    "file_path": str(file_path),
+                    "mime_type": mime_type or (p.suffix[1:] if p.suffix else "unknown"),
+                    "size_bytes": size,
+                }
+            )
 
     def record_stall(self, strike_count: int, trigger_action: str, resolution: Optional[str] = None) -> None:
         with self._lock:
-            self.stalls.append({
-                "strike_count": int(strike_count),
-                "trigger_action": str(trigger_action),
-                "resolution": resolution or "",
-            })
+            self.stalls.append(
+                {
+                    "strike_count": int(strike_count),
+                    "trigger_action": str(trigger_action),
+                    "resolution": resolution or "",
+                }
+            )
 
     def record_quirk(self, app_name: str, issue: str, workaround: str, playbook: str) -> None:
         with self._lock:
-            self.quirks.append({
-                "app_name": app_name,
-                "issue": issue,
-                "workaround": workaround,
-                "playbook": playbook,
-            })
+            self.quirks.append(
+                {
+                    "app_name": app_name,
+                    "issue": issue,
+                    "workaround": workaround,
+                    "playbook": playbook,
+                }
+            )
 
     def record_soul_decision(
         self,
@@ -111,14 +136,16 @@ class TaskMemoryRecorder:
         context_summary: str = "",
     ) -> None:
         with self._lock:
-            self.soul_decisions.append({
-                "decision_type": str(decision_type),
-                "condition": str(condition),
-                "result": str(result),
-                "confidence": float(confidence),
-                "latency_ms": float(latency_ms),
-                "context": str(context_summary)[:500],
-            })
+            self.soul_decisions.append(
+                {
+                    "decision_type": str(decision_type),
+                    "condition": str(condition),
+                    "result": str(result),
+                    "confidence": float(confidence),
+                    "latency_ms": float(latency_ms),
+                    "context": str(context_summary)[:500],
+                }
+            )
 
     def commit_to_db(self, summary: str, success: bool = True, custom_db_path: Optional[Path] = None) -> bool:
         """Commits the full task trajectory to KùzuDB (or SQLite FTS5 fallback)."""
@@ -138,8 +165,13 @@ class TaskMemoryRecorder:
 
         clean_summary = str(summary or clean_goal).strip()
 
-        if not has_kuzu():
+        if not _use_legacy_kuzu(custom_db_path):
             try:
+                sqlite_path = (
+                    Path(custom_db_path)
+                    if custom_db_path and not str(custom_db_path).lower().endswith(".kuzu")
+                    else None
+                )
                 sqlite_save_task(
                     task_id=self.task_id,
                     goal=clean_goal,
@@ -152,20 +184,74 @@ class TaskMemoryRecorder:
                     artifacts=self.artifacts,
                     steps=self.steps,
                     stalls=self.stalls,
-                    custom_path=custom_db_path,
+                    custom_path=sqlite_path,
+                    soul_decisions=self.soul_decisions,
+                    embedding=get_embedding(
+                        f"{self.task_name or 'Task'}: {clean_goal}\nSummary: {clean_summary}"
+                    ),
                 )
                 for quirk in self.quirks:
-                    sqlite_save_quirk(
+                    quirk_id = sqlite_save_quirk(
                         app_name=quirk.get("app_name", ""),
                         issue=quirk.get("issue", ""),
                         workaround=quirk.get("workaround", ""),
                         playbook=quirk.get("playbook", ""),
-                        custom_path=custom_db_path,
+                        custom_path=sqlite_path,
                     )
-                logger.info("Persisted task '%s' (%s) to SQLite FTS5 memory.", self.task_name, self.task_id)
+                    if custom_db_path is None:
+                        _emit_memory_delta(
+                            "quirk.upsert",
+                            quirk_id,
+                            {
+                                "app_name": quirk.get("app_name", ""),
+                                "issue": quirk.get("issue", ""),
+                                "workaround": quirk.get("workaround", ""),
+                                "playbook": quirk.get("playbook", ""),
+                            },
+                        )
+                if custom_db_path is None and not clean_goal.lower().startswith("test"):
+                    _emit_memory_delta(
+                        "task.summary",
+                        self.task_id,
+                        {
+                            "goal": clean_goal,
+                            "summary": clean_summary,
+                            "timestamp": self.start_time,
+                            "duration_ms": duration_ms,
+                            "total_steps": len(self.steps),
+                            "success": success,
+                            "apps": [
+                                {"name": a.get("name", ""), "ui_type": a.get("ui_type", "standard")}
+                                for a in self.apps.values()
+                            ],
+                        },
+                    )
+                    for dec in self.soul_decisions[-50:]:
+                        cond = str(dec.get("condition") or "").strip()
+                        if len(cond) >= 3:
+                            _emit_memory_delta(
+                                "soul_decision.upsert",
+                                f"{self.task_id}:{cond[:40]}",
+                                {
+                                    "decision_type": dec.get("decision_type", "boolean"),
+                                    "condition": cond,
+                                    "result": str(dec.get("result", "")),
+                                    "confidence": float(dec.get("confidence", 1.0)),
+                                    "context": dec.get("context", ""),
+                                    "task_id": self.task_id,
+                                },
+                            )
+                if self.soul_decisions or self.quirks:
+                    try:
+                        from extra.core.memory.recall import clear_soul_decision_cache
+
+                        clear_soul_decision_cache()
+                    except Exception:
+                        pass
+                logger.info("Persisted task '%s' (%s) to Hybrid SQLite memory.", self.task_name, self.task_id)
                 return True
             except Exception as sex:
-                logger.error("Failed to commit task to SQLite fallback: %s", sex)
+                logger.error("Failed to commit task to Hybrid SQLite memory: %s", sex)
                 return False
 
         try:
@@ -370,7 +456,9 @@ class TaskMemoryRecorder:
                 except Exception as dex:
                     logger.debug("Could not commit soul decision node %s: %s", dec_id, dex)
 
-            logger.info("Successfully persisted task '%s' (%s) to KùzuDB memory.", self.task_name, self.task_id)
+            logger.info(
+                "Successfully persisted task '%s' (%s) to KùzuDB memory.", self.task_name, self.task_id
+            )
             return True
         except Exception as ex:
             logger.error("Failed to commit task memory to KùzuDB: %s", ex, exc_info=True)
@@ -448,26 +536,12 @@ def record_action_app(app_name: str, exe_path: Optional[str] = None, ui_type: Op
         except Exception as ex:
             logger.debug("Could not record app: %s", ex)
 
-    # Standalone direct ingestion
-    if not has_kuzu():
-        return
-
+    # Primary ingestion -> Hybrid SQLite
     try:
-        conn = get_memory_connection()
-        clean_app = app_name.strip().lower()
-        conn.execute(
-            """
-            MERGE (a:App {name: $name})
-            ON CREATE SET a.exe_path = $exe_path, a.ui_type = $ui_type
-            """,
-            {
-                "name": clean_app,
-                "exe_path": exe_path or "",
-                "ui_type": ui_type or "standard",
-            },
-        )
+        sqlite_save_app(app_name, exe_path=exe_path or "", ui_type=ui_type or "standard")
     except Exception as ex:
-        logger.debug("Could not persist standalone app to KùzuDB: %s", ex)
+        logger.debug("Could not persist standalone app to Hybrid SQLite: %s", ex)
+    return
 
 
 def record_action_artifact(file_path: str, mime_type: Optional[str] = None) -> None:
@@ -500,47 +574,29 @@ def record_action_quirk(app_name: str, issue: str, workaround: str, playbook: st
         except Exception as ex:
             logger.debug("Could not record quirk: %s", ex)
 
-    # Standalone direct ingestion
-    if not has_kuzu():
-        sqlite_save_quirk(app_name, issue, workaround, playbook)
-        return
-
+    # Primary ingestion -> Hybrid SQLite
     try:
-        conn = get_memory_connection()
-        clean_app = app_name.strip().lower()
-        conn.execute(
-            """
-            MERGE (a:App {name: $name})
-            ON CREATE SET a.exe_path = '', a.ui_type = 'standard'
-            """,
-            {"name": clean_app},
-        )
-        quirk_id = f"quirk_{clean_app}_{int(time.time() * 1000)}"
-        conn.execute(
-            """
-            CREATE (q:AppQuirk {
-                id: $id,
-                issue: $issue,
-                workaround: $workaround,
-                playbook: $playbook
-            })
-            """,
-            {
-                "id": quirk_id,
-                "issue": issue,
-                "workaround": workaround,
-                "playbook": playbook,
-            },
-        )
-        conn.execute(
-            """
-            MATCH (a:App {name: $app_name}), (q:AppQuirk {id: $quirk_id})
-            CREATE (a)-[:EXHIBITS]->(q)
-            """,
-            {"app_name": clean_app, "quirk_id": quirk_id},
-        )
+        qid = sqlite_save_quirk(app_name, issue, workaround, playbook)
+        if not app_name.strip().lower().startswith(("mock", "test")):
+            _emit_memory_delta(
+                "quirk.upsert",
+                qid,
+                {
+                    "app_name": app_name.strip().lower(),
+                    "issue": issue,
+                    "workaround": workaround,
+                    "playbook": playbook,
+                },
+            )
+        try:
+            from extra.core.memory.recall import clear_soul_decision_cache
+
+            clear_soul_decision_cache()
+        except Exception:
+            pass
     except Exception as ex:
-        logger.debug("Could not persist standalone quirk to KùzuDB: %s", ex)
+        logger.debug("Could not persist standalone quirk to Hybrid SQLite: %s", ex)
+    return
 
 
 def record_action_soul_decision(
@@ -585,20 +641,31 @@ def record_app_session(
     # Invalidate in-memory cache
     try:
         from extra.core.memory.recall import clear_app_session_cache
+
         clear_app_session_cache()
     except Exception:
         pass
 
-    if not has_kuzu():
-        sqlite_save_app_session(
-            service_name=clean_service,
-            browser=browser.strip().lower(),
-            profile_name=profile_name.strip(),
-            profile_path=str(profile_path).strip(),
-            custom_path=custom_db_path,
-        )
-        logger.info("Persisted AppSession '%s' to SQLite.", clean_service)
-        return True
+    if not _use_legacy_kuzu(custom_db_path):
+        try:
+            sqlite_path = (
+                Path(custom_db_path)
+                if custom_db_path and not str(custom_db_path).lower().endswith(".kuzu")
+                else None
+            )
+            sqlite_save_app_session(
+                service_name=clean_service,
+                browser=browser.strip().lower(),
+                profile_name=profile_name.strip(),
+                profile_path=str(profile_path).strip(),
+                custom_path=sqlite_path,
+                last_verified=verified_ts,
+            )
+            logger.info("Persisted AppSession '%s' to Hybrid SQLite.", clean_service)
+            return True
+        except Exception as ex:
+            logger.debug("Could not persist app session to Hybrid SQLite: %s", ex)
+            return False
 
     try:
         conn = get_memory_connection(custom_db_path)
@@ -616,11 +683,13 @@ def record_app_session(
                 "last_verified": verified_ts,
             },
         )
-        logger.info("Persisted AppSession '%s' (Browser: %s, Profile: %s) to KùzuDB.", clean_service, browser, profile_name)
+        logger.info(
+            "Persisted AppSession '%s' (Browser: %s, Profile: %s) to KùzuDB.",
+            clean_service,
+            browser,
+            profile_name,
+        )
         return True
     except Exception as ex:
         logger.debug("Could not persist app session to KùzuDB: %s", ex)
         return False
-
-
-
