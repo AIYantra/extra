@@ -188,6 +188,62 @@ class TestRelayManager(unittest.TestCase):
                 self.assertEqual(restarted.get_status()["status"], "disabled")
                 self.assertFalse(restarted.get_status()["running"])
 
+    def test_cmd_connect_explicit_key_clears_local_mode_and_persists_token(self):
+        """`extra connect --key ...` must persist relay_token and clear prior is_local_mode=True."""
+        import argparse
+        import json
+        import tempfile
+        from pathlib import Path
+
+        import extra.cli as extra_cli
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            fake_home = Path(tmpdir)
+            cfg_path = fake_home / ".extra" / "config.json"
+            cfg_path.parent.mkdir(parents=True, exist_ok=True)
+            cfg_path.write_text(
+                json.dumps({"relay_token": "old_key", "is_local_mode": True}),
+                encoding="utf-8",
+            )
+
+            args = argparse.Namespace(
+                elevate=False,
+                qr=False,
+                token="extra_rel_new_cli_key_999",
+                hub=None,
+                name="TestPC",
+            )
+            with (
+                patch.object(Path, "home", return_value=fake_home),
+                patch("extra.relay.start_relay") as mock_start,
+            ):
+                rc = extra_cli.cmd_connect(args)
+
+            self.assertEqual(rc, 0)
+            mock_start.assert_called_once()
+            saved = json.loads(cfg_path.read_text(encoding="utf-8"))
+            self.assertEqual(saved["relay_token"], "extra_rel_new_cli_key_999")
+            self.assertFalse(saved["is_local_mode"])
+
+            # Verify whitespace-padded token is trimmed and EXTRA-PRO- license key does not overwrite relay_token
+            args_padded = argparse.Namespace(
+                elevate=False,
+                qr=False,
+                token="  EXTRA-PRO-LIC-123  ",
+                hub=None,
+                name="TestPC",
+            )
+            with (
+                patch.object(Path, "home", return_value=fake_home),
+                patch("extra.relay.start_relay") as mock_start_lic,
+            ):
+                rc_lic = extra_cli.cmd_connect(args_padded)
+            self.assertEqual(rc_lic, 0)
+            self.assertEqual(mock_start_lic.call_args.kwargs["token"], "EXTRA-PRO-LIC-123")
+            saved_after = json.loads(cfg_path.read_text(encoding="utf-8"))
+            self.assertEqual(saved_after["relay_token"], "extra_rel_new_cli_key_999")
+            self.assertFalse(saved_after["is_local_mode"])
+
 
 @unittest.skipUnless(sys.platform == "win32", "Windows autostart tests require Windows")
 class TestWindowsAutostart(unittest.TestCase):

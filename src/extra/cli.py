@@ -730,7 +730,7 @@ def cmd_connect(args: argparse.Namespace) -> int:
                 return relaunch_elevated(connect_args)
 
     from extra.relay import DEFAULT_RELAY_URL, start_relay
-    from extra.relay.client import get_persistent_device_id
+    from extra.relay.client import get_persistent_device_id, save_extra_config
 
     hub_url = getattr(args, "hub", None) or os.environ.get("EXTRA_HUB_URL") or DEFAULT_RELAY_URL
     token = getattr(args, "token", None)
@@ -750,27 +750,48 @@ def cmd_connect(args: argparse.Namespace) -> int:
         )
         return 0
 
-    if not token or token == "anonymous":
+    cfg_path = Path.home() / ".extra" / "config.json"
+    cfg_data = {}
+    if cfg_path.exists():
+        try:
+            with open(cfg_path, "r", encoding="utf-8") as f:
+                loaded = json.load(f)
+            if isinstance(loaded, dict):
+                cfg_data = loaded
+        except Exception:
+            cfg_data = {}
+
+    if not token or not str(token).strip() or str(token).strip() == "anonymous":
         token = os.environ.get("EXTRA_KEY") or os.environ.get("EXTRA_RELAY_KEY")
-    if not token or token == "anonymous":
-        cfg_path = Path.home() / ".extra" / "config.json"
-        if cfg_path.exists():
-            try:
-                with open(cfg_path, "r", encoding="utf-8") as f:
-                    cfg_data = json.load(f)
-                token = cfg_data.get("relay_token") or cfg_data.get("license_key")
-            except Exception:
-                pass
-    if not token or token == "anonymous":
+    if not token or not str(token).strip() or str(token).strip() == "anonymous":
+        token = cfg_data.get("relay_token") or cfg_data.get("license_key")
+    clean_tok = str(token or "").strip()
+    if not clean_tok or clean_tok == "anonymous":
         print("[!] Error: Workstation link key is required to connect to the Extra Cloud Hub.")
         print("    Quickest option: pair your phone or browser in ~10 seconds with:")
         print("      extra connect --qr")
         print("    Or get your key from: https://extra.yantraos.com/dashboard")
         print("    Then run: extra connect --key <your_key>")
         return 1
+
+    # Connecting via explicit --key (or env key) opts out of prior local air-gapped mode
+    # and persists the link token so run_relay_loop() / desktop restarts stay connected.
+    is_license_tok = clean_tok.upper().startswith("EXTRA-PRO-")
+    needs_persist = bool(cfg_data.get("is_local_mode", False)) or (
+        not is_license_tok and cfg_data.get("relay_token") != clean_tok
+    )
+    if needs_persist:
+        try:
+            if not is_license_tok:
+                cfg_data["relay_token"] = clean_tok
+            cfg_data["is_local_mode"] = False
+            save_extra_config(cfg_path, cfg_data)
+        except Exception:
+            pass
+
     start_relay(
         hub_url=hub_url,
-        token=token,
+        token=clean_tok,
         device_id=get_persistent_device_id(),
         device_name=getattr(args, "name", None),
     )
