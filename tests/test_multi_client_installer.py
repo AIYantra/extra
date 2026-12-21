@@ -11,10 +11,16 @@ Verifies that install.ps1 and install.sh automatically detect and configure:
 
 from __future__ import annotations
 
+import io
 import json
+import shutil
+import subprocess
+import sys
 import tempfile
-from pathlib import Path
 import unittest
+import zipfile
+from pathlib import Path
+from unittest.mock import MagicMock, patch
 
 
 class TestMultiClientInstaller(unittest.TestCase):
@@ -70,7 +76,11 @@ class TestMultiClientInstaller(unittest.TestCase):
                 "mcpServers": {
                     "postgres": {
                         "command": "npx",
-                        "args": ["-y", "@modelcontextprotocol/server-postgres", "postgresql://localhost/mydb"]
+                        "args": [
+                            "-y",
+                            "@modelcontextprotocol/server-postgres",
+                            "postgresql://localhost/mydb",
+                        ],
                     }
                 }
             }
@@ -81,7 +91,7 @@ class TestMultiClientInstaller(unittest.TestCase):
                 data = json.load(f)
             data["mcpServers"]["extra"] = {
                 "command": "C:/path/to/python.exe",
-                "args": ["-m", "extra.mcp.server"]
+                "args": ["-m", "extra.mcp.server"],
             }
             with open(config_path, "w", encoding="utf-8") as f:
                 json.dump(data, f, indent=2)
@@ -91,6 +101,126 @@ class TestMultiClientInstaller(unittest.TestCase):
             self.assertIn("postgres", final_data["mcpServers"])
             self.assertIn("extra", final_data["mcpServers"])
             self.assertEqual(final_data["mcpServers"]["extra"]["args"], ["-m", "extra.mcp.server"])
+
+    def test_installers_hydrate_cockpit_dist(self):
+        """Both install.ps1 and install.sh must hydrate app/dist via ensure_cockpit_dist."""
+        self.assertIn("ensure_cockpit_dist", self.install_ps1)
+        self.assertIn("ensure_cockpit_dist", self.install_sh)
+
+    def test_ensure_cockpit_dist_extracts_zip_and_blocks_traversal(self):
+        """ensure_cockpit_dist extracts valid dist archive and rejects Zip-Slip entries."""
+        from extra.cli import ensure_cockpit_dist
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            repo_dir = Path(tmpdir)
+            (repo_dir / "app").mkdir(parents=True)
+
+            # Build valid archive in memory
+            buf = io.BytesIO()
+            with zipfile.ZipFile(buf, "w") as zf:
+                zf.writestr("index.html", "<html><body>Extra</body></html>")
+                zf.writestr("assets/main.js", "console.log('ok');")
+            valid_bytes = buf.getvalue()
+
+            mock_resp = MagicMock()
+            mock_resp.status = 200
+            mock_resp.read.return_value = valid_bytes
+            mock_resp.__enter__.return_value = mock_resp
+            mock_resp.__exit__.return_value = False
+
+            with patch("urllib.request.urlopen", return_value=mock_resp):
+                ok = ensure_cockpit_dist(repo_dir)
+
+            self.assertTrue(ok)
+            self.assertTrue((repo_dir / "app" / "dist" / "index.html").is_file())
+            self.assertTrue((repo_dir / "app" / "dist" / "assets" / "main.js").is_file())
+
+            # Verify Zip-Slip archive is rejected and falls back cleanly
+            (repo_dir / "app" / "dist" / "index.html").unlink()
+            bad_buf = io.BytesIO()
+            with zipfile.ZipFile(bad_buf, "w") as zf:
+                zf.writestr("../../evil.txt", "pwned")
+            bad_resp = MagicMock()
+            bad_resp.status = 200
+            bad_resp.read.return_value = bad_buf.getvalue()
+            bad_resp.__enter__.return_value = bad_resp
+            bad_resp.__exit__.return_value = False
+
+            with (
+                patch("urllib.request.urlopen", return_value=bad_resp),
+                patch("shutil.which", return_value=None),
+            ):
+                ok_bad = ensure_cockpit_dist(repo_dir, force_refresh=True)
+
+            self.assertFalse(ok_bad)
+            self.assertFalse((repo_dir.parent / "evil.txt").exists())
+
+    def test_package_cockpit_dist_creates_archive(self):
+        """package_cockpit_dist.py packages app/dist with index.html at zip root."""
+        from scripts.package_cockpit_dist import package_cockpit_dist
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            out_dir = Path(tmpdir)
+            archive = package_cockpit_dist(output_dir=out_dir, build=False, sync_web=False)
+            self.assertTrue(archive.is_file())
+            with zipfile.ZipFile(archive, "r") as zf:
+                self.assertIn("index.html", zf.namelist())
+
+    def test_install_ps1_powershell_51_hardening(self):
+        """install.ps1 must avoid PS6+ flags, BOM writes, broken Join-Path, and terminating pip redirects."""
+        self.assertNotIn("-AsHashtable", self.install_ps1)
+        self.assertIn("UTF8Encoding $false", self.install_ps1)
+        self.assertIn('Join-Path ([Environment]::GetFolderPath("ApplicationData"))', self.install_ps1)
+        self.assertIn("agyCmd.Source mcp add extra --", self.install_ps1)
+        self.assertIn("# 9b. Deploy High-Speed Zero-Lookup Automation Rules & Skills", self.install_ps1)
+        self.assertIn("onnxruntime>=1.19.0", self.install_ps1)
+        self.assertIn('$ErrorActionPreference = "Continue"', self.install_ps1)
+
+    def test_install_sh_macos_linux_hardening(self):
+        """install.sh must guard BASH_SOURCE, macOS git stub, dotfile tar extract, PATH, and agy '--'."""
+        self.assertIn("has_working_git", self.install_sh)
+        self.assertIn("xcode-select -p", self.install_sh)
+        self.assertIn("tar --strip-components=1 -xz", self.install_sh)
+        self.assertIn("${BASH_SOURCE[0]:-}", self.install_sh)
+        self.assertIn("--prefer-binary", self.install_sh)
+        self.assertIn("agy mcp add extra --", self.install_sh)
+        self.assertIn("# 10b. Deploy High-Speed Zero-Lookup Automation Rules & Skills", self.install_sh)
+        self.assertIn("onnxruntime>=1.19.0", self.install_sh)
+
+    @unittest.skipUnless(sys.platform == "win32" and shutil.which("powershell"), "Windows PowerShell test")
+    def test_install_ps1_parses_and_merges_mcp_without_bom(self):
+        """install.ps1 parses cleanly in PowerShell 5.1 and Update-McpConfigFile preserves servers without BOM."""
+        ps1_path = str(self.root_dir / "install.ps1")
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cfg_path = Path(tmpdir) / "mcp.json"
+            cfg_path.write_text(
+                json.dumps({"mcpServers": {"github": {"command": "npx", "args": ["-y", "@mcp/github"]}}}),
+                encoding="utf-8",
+            )
+            script = (
+                f"$errors = $null; $tokens = $null; "
+                f"$ast = [System.Management.Automation.Language.Parser]::ParseFile('{ps1_path}', [ref]$tokens, [ref]$errors); "
+                f"if ($errors.Count -gt 0) {{ throw ($errors[0].Message) }}; "
+                f"$fn = $ast.FindAll({{ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq 'Update-McpConfigFile' }}, $true) | Select-Object -First 1; "
+                f"function Write-Success {{ param([string]$Message) }}; "
+                f"function Write-WarningMsg {{ param([string]$Message) }}; "
+                f"Invoke-Expression $fn.Extent.Text; "
+                f"$ok = Update-McpConfigFile -ConfigPath '{cfg_path}' -PythonExe 'C:\\test\\python.exe' -ClientName 'Test'; "
+                f"if (-not $ok) {{ exit 2 }}"
+            )
+            res = subprocess.run(
+                ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", script],
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            self.assertEqual(res.returncode, 0, msg=res.stderr or res.stdout)
+            raw_bytes = cfg_path.read_bytes()
+            self.assertFalse(raw_bytes.startswith(b"\xef\xbb\xbf"), "MCP JSON must not contain UTF-8 BOM")
+            data = json.loads(raw_bytes.decode("utf-8"))
+            self.assertIn("github", data["mcpServers"])
+            self.assertIn("extra", data["mcpServers"])
+            self.assertEqual(data["mcpServers"]["extra"]["args"], ["-m", "extra.mcp.server"])
 
 
 if __name__ == "__main__":

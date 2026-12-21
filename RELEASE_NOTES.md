@@ -1,3 +1,47 @@
+# Extra Release Notes — v0.4.6
+
+**Release Date:** December 21, 2026  
+**Release Title:** Zero-Stall macOS & Windows Installer Overhaul, Self-Healing Cockpit UI Bundle, OAuth 2.1 CSRF & Switch Account, OpenAI Plugin Parity & Cloud Relay Hardening  
+**Target Systems:** Windows 10/11 (x64 / ARM64), macOS 12.3+ (Apple Silicon / Intel), Linux (KDE Plasma, GNOME, wlroots, X11)
+
+---
+
+## 1. Executive Summary & Major Milestones (v0.4.6)
+
+Version 0.4.6 resolves the root causes preventing `curl -sSL https://extra.yantraos.com/install.sh | bash` (macOS/Linux) and `irm https://extra.yantraos.com/install.ps1 | iex` (Windows) from completing a full installation, ships self-healing Cockpit frontend packaging (`extra-cockpit-dist.zip`), hardens the OAuth 2.1 authorization and ChatGPT plugin pipeline across Cloudflare Edge (`worker.js`) and AWS Lambda (`handler.py`), and stabilizes Cloud Relay keepalives and high-DPI frame delivery:
+
+1. **Self-Healing Desktop Companion UI Distribution (`scripts/package_cockpit_dist.py`, `src/extra/cli.py`, `app/run_app.py`, `.github/workflows/publish-pypi.yml`):**
+   - **Frontend Bundle Hydration (`ensure_cockpit_dist`):** Packages `app/dist/` into `extra-cockpit-dist.zip` on GitHub Releases and `https://extra.yantraos.com/download/extra-cockpit-dist.zip`, with Zip-Slip path traversal validation and local `npm` build fallback so fresh installs and `extra update` always land with a working Desktop Companion UI.
+   - **Root Resolution & Native Diagnostics:** Fixed `cmd_update` repository root traversal (`src/extra/cli.py`) to locate `pyproject.toml`, `rules/`, and `app/` reliably, and added `~/.extra/logs/companion.log` + native `MessageBoxW` / `osascript` missing-frontend alerts in `app/run_app.py`.
+
+2. **Windows PowerShell 5.1 Installer Hardening (`install.ps1`):**
+   - **Zero-Abort Optional Installs:** Scoped `$ErrorActionPreference = "Continue"` around optional `playwright` and `[memory]` (`sqlite-vec`, `fastembed`, `onnxruntime`) installs so non-fatal `pip` stderr never aborts wrapper creation, `PATH`, shortcuts, or MCP registration.
+   - **PowerShell 5.1 Safe Config Merging & Shortcuts:** Fixed the broken Start Menu `Join-Path` syntax, replaced `ConvertFrom-Json -AsHashtable` and BOM-writing `Set-Content -Encoding UTF8` in `Update-McpConfigFile` with PowerShell 5.1-safe `PSCustomObject` mutation + BOM-free UTF-8 output, normalized User `PATH` with `WM_SETTINGCHANGE` broadcast, added staged repo cloning, and deployed AI automation rules unconditionally across all MCP clients.
+
+3. **macOS & Linux Installer, CLI `PATH` & Uninstaller Parity (`install.sh`, `src/extra/core/onboard.py`, `src/extra/core/uninstall.py`):**
+   - **Clean macOS Safeguards:** Added `has_working_git()` (`xcode-select -p` + `git --version`) so Apple's `/usr/bin/git` `xcrun` stub does not trigger CLT dialogs or fail under `set -eo pipefail`, guarded `BASH_SOURCE[0]` when piped via `curl ... | bash`, preserved dotfiles via `tar --strip-components=1`, added `--prefer-binary` + optional `[memory]`/`playwright` installs, linked `extra` into `/opt/homebrew/bin` or `/usr/local/bin` when writable, and updated login shell RC files.
+   - **`agy mcp add --` & Clean Uninstall:** Added the required `--` flag separator for `agy mcp add` across `install.sh`, `install.ps1`, `src/extra/cli.py`, and `src/extra/core/onboard.py`, and extended `src/extra/core/uninstall.py` to remove `# Extra CLI Path` / `.local/bin` entries, `/opt/homebrew/bin/extra` symlinks, and macOS/Linux `GEMINI.md` protocol blocks.
+
+4. **OAuth 2.1 CSRF / Switch Account, OpenAI Plugin Parity & Cloud MCP Validation (`worker.js`, `infra/lambda/handler.py`, `plugin.json`, `privacy-view.tsx`, `redeem-form.tsx`):**
+   - **Edge OAuth Hardening:** Added HttpOnly `extra_oauth_csrf` cookie + CSRF token validation on `/oauth/authorize`, `/oauth/logout` + UI "Switch account" support, and cleaner JSON error surfacing in the consent modal.
+   - **Cloud Hub & Plugin Alignment:** Added `/mcp/oauth` plugin manifest parity (`.well-known/ai-plugin.json`, `plugin.json`), strict `_validate_cloud_mcp_tool_args` + `_claims_schema` validation, demo sandbox user provisioning, explicit `extra connect --key` persistence (`cli.py`), and updated Privacy Policy personal-data disclosures (`privacy-view.tsx`).
+
+5. **Cloud Relay Keepalive, High-DPI Screenshot Scaling & Harness Polish (`src/extra/relay/client.py`, `src/extra/core/evolution/harness_generator.py`):**
+   - **Decoupled Keepalive & Bandwidth Efficiency:** Separated 45s WebSocket transport keepalive pings from 180s device status sync frames and downscaled >1920px screenshots in `_encode_relay_screenshot_jpeg` while preserving physical dimensions for accurate remote click mapping.
+
+---
+
+## 2. Problem / Root-Cause / Solution Matrix (v0.4.6)
+
+| Component | Problem | Root Cause | Permanent Solution |
+| :--- | :--- | :--- | :--- |
+| **Companion Frontend (`app/dist/`)** | Fresh one-liner installs exited immediately on `extra station` / `Extra.app` / `Extra.lnk` with missing frontend errors. | `app/dist/` is gitignored and neither `install.sh` nor `install.ps1` downloaded or built it. | Added `package_cockpit_dist.py`, CI release asset `extra-cockpit-dist.zip`, CDN mirror, and shared `ensure_cockpit_dist()` hydration + native GUI error reporting. |
+| **Windows Installer (`install.ps1`)** | Aborted mid-install on optional `pip` stderr, failed creating Start Menu shortcut, and wiped existing MCP configs with BOM JSON. | `2>$null` under `ErrorActionPreference = "Stop"`, missing parens on `Join-Path`, and PS6-only `ConvertFrom-Json -AsHashtable`. | Scoped `Continue` on optional pip steps, fixed `Join-Path (...)`, rewrote `Update-McpConfigFile` using `PSCustomObject` + no-BOM UTF-8, and decoupled rules deployment. |
+| **macOS/Linux Installer (`install.sh`, `uninstall.py`)** | Failed on clean Macs without CLT, misdetected `$(pwd)` when piped, dropped dotfiles in `tar`, failed `agy mcp add`, and missed PATH. | Unchecked `/usr/bin/git` `xcrun` stub, unguarded `BASH_SOURCE[0]`, `mv *` tar extraction, missing `--` on `agy`, and `.local/bin` omission from macOS `PATH`. | Added `has_working_git()`, `BASH_SOURCE[0]` + `__init__.py` guard, `tar --strip-components=1`, `/opt/homebrew/bin` symlink, `agy --`, and `uninstall.py` parity. |
+| **OAuth & Cloud MCP (`worker.js`, `handler.py`)** | OAuth consent lacked CSRF binding and account-switch flow, while Cloud MCP tool inputs/plugin metadata needed stricter alignment. | No CSRF cookie on `/oauth/authorize` or `/oauth/logout`, and incomplete schema/claims validation for `extra_verify_state` and sandbox accounts. | Added `extra_oauth_csrf` + `/oauth/logout`, strict `_validate_cloud_mcp_tool_args`, demo sandbox provisioning, and full `.well-known/ai-plugin.json` parity. |
+
+---
+
 # Extra Release Notes — v0.4.5
 
 **Release Date:** December 10, 2026  

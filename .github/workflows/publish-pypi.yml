@@ -217,6 +217,21 @@ jobs:
           name: python-package-distributions
           path: dist/
 
+      - name: Set up Node.js (Desktop Cockpit Asset Bundle)
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+          cache: "npm"
+          cache-dependency-path: "app/package-lock.json"
+
+      - name: Build & Package Cockpit Frontend Archive
+        run: |
+          cd app
+          npm ci
+          npm run build
+          cd ..
+          python3 scripts/package_cockpit_dist.py --no-sync-web
+
       - name: Create Release
         uses: softprops/action-gh-release@88b783939ccdbabad21b9a37510aed7fad5f2e60 # v3.0.5
         with:

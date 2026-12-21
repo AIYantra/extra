@@ -23,7 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 try:
     from extra import __version__
 except Exception:
-    __version__ = "0.4.5"
+    __version__ = "0.4.6"
 
 from extra.core.capture import capture_screen
 from extra.core.focus import (
@@ -1522,7 +1522,14 @@ def cmd_indicators_demo() -> int:
 def sync_ai_rules_and_skills(repo_dir: Path) -> bool:
     """Deploys AI rules, skills, MCP schemas, and client configurations."""
     print("\n[AI Rules & Skills Synchronization]")
-    rule_src = repo_dir / "rules" / "extra_automation.md"
+    if sys.platform == "darwin":
+        rule_src = repo_dir / "rules" / "extra_automation_macos.md"
+    elif sys.platform.startswith("linux"):
+        rule_src = repo_dir / "rules" / "extra_automation_linux.md"
+    else:
+        rule_src = repo_dir / "rules" / "extra_automation.md"
+    if not rule_src.exists():
+        rule_src = repo_dir / "rules" / "extra_automation.md"
     if not rule_src.exists():
         print(f"  [WARN] Rule file not found at {rule_src}")
         return False
@@ -1595,7 +1602,7 @@ def sync_ai_rules_and_skills(repo_dir: Path) -> bool:
     if agy_cmd:
         try:
             subprocess.run(
-                [agy_cmd, "mcp", "add", "extra", sys.executable, "-m", "extra.mcp.server"],
+                [agy_cmd, "mcp", "add", "extra", "--", sys.executable, "-m", "extra.mcp.server"],
                 capture_output=True,
                 text=True,
                 check=True,
@@ -1645,15 +1652,99 @@ def sync_ai_rules_and_skills(repo_dir: Path) -> bool:
     return True
 
 
+def ensure_cockpit_dist(repo_dir: Path, force_refresh: bool = False) -> bool:
+    """Ensure the built Desktop Companion frontend exists at <repo_dir>/app/dist/index.html."""
+    import tempfile
+    import urllib.request
+    import zipfile
+
+    app_dir = repo_dir / "app"
+    cockpit_dist = app_dir / "dist"
+    index_html = cockpit_dist / "index.html"
+
+    if not force_refresh and index_html.is_file():
+        return True
+
+    if not app_dir.is_dir():
+        return False
+
+    urls = (
+        "https://extra.yantraos.com/download/extra-cockpit-dist.zip",
+        "https://github.com/AIYantra/extra/releases/latest/download/extra-cockpit-dist.zip",
+    )
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        tmp_path = Path(tmpdir)
+        zip_path = tmp_path / "extra-cockpit-dist.zip"
+        staged_root = tmp_path / "staged"
+        staged_root.mkdir(parents=True, exist_ok=True)
+
+        for url in urls:
+            try:
+                req = urllib.request.Request(url, headers={"User-Agent": f"Extra-CLI/{__version__}"})
+                with urllib.request.urlopen(req, timeout=20.0) as resp:
+                    if getattr(resp, "status", 200) != 200:
+                        continue
+                    zip_path.write_bytes(resp.read())
+
+                with zipfile.ZipFile(zip_path, "r") as zf:
+                    for member in zf.infolist():
+                        rel = Path(member.filename)
+                        if rel.is_absolute() or ".." in rel.parts:
+                            raise ValueError(f"Unsafe archive entry: {member.filename}")
+                        dest = (staged_root / rel).resolve()
+                        if dest != staged_root.resolve() and staged_root.resolve() not in dest.parents:
+                            raise ValueError(f"Zip traversal blocked: {member.filename}")
+                        if member.is_dir():
+                            dest.mkdir(parents=True, exist_ok=True)
+                        else:
+                            dest.parent.mkdir(parents=True, exist_ok=True)
+                            with zf.open(member, "r") as src, open(dest, "wb") as out:
+                                shutil.copyfileobj(src, out)
+
+                candidate = (
+                    staged_root / "dist" if (staged_root / "dist" / "index.html").is_file() else staged_root
+                )
+                if (candidate / "index.html").is_file():
+                    if cockpit_dist.exists():
+                        shutil.rmtree(cockpit_dist, ignore_errors=True)
+                    shutil.copytree(candidate, cockpit_dist, dirs_exist_ok=True)
+                    if index_html.is_file():
+                        return True
+            except Exception:
+                continue
+
+    # Fallback: build locally if Node.js / npm is available
+    npm_bin = shutil.which("npm")
+    if npm_bin and (app_dir / "package.json").is_file():
+        try:
+            if not (app_dir / "node_modules").is_dir():
+                install_cmd = "ci" if (app_dir / "package-lock.json").is_file() else "install"
+                subprocess.run([npm_bin, install_cmd], cwd=str(app_dir), check=True)
+            subprocess.run([npm_bin, "run", "build"], cwd=str(app_dir), check=True)
+            return index_html.is_file()
+        except Exception:
+            pass
+
+    return index_html.is_file()
+
+
 def cmd_update(args: argparse.Namespace) -> int:
     """Synchronizes Extra repository, dependencies, AI rules, and MCP configurations."""
     print("=" * 65)
     print(" EXTRA SYSTEM & AI RULES SYNCHRONIZATION (UPDATE)")
     print("=" * 65)
 
-    repo_dir = Path(__file__).resolve().parent
-    if not (repo_dir / "requirements.txt").exists() and (repo_dir.parent / "requirements.txt").exists():
-        repo_dir = repo_dir.parent
+    resolved_file = Path(__file__).resolve()
+    repo_dir = resolved_file.parent
+    for cand in (resolved_file.parent, resolved_file.parent.parent, resolved_file.parent.parent.parent):
+        if (cand / "requirements.txt").exists() and (cand / "pyproject.toml").exists():
+            repo_dir = cand
+            break
+    else:
+        fallback_app = Path.home() / ".extra" / "app"
+        if (fallback_app / "requirements.txt").exists():
+            repo_dir = fallback_app
 
     git_cmd = shutil.which("git")
 
@@ -1840,6 +1931,15 @@ def cmd_update(args: argparse.Namespace) -> int:
                 print("  [OK] Updated Unix CLI wrapper in ~/.extra/bin/extra.")
     except Exception as ex:
         print(f"  [WARN] Could not refresh CLI wrapper: {ex}")
+
+    # Phase 2c: Ensure Desktop Companion frontend (app/dist) is hydrated
+    print("\n[Desktop Companion Frontend]")
+    if ensure_cockpit_dist(repo_dir):
+        print(f"  [OK] Desktop Companion frontend verified at {repo_dir / 'app' / 'dist'}.")
+    else:
+        print(
+            "  [WARN] Desktop Companion frontend (app/dist) unavailable; run 'npm run build' in app/ if needed."
+        )
 
     # Phase 3: AI Rules & Skills Synchronization
     sync_ai_rules_and_skills(repo_dir)
@@ -2370,7 +2470,7 @@ def cmd_watchdog(args: argparse.Namespace) -> int:
     print("     - Focus Restorer:      Armed (Recovers Window Hierarchy on Failure)")
     print("")
     print("  2. Cloud Relay Reconnect Watchdog (src/extra/relay/client.py):")
-    print("     - Ping Supervisor:     Active (20s Interval / 8s Pong Timeout)")
+    print("     - Ping Supervisor:     Active (45s WS Keepalive / 180s Status Sync / 8s Timeout)")
     print("     - Auto-Reconnect Loop: Enabled (3s Recovery Loop on Drop/Sleep)")
     print("     - Daemon Supervisor:   src/extra/relay/manager.py (RelayManager)")
     print("")

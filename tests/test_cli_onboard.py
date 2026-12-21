@@ -7,7 +7,6 @@ import sys
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
-import pytest
 from extra.core.onboard import (
     ClientInfo,
     _check_json_mcp_config,
@@ -121,8 +120,9 @@ def test_run_sensory_handshake_skip():
 
 
 def test_cli_onboard_command():
-    from extra.cli import cmd_onboard
     import argparse
+
+    from extra.cli import cmd_onboard
 
     args = argparse.Namespace(yes=True, skip_handshake=True)
     code = cmd_onboard(args)
@@ -130,8 +130,9 @@ def test_cli_onboard_command():
 
 
 def test_cli_station_command(monkeypatch):
-    from extra.cli import cmd_station
     import argparse
+
+    from extra.cli import cmd_station
 
     opened_urls = []
     monkeypatch.setattr("webbrowser.open", lambda u: opened_urls.append(u))
@@ -140,3 +141,31 @@ def test_cli_station_command(monkeypatch):
     code = cmd_station(args)
     assert code == 0
     assert "http://localhost:5173" in opened_urls
+
+
+def test_configure_antigravity_uses_double_dash_separator():
+    client = ClientInfo(
+        client_id="antigravity",
+        name="Antigravity CLI (agy)",
+        config_path=None,
+        is_installed=True,
+        is_configured=False,
+    )
+    mock_proc = MagicMock(returncode=0)
+    with (
+        patch("shutil.which", return_value="/usr/local/bin/agy"),
+        patch("subprocess.run", return_value=mock_proc) as mock_run,
+    ):
+        ok = configure_client(client, python_exe="/path/to/python")
+    assert ok is True
+    called_cmd = mock_run.call_args[0][0]
+    assert called_cmd == [
+        "/usr/local/bin/agy",
+        "mcp",
+        "add",
+        "extra",
+        "--",
+        "/path/to/python",
+        "-m",
+        "extra.mcp.server",
+    ]

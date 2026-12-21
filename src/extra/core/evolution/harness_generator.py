@@ -13,16 +13,15 @@ Universal Engine Compliance:
 from __future__ import annotations
 
 import ast
-import json
 import logging
 import os
 import re
 import shutil
 import subprocess
 import sys
-from dataclasses import dataclass, field, asdict
+from dataclasses import asdict, dataclass, field
 from pathlib import Path
-from typing import Dict, Any, List, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 logger = logging.getLogger("extra.evolution.harness_generator")
 
@@ -44,6 +43,7 @@ def _format_display_name(name: str) -> str:
 @dataclass
 class CodebaseAnalysis:
     """Results of Phase 1 Codebase Analysis."""
+
     software_name: str
     source_path: str
     languages: Dict[str, int]
@@ -88,6 +88,7 @@ class CommandGroupSpec:
 @dataclass
 class ArchitectureDesign:
     """Results of Phase 2 CLI Architecture Design."""
+
     software_name: str
     version: str
     command_groups: List[CommandGroupSpec]
@@ -108,10 +109,10 @@ class ArchitectureDesign:
                             "name": c.name,
                             "description": c.description,
                             "is_mutation": c.is_mutation,
-                            "args": [asdict(a) for a in c.args]
+                            "args": [asdict(a) for a in c.args],
                         }
                         for c in g.commands
-                    ]
+                    ],
                 }
                 for g in self.command_groups
             ],
@@ -163,7 +164,10 @@ class HarnessSynthesizer:
     }
 
     def __init__(self, work_dir: Optional[Path] = None):
-        self.work_dir = work_dir or Path(os.environ.get("USERPROFILE", os.getcwd())) / ".extra" / "workspace" / "harness_synthesis"
+        self.work_dir = (
+            work_dir
+            or Path(os.environ.get("USERPROFILE", os.getcwd())) / ".extra" / "workspace" / "harness_synthesis"
+        )
         self.work_dir.mkdir(parents=True, exist_ok=True)
 
     def resolve_source(self, software_path_or_repo: str) -> Tuple[Path, str]:
@@ -176,10 +180,16 @@ class HarnessSynthesizer:
         if not is_git_url:
             try:
                 from urllib.parse import urlparse
+
                 _cand = target if "://" in target else f"https://{target}"
                 _p = urlparse(_cand)
-                is_git_url = _p.scheme in ("http", "https") and bool(_p.netloc) and any(
-                    _p.netloc.lower() == d or _p.netloc.lower().endswith(f".{d}") for d in ("github.com", "gitlab.com", "bitbucket.org")
+                is_git_url = (
+                    _p.scheme in ("http", "https")
+                    and bool(_p.netloc)
+                    and any(
+                        _p.netloc.lower() == d or _p.netloc.lower().endswith(f".{d}")
+                        for d in ("github.com", "gitlab.com", "bitbucket.org")
+                    )
                 )
             except Exception:
                 is_git_url = False
@@ -193,11 +203,16 @@ class HarnessSynthesizer:
             if not clone_dir.exists():
                 clone_dir.parent.mkdir(parents=True, exist_ok=True)
                 logger.info(f"Cloning {target} into {clone_dir}...")
-                res = subprocess.run(["git", "clone", "--depth", "1", target, str(clone_dir)], capture_output=True, text=True, timeout=120.0)
+                res = subprocess.run(
+                    ["git", "clone", "--depth", "1", target, str(clone_dir)],
+                    capture_output=True,
+                    text=True,
+                    timeout=120.0,
+                )
                 if res.returncode != 0:
                     raise RuntimeError(f"Git clone failed: {res.stderr}")
             return clone_dir, slug
-        
+
         path = Path(target).resolve()
         if not path.exists():
             raise FileNotFoundError(f"Source path does not exist: {path}")
@@ -216,7 +231,17 @@ class HarnessSynthesizer:
         domain_words = set()
         total_files = 0
 
-        ignore_dirs = {".git", ".svn", "node_modules", "venv", ".venv", "build", "dist", "__pycache__", "target"}
+        ignore_dirs = {
+            ".git",
+            ".svn",
+            "node_modules",
+            "venv",
+            ".venv",
+            "build",
+            "dist",
+            "__pycache__",
+            "target",
+        }
 
         for root, dirs, files in os.walk(source_path):
             dirs[:] = [d for d in dirs if d not in ignore_dirs]
@@ -230,7 +255,15 @@ class HarnessSynthesizer:
                     formats_found.add(self.FORMAT_EXTS[ext])
 
                 # Check for entrypoint scripts
-                if file.lower() in ("main.py", "cli.py", "app.py", "index.js", "main.cpp", "main.rs", "main.go"):
+                if file.lower() in (
+                    "main.py",
+                    "cli.py",
+                    "app.py",
+                    "index.js",
+                    "main.cpp",
+                    "main.rs",
+                    "main.go",
+                ):
                     entrypoints.append(str(Path(root, file).relative_to(source_path)))
 
                 # Tokenize file stem for domain keywords
@@ -249,7 +282,11 @@ class HarnessSynthesizer:
 
         # Detect scripting interfaces
         scripting_interfaces = []
-        if (source_path / "python").exists() or (source_path / "scripts").exists() or lang_counts.get("Python", 0) > 0:
+        if (
+            (source_path / "python").exists()
+            or (source_path / "scripts").exists()
+            or lang_counts.get("Python", 0) > 0
+        ):
             scripting_interfaces.append("Python API / Embed")
         if (source_path / "CMakeLists.txt").exists():
             scripting_interfaces.append("CMake C/C++ Target")
@@ -277,9 +314,7 @@ class HarnessSynthesizer:
         )
 
     def design_architecture(
-        self,
-        analysis: CodebaseAnalysis,
-        custom_guidance: Optional[str] = None
+        self, analysis: CodebaseAnalysis, custom_guidance: Optional[str] = None
     ) -> ArchitectureDesign:
         """
         Phase 2: CLI Architecture Design.
@@ -297,21 +332,50 @@ class HarnessSynthesizer:
                     name="new",
                     description=f"Create a new {display_name} project.",
                     args=[
-                        CommandArgSpec(name="output", type_name="str", is_option=True, required=True, help_text="Path for new project file"),
-                        CommandArgSpec(name="title", type_name="str", is_option=True, required=False, default="Untitled", help_text="Project title"),
+                        CommandArgSpec(
+                            name="output",
+                            type_name="str",
+                            is_option=True,
+                            required=True,
+                            help_text="Path for new project file",
+                        ),
+                        CommandArgSpec(
+                            name="title",
+                            type_name="str",
+                            is_option=True,
+                            required=False,
+                            default="Untitled",
+                            help_text="Project title",
+                        ),
                     ],
                     is_mutation=True,
                 ),
                 CommandSpec(
                     name="open",
                     description=f"Open an existing {display_name} project.",
-                    args=[CommandArgSpec(name="path", type_name="str", is_option=False, required=True, help_text="Path to project file")],
+                    args=[
+                        CommandArgSpec(
+                            name="path",
+                            type_name="str",
+                            is_option=False,
+                            required=True,
+                            help_text="Path to project file",
+                        )
+                    ],
                     is_mutation=False,
                 ),
                 CommandSpec(
                     name="save",
                     description="Save the active project to disk.",
-                    args=[CommandArgSpec(name="output", type_name="str", is_option=True, required=False, help_text="Optional new destination path")],
+                    args=[
+                        CommandArgSpec(
+                            name="output",
+                            type_name="str",
+                            is_option=True,
+                            required=False,
+                            help_text="Optional new destination path",
+                        )
+                    ],
                     is_mutation=True,
                 ),
                 CommandSpec(
@@ -320,7 +384,7 @@ class HarnessSynthesizer:
                     args=[],
                     is_mutation=False,
                 ),
-            ]
+            ],
         )
 
         # 2. Core domain operations group
@@ -344,41 +408,79 @@ class HarnessSynthesizer:
                 ),
                 CommandSpec(
                     name="add",
-                    description=f"Add a new entity to the active project.",
+                    description="Add a new entity to the active project.",
                     args=[
-                        CommandArgSpec(name="name", type_name="str", is_option=True, required=True, help_text="Name/Identifier of the entity"),
-                        CommandArgSpec(name="params", type_name="str", is_option=True, required=False, default="{}", help_text="JSON parameter string"),
+                        CommandArgSpec(
+                            name="name",
+                            type_name="str",
+                            is_option=True,
+                            required=True,
+                            help_text="Name/Identifier of the entity",
+                        ),
+                        CommandArgSpec(
+                            name="params",
+                            type_name="str",
+                            is_option=True,
+                            required=False,
+                            default="{}",
+                            help_text="JSON parameter string",
+                        ),
                     ],
                     is_mutation=True,
                 ),
                 CommandSpec(
                     name="remove",
-                    description=f"Remove an entity from the active project.",
-                    args=[CommandArgSpec(name="target_id", type_name="str", is_option=False, required=True, help_text="ID or name to remove")],
+                    description="Remove an entity from the active project.",
+                    args=[
+                        CommandArgSpec(
+                            name="target_id",
+                            type_name="str",
+                            is_option=False,
+                            required=True,
+                            help_text="ID or name to remove",
+                        )
+                    ],
                     is_mutation=True,
                 ),
-            ]
+            ],
         )
 
         # 3. Export / Render group
-        supported_exports = [fmt.lower() for fmt in analysis.data_formats if fmt.lower() in ("png", "pdf", "svg", "csv", "json")]
+        supported_exports = [
+            fmt.lower()
+            for fmt in analysis.data_formats
+            if fmt.lower() in ("png", "pdf", "svg", "csv", "json")
+        ]
         if not supported_exports:
             supported_exports = ["json", "txt"]
 
         export_group = CommandGroupSpec(
             name="export",
-            description=f"Export project assets to standard formats.",
+            description="Export project assets to standard formats.",
             commands=[
                 CommandSpec(
                     name="render",
                     description="Export the active project state to an external file format.",
                     args=[
-                        CommandArgSpec(name="output", type_name="str", is_option=True, required=True, help_text="Target output file path"),
-                        CommandArgSpec(name="format", type_name="str", is_option=True, required=False, default=supported_exports[0], help_text=f"Export format ({', '.join(supported_exports)})"),
+                        CommandArgSpec(
+                            name="output",
+                            type_name="str",
+                            is_option=True,
+                            required=True,
+                            help_text="Target output file path",
+                        ),
+                        CommandArgSpec(
+                            name="format",
+                            type_name="str",
+                            is_option=True,
+                            required=False,
+                            default=supported_exports[0],
+                            help_text=f"Export format ({', '.join(supported_exports)})",
+                        ),
                     ],
                     is_mutation=True,
                 )
-            ]
+            ],
         )
 
         # 4. Session & State management group
@@ -404,7 +506,7 @@ class HarnessSynthesizer:
                     args=[],
                     is_mutation=True,
                 ),
-            ]
+            ],
         )
 
         # Generate SOP Markdown documentation
@@ -421,7 +523,7 @@ Compliant with HARNESS.md 7-phase architecture.
 ## Command Groups
 1. `project`: Creation, opening, saving, and inspection.
 2. `{core_group_name}`: Domain operations, adding and removing entities.
-3. `export`: Rendering and exporting to standard formats ({', '.join(supported_exports)}).
+3. `export`: Rendering and exporting to standard formats ({", ".join(supported_exports)}).
 4. `session`: Session status, undo stack, and state isolation.
 """
 
@@ -435,9 +537,7 @@ Compliant with HARNESS.md 7-phase architecture.
         )
 
     def scaffold_package(
-        self,
-        architecture: ArchitectureDesign,
-        output_parent_dir: Optional[Path] = None
+        self, architecture: ArchitectureDesign, output_parent_dir: Optional[Path] = None
     ) -> Dict[str, Path]:
         """
         Phase 3: Implementation Scaffolding.
@@ -448,7 +548,7 @@ Compliant with HARNESS.md 7-phase architecture.
         slug = _sanitize_name(name)
         display_name = _format_display_name(name)
         base_dir = (output_parent_dir or (self.work_dir / "generated" / slug)).resolve()
-        
+
         agent_harness_dir = base_dir / "agent-harness"
         pkg_root = agent_harness_dir / "cli_anything" / slug
         core_dir = pkg_root / "core"
@@ -467,7 +567,8 @@ Compliant with HARNESS.md 7-phase architecture.
 
         # 2. setup.py (PEP 420 Namespace Package)
         setup_py = agent_harness_dir / "setup.py"
-        setup_py.write_text(f'''from setuptools import setup, find_namespace_packages
+        setup_py.write_text(
+            f'''from setuptools import setup, find_namespace_packages
 
 setup(
     name="cli-anything-{slug}",
@@ -484,12 +585,17 @@ setup(
     }},
     python_requires=">=3.9",
 )
-''', encoding="utf-8")
+''',
+            encoding="utf-8",
+        )
         created_files["setup_py"] = setup_py
 
         # 3. cli_anything/<slug>/__init__.py
         pkg_init = pkg_root / "__init__.py"
-        pkg_init.write_text(f'"""Agent-native CLI harness for {display_name}."""\n__version__ = "{architecture.version}"\n', encoding="utf-8")
+        pkg_init.write_text(
+            f'"""Agent-native CLI harness for {display_name}."""\n__version__ = "{architecture.version}"\n',
+            encoding="utf-8",
+        )
         created_files["pkg_init"] = pkg_init
 
         # 4. core/__init__.py & utils/__init__.py
@@ -498,7 +604,8 @@ setup(
 
         # 5. core/session.py with robust cross-platform file locking
         session_py = core_dir / "session.py"
-        session_py.write_text('''"""
+        session_py.write_text(
+            '''"""
 Stateful session and history management with locked JSON persistence.
 """
 
@@ -586,12 +693,15 @@ class SessionManager:
             "history": [],
         }
         self.save()
-''', encoding="utf-8")
+''',
+            encoding="utf-8",
+        )
         created_files["session_py"] = session_py
 
         # 6. core/project.py
         project_py = core_dir / "project.py"
-        project_py.write_text(f'''"""
+        project_py.write_text(
+            f'''"""
 Project model handling creation, inspection, and export for {display_name}.
 """
 
@@ -632,12 +742,15 @@ class ProjectModel:
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_text(f"Exported from {display_name} project (format: {{format_name}})", encoding="utf-8")
         return {{"status": "exported", "output": str(out), "format": format_name}}
-''', encoding="utf-8")
+''',
+            encoding="utf-8",
+        )
         created_files["project_py"] = project_py
 
         # 7. utils/repl_skin.py
         repl_skin_py = utils_dir / "repl_skin.py"
-        repl_skin_py.write_text(f'''"""
+        repl_skin_py.write_text(
+            f'''"""
 Unified REPL Terminal Skin for {display_name}.
 """
 
@@ -658,7 +771,9 @@ class ReplSkin:
 
     def print_goodbye(self) -> None:
         print(f"\\033[38;5;245mGoodbye from {display_name}.\\033[0m")
-''', encoding="utf-8")
+''',
+            encoding="utf-8",
+        )
         created_files["repl_skin_py"] = repl_skin_py
 
         # 8. <slug>_cli.py Main Click Entrypoint
@@ -844,12 +959,15 @@ if __name__ == "__main__":
 
         # 9. Phase 4 & 5 Tests: TEST.md and test_core.py
         test_md = tests_dir / "TEST.md"
-        test_md.write_text(f"""# Test Specification for cli-anything-{slug}
+        test_md.write_text(
+            f"""# Test Specification for cli-anything-{slug}
 
 ## Test Inventory Plan
 - `test_core.py`: Unit tests verifying Click CLI commands, JSON serialization, and session transactions.
 - Zero external backend dependencies: Runs 100% deterministically in any environment.
-""", encoding="utf-8")
+""",
+            encoding="utf-8",
+        )
         created_files["test_md"] = test_md
 
         test_core_py = tests_dir / "test_core.py"
@@ -906,10 +1024,7 @@ def test_session_undo_and_reset():
         return created_files
 
     def generate_skill_markdown(
-        self,
-        cli_file_path: Path,
-        software_name: Optional[str] = None,
-        output_path: Optional[Path] = None
+        self, cli_file_path: Path, software_name: Optional[str] = None, output_path: Optional[Path] = None
     ) -> str:
         """
         Phase 6.5: SKILL.md Generation.
@@ -924,7 +1039,6 @@ def test_session_undo_and_reset():
 
         # Parse Click commands and docstrings using AST
         groups: Dict[str, List[Tuple[str, str]]] = {}
-        current_group = "general"
 
         for node in ast.walk(tree):
             if isinstance(node, ast.FunctionDef):
@@ -986,7 +1100,7 @@ call_mcp_tool(
             for c_name, doc in cmds:
                 skill_content += f"| `{g}` | `{c_name}` | {doc} |\n"
 
-        skill_content += f"""
+        skill_content += """
 ---
 
 ## 4. Anti-Stall Guardrails & Caveats
@@ -1007,7 +1121,7 @@ call_mcp_tool(
         software_path_or_repo: str,
         phase_target: str = "all",
         custom_guidance: Optional[str] = None,
-        output_dir: Optional[str] = None
+        output_dir: Optional[str] = None,
     ) -> Dict[str, Any]:
         """
         Executes the autonomous 7-Phase GUI-to-CLI synthesis pipeline.
@@ -1029,7 +1143,7 @@ call_mcp_tool(
                 "status": "success",
                 "phase": "design",
                 "analysis": analysis.to_dict(),
-                "design": design.to_dict()
+                "design": design.to_dict(),
             }
 
         # Phase 3: Scaffolding
@@ -1063,25 +1177,37 @@ call_mcp_tool(
         test_results = {"status": "skipped"}
         test_file = created_files.get("test_core_py")
         if test_file and shutil.which("pytest"):
+            harness_pkg_dir = created_files["cli_py"].parent.parent.parent
+            harness_basetemp = harness_pkg_dir / ".pytest_tmp"
             try:
                 # Add harness directory to PYTHONPATH so imports resolve
-                harness_pkg_dir = str(created_files["cli_py"].parent.parent.parent)
                 env = os.environ.copy()
-                env["PYTHONPATH"] = harness_pkg_dir + os.pathsep + env.get("PYTHONPATH", "")
+                env["PYTHONPATH"] = str(harness_pkg_dir) + os.pathsep + env.get("PYTHONPATH", "")
                 res = subprocess.run(
-                    [sys.executable, "-m", "pytest", str(test_file), "-v", "--tb=no"],
+                    [
+                        sys.executable,
+                        "-m",
+                        "pytest",
+                        str(test_file),
+                        "-v",
+                        "--tb=no",
+                        f"--basetemp={harness_basetemp}",
+                    ],
                     capture_output=True,
                     text=True,
                     env=env,
-                    timeout=30.0
+                    timeout=30.0,
                 )
+                combined_output = "\n".join(part for part in (res.stdout, res.stderr) if part)
                 test_results = {
                     "returncode": res.returncode,
                     "passed": res.returncode == 0,
-                    "output": res.stdout or res.stderr
+                    "output": combined_output,
                 }
             except Exception as e:
                 test_results = {"status": "error", "error": str(e)}
+            finally:
+                shutil.rmtree(harness_basetemp, ignore_errors=True)
 
         return {
             "status": "success",
@@ -1097,6 +1223,7 @@ call_mcp_tool(
 
 # Singleton instance
 _harness_synthesizer = HarnessSynthesizer()
+
 
 def get_harness_synthesizer() -> HarnessSynthesizer:
     return _harness_synthesizer

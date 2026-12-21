@@ -163,7 +163,7 @@ Write-Success "CFA-safe scratch workspace ready at $workspaceDir"
 
 # Check if script is running from inside the extra repository
 $scriptDir = $PSScriptRoot
-if ($scriptDir -and (Test-Path "$scriptDir\requirements.txt")) {
+if ($scriptDir -and (Test-Path "$scriptDir\requirements.txt") -and (Test-Path "$scriptDir\src\extra\__init__.py")) {
     $installDir = $scriptDir
     $venvDir = Join-Path $extraHome "venv"
 } else {
@@ -173,17 +173,52 @@ if ($scriptDir -and (Test-Path "$scriptDir\requirements.txt")) {
     # Clone or download if not present, or pull latest changes if existing
     if (-not (Test-Path "$installDir\requirements.txt")) {
         Write-Step "Downloading Extra repository from GitHub..."
+        $cloned = $false
         $git = Get-Command git.exe -ErrorAction SilentlyContinue
         if ($git) {
-            & git clone https://github.com/AIYantra/extra.git $installDir
-        } else {
+            $stagingDir = Join-Path $extraHome "app_staging"
+            if (Test-Path $stagingDir) { Remove-Item $stagingDir -Recurse -Force -ErrorAction SilentlyContinue }
+            $prevEAP = $ErrorActionPreference
+            $ErrorActionPreference = "Continue"
+            try {
+                & git clone --depth 1 https://github.com/AIYantra/extra.git $stagingDir 2>&1 | Out-Null
+                if ($LASTEXITCODE -eq 0 -and (Test-Path "$stagingDir\requirements.txt")) {
+                    if (Test-Path $installDir) {
+                        Get-ChildItem -Path $stagingDir -Force | ForEach-Object {
+                            Copy-Item -Path $_.FullName -Destination $installDir -Recurse -Force
+                        }
+                        Remove-Item $stagingDir -Recurse -Force -ErrorAction SilentlyContinue
+                    } else {
+                        Move-Item -Path $stagingDir -Destination $installDir -Force
+                    }
+                    $cloned = $true
+                }
+            } catch {
+                $cloned = $false
+            } finally {
+                $ErrorActionPreference = $prevEAP
+                if (Test-Path $stagingDir) { Remove-Item $stagingDir -Recurse -Force -ErrorAction SilentlyContinue }
+            }
+        }
+
+        if (-not $cloned) {
             $zipUrl = "https://github.com/AIYantra/extra/archive/refs/heads/main.zip"
             $zipPath = Join-Path $extraHome "extra.zip"
-            Invoke-WebRequest -Uri $zipUrl -OutFile $zipPath
-            Expand-Archive -Path $zipPath -DestinationPath $extraHome -Force
-            Remove-Item $zipPath -Force
-            if (Test-Path (Join-Path $extraHome "extra-main")) {
-                Rename-Item -Path (Join-Path $extraHome "extra-main") -NewName "app" -Force
+            $tempExtract = Join-Path $extraHome "temp_extract_init"
+            try {
+                Invoke-WebRequest -Uri $zipUrl -OutFile $zipPath -UseBasicParsing
+                if (Test-Path $tempExtract) { Remove-Item $tempExtract -Recurse -Force -ErrorAction SilentlyContinue }
+                Expand-Archive -Path $zipPath -DestinationPath $tempExtract -Force
+                $extractedApp = Join-Path $tempExtract "extra-main"
+                if (Test-Path $extractedApp) {
+                    if (-not (Test-Path $installDir)) { New-Item -ItemType Directory -Path $installDir -Force | Out-Null }
+                    Get-ChildItem -Path $extractedApp -Force | ForEach-Object {
+                        Copy-Item -Path $_.FullName -Destination $installDir -Recurse -Force
+                    }
+                }
+            } finally {
+                if (Test-Path $zipPath) { Remove-Item $zipPath -Force -ErrorAction SilentlyContinue }
+                if (Test-Path $tempExtract) { Remove-Item $tempExtract -Recurse -Force -ErrorAction SilentlyContinue }
             }
         }
     } else {
@@ -191,14 +226,22 @@ if ($scriptDir -and (Test-Path "$scriptDir\requirements.txt")) {
         $updated = $false
         $git = Get-Command git.exe -ErrorAction SilentlyContinue
         if ($git -and (Test-Path "$installDir\.git")) {
+            $prevEAP = $ErrorActionPreference
+            $ErrorActionPreference = "Continue"
             try {
-                & git -C $installDir fetch origin main --quiet
-                & git -C $installDir reset --hard origin/main --quiet
-                & git -C $installDir clean -fd --quiet
-                $updated = $true
-                Write-Success "Repository updated successfully via git."
+                & git -C $installDir fetch origin main --quiet 2>&1 | Out-Null
+                if ($LASTEXITCODE -eq 0) {
+                    & git -C $installDir reset --hard origin/main --quiet 2>&1 | Out-Null
+                    & git -C $installDir clean -fd --quiet 2>&1 | Out-Null
+                    if ($LASTEXITCODE -eq 0) {
+                        $updated = $true
+                        Write-Success "Repository updated successfully via git."
+                    }
+                }
             } catch {
                 Write-WarningMsg "Git update encountered an issue: $_"
+            } finally {
+                $ErrorActionPreference = $prevEAP
             }
         }
 
@@ -265,18 +308,49 @@ $venvPip = Join-Path $venvDir "Scripts\pip.exe"
 
 # 5. Dependency Installation
 Write-Step "Installing lightning-fast Core Tier dependencies (< 6.3 MB)..."
-& $venvPython -m pip install --quiet --upgrade pip
-& $venvPython -m pip install --quiet --prefer-binary -r "$installDir\requirements.txt"
-# Fail-safe install of core relay & desktop modules
-& $venvPython -m pip install --quiet --prefer-binary websockets pillow mss pywin32 comtypes psutil mcp
-if (Test-Path "$installDir\pyproject.toml") {
-    & $venvPython -m pip install --quiet -e $installDir --no-deps
-# Optional: live-browser CDP attach for extra_form_fill (uses installed Edge/Chrome, no browser download).
-# Best-effort only: offline machines skip this silently; core install is unaffected.
-& $venvPython -m pip install --quiet --prefer-binary "playwright>=1.40" 2>$null
-if ($LASTEXITCODE -ne 0) { Write-Warning "Optional playwright install skipped (offline?). Live-browser form-fill will report setup guidance instead." }
+$prevEAP = $ErrorActionPreference
+$ErrorActionPreference = "Continue"
+try {
+    & $venvPython -m pip install --quiet --disable-pip-version-check --upgrade pip
+    & $venvPython -m pip install --quiet --disable-pip-version-check --prefer-binary -r "$installDir\requirements.txt"
+    if ($LASTEXITCODE -ne 0) { throw "Failed to install core requirements.txt dependencies." }
+    # Fail-safe install of core relay & desktop modules
+    & $venvPython -m pip install --quiet --disable-pip-version-check --prefer-binary websockets pillow mss pywin32 comtypes psutil mcp
+    if ($LASTEXITCODE -ne 0) { throw "Failed to install core runtime packages." }
+    if (Test-Path "$installDir\pyproject.toml") {
+        & $venvPython -m pip install --quiet --disable-pip-version-check -e $installDir --no-deps
+        if ($LASTEXITCODE -ne 0) { throw "Failed to install editable extra-desktop package." }
+    }
+
+    # Optional: live-browser CDP attach for extra_form_fill (uses installed Edge/Chrome, no browser download).
+    # Best-effort only: offline machines skip this silently; core install is unaffected.
+    & $venvPython -m pip install --quiet --disable-pip-version-check --prefer-binary "playwright>=1.40" 2>&1 | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        Write-WarningMsg "Optional playwright install skipped (offline?). Live-browser form-fill will report setup guidance instead."
+    }
+
+    # Optional: Neural memory & ONNX perception stack (matches pyproject.toml [memory])
+    & $venvPython -m pip install --quiet --disable-pip-version-check --prefer-binary "sqlite-vec>=0.1.6" "fastembed>=0.8.0" "onnxruntime>=1.19.0" 2>&1 | Out-Null
+    if ($LASTEXITCODE -ne 0) {
+        Write-WarningMsg "Optional memory/ONNX dependencies skipped (offline?). Algorithmic fallback remains active."
+    }
+} finally {
+    $ErrorActionPreference = $prevEAP
 }
 Write-Success "All dependencies successfully installed."
+
+# 5b. Hydrate Desktop Companion UI bundle (app/dist)
+Write-Step "Ensuring Desktop Companion UI bundle (app/dist)..."
+try {
+    & $venvPython -c "import sys; from pathlib import Path; from extra.cli import ensure_cockpit_dist; raise SystemExit(0 if ensure_cockpit_dist(Path(sys.argv[1])) else 1)" $installDir
+    if ($LASTEXITCODE -eq 0) {
+        Write-Success "Desktop Companion UI verified at $(Join-Path $installDir 'app\dist')."
+    } else {
+        Write-WarningMsg "Desktop Companion UI bundle could not be downloaded/built (offline or npm missing). CLI & MCP server remain ready."
+    }
+} catch {
+    Write-WarningMsg "Desktop Companion UI hydration skipped: $_"
+}
 
 # 6. Windows Defender Controlled Folder Access (CFA) Configuration
 Write-Step "Checking Windows Defender Controlled Folder Access (Ransomware Protection)..."
@@ -358,7 +432,7 @@ try {
     }
 
     # Start Menu Shortcut
-    $programsPath = Join-Path [Environment]::GetFolderPath("ApplicationData") "Microsoft\Windows\Start Menu\Programs"
+    $programsPath = Join-Path ([Environment]::GetFolderPath("ApplicationData")) "Microsoft\Windows\Start Menu\Programs"
     if (Test-Path $programsPath) {
         $startShortcutPath = Join-Path $programsPath "Extra.lnk"
         $startShortcut = $wsh.CreateShortcut($startShortcutPath)
@@ -376,16 +450,32 @@ try {
 
 # 7b. Global CLI Wrapper (extra.cmd)
 $cmdWrapper = Join-Path $binDir "extra.cmd"
-"@echo off`nif `"%~1`"==`"`" (`n    start `"`" `"$venvPythonW`" `"$runAppPy`"`n    exit /b 0`n)`nset PYTHONPATH=$installDir\src;$installDir;%PYTHONPATH%`n`"$venvPython`" -m extra.cli %*" | Set-Content -Path $cmdWrapper -Encoding ASCII
+"@echo off`nset PYTHONPATH=$installDir\src;$installDir;%PYTHONPATH%`nif `"%~1`"==`"`" (`n    start `"`" `"$venvPythonW`" `"$runAppPy`"`n    exit /b 0`n)`n`"$venvPython`" -m extra.cli %*" | Set-Content -Path $cmdWrapper -Encoding ASCII
 
-# Add ~/.extra/bin to User PATH if not already there
-$userPath = [Environment]::GetEnvironmentVariable("Path", "User")
-if ($userPath -notlike "*$binDir*") {
-    [Environment]::SetEnvironmentVariable("Path", "$userPath;$binDir", "User")
-    $env:Path += ";$binDir"
+# Add ~/.extra/bin to User PATH cleanly if not already there
+$rawUserPath = [Environment]::GetEnvironmentVariable("Path", "User")
+$userPathParts = @()
+if ($rawUserPath) {
+    $userPathParts = @($rawUserPath -split ';' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+}
+$normBinDir = $binDir.TrimEnd('\')
+$hasBinInUserPath = $userPathParts | Where-Object { $_.TrimEnd('\') -ieq $normBinDir }
+if (-not $hasBinInUserPath) {
+    $newUserPath = ($userPathParts + $binDir) -join ';'
+    [Environment]::SetEnvironmentVariable("Path", $newUserPath, "User")
+    try {
+        if (-not ("ExtraWin32.NativeMethods" -as [type])) {
+            Add-Type -Namespace ExtraWin32 -Name NativeMethods -MemberDefinition '[DllImport("user32.dll", SetLastError=true, CharSet=CharSet.Auto)] public static extern IntPtr SendMessageTimeout(IntPtr hWnd, uint Msg, UIntPtr wParam, string lParam, uint fuFlags, uint uTimeout, out UIntPtr lpdwResult);' -ErrorAction SilentlyContinue
+        }
+        $envBroadcastResult = [UIntPtr]::Zero
+        [void][ExtraWin32.NativeMethods]::SendMessageTimeout([IntPtr]0xffff, 0x001A, [UIntPtr]::Zero, "Environment", 0x0002, 1000, [ref]$envBroadcastResult)
+    } catch {}
     Write-Success "Added $binDir to User PATH."
 } else {
     Write-Success "Global CLI wrapper ready at $cmdWrapper."
+}
+if (-not (($env:Path -split ';') | Where-Object { $_.Trim().TrimEnd('\') -ieq $normBinDir })) {
+    $env:Path = (($env:Path.TrimEnd(';')) + ";" + $binDir).TrimStart(';')
 }
 
 function Update-McpConfigFile {
@@ -400,29 +490,34 @@ function Update-McpConfigFile {
             New-Item -ItemType Directory -Path $parentDir -Force | Out-Null
         }
 
-        $configObj = @{}
+        $configObj = New-Object PSObject
         if (Test-Path $ConfigPath) {
             try {
                 $rawJson = Get-Content -Path $ConfigPath -Raw -Encoding UTF8
                 if ($rawJson -and $rawJson.Trim()) {
-                    $configObj = $rawJson | ConvertFrom-Json -AsHashtable
+                    $parsed = $rawJson | ConvertFrom-Json
+                    if ($parsed -is [PSCustomObject]) {
+                        $configObj = $parsed
+                    }
                 }
             } catch {
-                $configObj = @{}
+                $configObj = New-Object PSObject
             }
         }
 
-        if (-not $configObj.ContainsKey("mcpServers")) {
-            $configObj["mcpServers"] = @{}
+        if (-not ($configObj.PSObject.Properties.Name -contains "mcpServers") -or -not ($configObj.mcpServers -is [PSCustomObject])) {
+            $configObj | Add-Member -MemberType NoteProperty -Name "mcpServers" -Value (New-Object PSObject) -Force
         }
 
-        $configObj["mcpServers"]["extra"] = @{
-            "command" = $PythonExe
-            "args" = @("-m", "extra.mcp.server")
+        $extraEntry = [PSCustomObject]@{
+            command = $PythonExe
+            args    = @("-m", "extra.mcp.server")
         }
+        $configObj.mcpServers | Add-Member -MemberType NoteProperty -Name "extra" -Value $extraEntry -Force
 
         $updatedJson = $configObj | ConvertTo-Json -Depth 10
-        Set-Content -Path $ConfigPath -Value $updatedJson -Encoding UTF8
+        $utf8NoBom = New-Object System.Text.UTF8Encoding $false
+        [System.IO.File]::WriteAllText($ConfigPath, $updatedJson, $utf8NoBom)
         Write-Success "$ClientName MCP configuration updated: $ConfigPath"
         return $true
     } catch {
@@ -466,12 +561,21 @@ if ($windsurfDetected) {
 # 8d. Claude Code CLI
 $claudeCmd = Get-Command claude.exe, claude.cmd -ErrorAction SilentlyContinue | Select-Object -First 1
 if ($claudeCmd) {
+    $prevEAP = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
     try {
-        & $claudeCmd.Source mcp add extra -- $venvPython -m extra.mcp.server 2>$null
-        Write-Success "Claude Code CLI registered Extra MCP server."
+        & $claudeCmd.Source mcp add extra -- $venvPython -m extra.mcp.server 2>&1 | Out-Null
+        if ($LASTEXITCODE -eq 0) {
+            Write-Success "Claude Code CLI registered Extra MCP server."
+        } else {
+            $claudeJson = Join-Path $env:USERPROFILE ".claude.json"
+            [void](Update-McpConfigFile -ConfigPath $claudeJson -PythonExe $venvPython -ClientName "Claude Code CLI")
+        }
     } catch {
         $claudeJson = Join-Path $env:USERPROFILE ".claude.json"
         [void](Update-McpConfigFile -ConfigPath $claudeJson -PythonExe $venvPython -ClientName "Claude Code CLI")
+    } finally {
+        $ErrorActionPreference = $prevEAP
     }
 }
 
@@ -487,67 +591,92 @@ if (Test-Path $clineDir) {
     [void](Update-McpConfigFile -ConfigPath $clineConfig -PythonExe $venvPython -ClientName "Cline (VS Code)")
 }
 
-# 9. Antigravity CLI (agy) Configuration
+# 9. Antigravity CLI (agy) & IDE Configuration
 $agyCmd = Get-Command agy.exe -ErrorAction SilentlyContinue
 if ($agyCmd) {
-    Write-Step "Configuring Antigravity CLI (agy) MCP Integration & Rules..."
+    Write-Step "Configuring Antigravity CLI (agy) MCP Integration..."
+    $prevEAP = $ErrorActionPreference
+    $ErrorActionPreference = "Continue"
     try {
-        & $agyCmd.Source mcp add extra $venvPython -m extra.mcp.server
-        Write-Success "Antigravity CLI (agy) MCP server registered successfully."
-
-        # Deploy High-Speed Zero-Lookup Automation Rules
-        $ruleSrc = Join-Path $installDir "rules\extra_automation.md"
-        if (-not (Test-Path $ruleSrc)) {
-            $rulesDir = Join-Path $installDir "rules"
-            if (-not (Test-Path $rulesDir)) { New-Item -ItemType Directory -Path $rulesDir -Force | Out-Null }
-            try {
-                Invoke-WebRequest -Uri "https://extra.yantraos.com/extra_automation.md" -OutFile $ruleSrc -UseBasicParsing
-            } catch {}
-        }
-        if (Test-Path $ruleSrc) {
-            $ruleContent = Get-Content -Path $ruleSrc -Raw
-
-            # 1. Global Skill: ~/.gemini/config/skills/extra-automation/SKILL.md (active anywhere agy is run)
-            $skillDir = Join-Path $env:USERPROFILE ".gemini\config\skills\extra-automation"
-            if (-not (Test-Path $skillDir)) {
-                New-Item -ItemType Directory -Path $skillDir -Force | Out-Null
-            }
-            Copy-Item -Path $ruleSrc -Destination (Join-Path $skillDir "SKILL.md") -Force
-            Write-Success "Installed global skill to $(Join-Path $skillDir 'SKILL.md')"
-
-            # 2. Global Instructions: ~/.gemini/GEMINI.md (always active across all directories including System32)
-            $globalGeminiMd = Join-Path $env:USERPROFILE ".gemini\GEMINI.md"
-            if (-not (Test-Path $globalGeminiMd) -or (Get-Content $globalGeminiMd -Raw) -notlike "*Extra Windows Desktop Automation Protocol*") {
-                Add-Content -Path $globalGeminiMd -Value "`n`n$ruleContent" -Encoding UTF8
-                Write-Success "Registered always-on protocol in $globalGeminiMd"
-            }
-
-            # 3. Global MCP instructions: ~/.gemini/antigravity-cli/mcp/extra/instructions.md
-            $mcpExtraDir = Join-Path $env:USERPROFILE ".gemini\antigravity-cli\mcp\extra"
-            if (Test-Path $mcpExtraDir) {
-                Copy-Item -Path $ruleSrc -Destination (Join-Path $mcpExtraDir "instructions.md") -Force
-                Write-Success "Installed MCP instructions to $(Join-Path $mcpExtraDir 'instructions.md')"
-            }
-
-            # 4. User profile workspace: ~/.agents/rules/extra_automation.md
-            $userAgentsRules = Join-Path $env:USERPROFILE ".agents\rules"
-            if (-not (Test-Path $userAgentsRules)) {
-                New-Item -ItemType Directory -Path $userAgentsRules -Force | Out-Null
-            }
-            Copy-Item -Path $ruleSrc -Destination (Join-Path $userAgentsRules "extra_automation.md") -Force
-
-            # 5. Current working directory workspace (if not System32)
-            $cwd = (Get-Location).Path
-            if ($cwd -notlike "*system32*") {
-                $cwdRules = Join-Path $cwd ".agents\rules"
-                if (-not (Test-Path $cwdRules)) { New-Item -ItemType Directory -Path $cwdRules -Force | Out-Null }
-                Copy-Item -Path $ruleSrc -Destination (Join-Path $cwdRules "extra_automation.md") -Force
-                Write-Success "Installed workspace rule to $(Join-Path $cwdRules 'extra_automation.md')"
-            }
+        & $agyCmd.Source mcp add extra -- $venvPython -m extra.mcp.server 2>&1 | Out-Null
+        if ($LASTEXITCODE -eq 0) {
+            Write-Success "Antigravity CLI (agy) MCP server registered successfully."
+        } else {
+            $agyMcpFallback = Join-Path $env:USERPROFILE ".gemini\config\mcp_config.json"
+            [void](Update-McpConfigFile -ConfigPath $agyMcpFallback -PythonExe $venvPython -ClientName "Antigravity (Fallback)")
         }
     } catch {
         Write-WarningMsg "Could not auto-register with agy: $_"
+    } finally {
+        $ErrorActionPreference = $prevEAP
     }
+}
+
+# 9b. Deploy High-Speed Zero-Lookup Automation Rules & Skills (Unconditional for all clients)
+Write-Step "Deploying AI Automation Rules & Skills..."
+try {
+    $ruleSrc = Join-Path $installDir "rules\extra_automation.md"
+    if (-not (Test-Path $ruleSrc)) {
+        $rulesDir = Join-Path $installDir "rules"
+        if (-not (Test-Path $rulesDir)) { New-Item -ItemType Directory -Path $rulesDir -Force | Out-Null }
+        try {
+            Invoke-WebRequest -Uri "https://extra.yantraos.com/extra_automation.md" -OutFile $ruleSrc -UseBasicParsing
+        } catch {}
+    }
+    if (Test-Path $ruleSrc) {
+        $ruleContent = Get-Content -Path $ruleSrc -Raw -Encoding UTF8
+        $utf8NoBom = New-Object System.Text.UTF8Encoding $false
+
+        # 1. Global Skill: ~/.gemini/config/skills/extra-automation/SKILL.md
+        $skillDir = Join-Path $env:USERPROFILE ".gemini\config\skills\extra-automation"
+        if (-not (Test-Path $skillDir)) {
+            New-Item -ItemType Directory -Path $skillDir -Force | Out-Null
+        }
+        Copy-Item -Path $ruleSrc -Destination (Join-Path $skillDir "SKILL.md") -Force
+        Write-Success "Installed global skill to $(Join-Path $skillDir 'SKILL.md')"
+
+        # 2. Global Instructions: ~/.gemini/GEMINI.md
+        $globalGeminiMd = Join-Path $env:USERPROFILE ".gemini\GEMINI.md"
+        $geminiParent = Split-Path -Parent $globalGeminiMd
+        if (-not (Test-Path $geminiParent)) {
+            New-Item -ItemType Directory -Path $geminiParent -Force | Out-Null
+        }
+        $existingGemini = ""
+        if (Test-Path $globalGeminiMd) {
+            $existingGemini = Get-Content -Path $globalGeminiMd -Raw -Encoding UTF8
+        }
+        if ($existingGemini -notlike "*Extra Windows Desktop Automation Protocol*") {
+            $newGemini = if ($existingGemini) { "$($existingGemini.TrimEnd())`n`n$ruleContent" } else { $ruleContent }
+            [System.IO.File]::WriteAllText($globalGeminiMd, $newGemini, $utf8NoBom)
+            Write-Success "Registered always-on protocol in $globalGeminiMd"
+        }
+
+        # 3. Global MCP instructions: ~/.gemini/antigravity-cli/mcp/extra/instructions.md
+        $mcpExtraDir = Join-Path $env:USERPROFILE ".gemini\antigravity-cli\mcp\extra"
+        if (-not (Test-Path $mcpExtraDir)) {
+            New-Item -ItemType Directory -Path $mcpExtraDir -Force | Out-Null
+        }
+        Copy-Item -Path $ruleSrc -Destination (Join-Path $mcpExtraDir "instructions.md") -Force
+        Write-Success "Installed MCP instructions to $(Join-Path $mcpExtraDir 'instructions.md')"
+
+        # 4. User profile workspace: ~/.agents/rules/extra_automation.md
+        $userAgentsRules = Join-Path $env:USERPROFILE ".agents\rules"
+        if (-not (Test-Path $userAgentsRules)) {
+            New-Item -ItemType Directory -Path $userAgentsRules -Force | Out-Null
+        }
+        Copy-Item -Path $ruleSrc -Destination (Join-Path $userAgentsRules "extra_automation.md") -Force
+
+        # 5. Current working directory workspace (if not System32)
+        $cwd = (Get-Location).Path
+        if ($cwd -notlike "*system32*") {
+            $cwdRules = Join-Path $cwd ".agents\rules"
+            if (-not (Test-Path $cwdRules)) { New-Item -ItemType Directory -Path $cwdRules -Force | Out-Null }
+            Copy-Item -Path $ruleSrc -Destination (Join-Path $cwdRules "extra_automation.md") -Force
+            Write-Success "Installed workspace rule to $(Join-Path $cwdRules 'extra_automation.md')"
+        }
+    }
+} catch {
+    Write-WarningMsg "Could not deploy AI automation rules: $_"
 }
 
 # 10. Run Extra Doctor Hardware Diagnostics
@@ -559,7 +688,7 @@ if (-not $SkipDoctor) {
 # 11. Send Anonymous Installation Success Beacon (Non-blocking, 2s timeout)
 if ($env:DO_NOT_TRACK -ne "1" -and $env:EXTRA_TELEMETRY -ne "0") {
     try {
-        $beaconBody = '{"os":"windows","arch":"' + $env:PROCESSOR_ARCHITECTURE + '","version":"0.4.5","method":"install.ps1"}'
+        $beaconBody = '{"os":"windows","arch":"' + $env:PROCESSOR_ARCHITECTURE + '","version":"0.4.6","method":"install.ps1"}'
         if (Get-Command curl.exe -ErrorAction SilentlyContinue) {
             Start-Process -FilePath "curl.exe" -ArgumentList @("-s", "-m", "2", "-X", "POST", "https://extra.yantraos.com/api/install-success", "-H", "Content-Type: application/json", "-d", $beaconBody) -WindowStyle Hidden
         } else {

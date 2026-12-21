@@ -169,8 +169,23 @@ INSTALL_DIR="$EXTRA_HOME/app"
 write_step "Configuring application repository & virtual environment..."
 mkdir -p "$EXTRA_HOME"
 
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-if [[ -f "$SCRIPT_DIR/requirements.txt" && -f "$SCRIPT_DIR/pyproject.toml" ]]; then
+has_working_git() {
+    if ! command -v git &>/dev/null; then
+        return 1
+    fi
+    if [[ "$OS_TYPE" == "Darwin" ]] && ! xcode-select -p &>/dev/null; then
+        return 1
+    fi
+    git --version &>/dev/null
+}
+
+SCRIPT_PATH="${BASH_SOURCE[0]:-}"
+SCRIPT_DIR=""
+if [[ -n "$SCRIPT_PATH" && -f "$SCRIPT_PATH" ]]; then
+    SCRIPT_DIR="$(cd "$(dirname "$SCRIPT_PATH")" && pwd)"
+fi
+
+if [[ -n "$SCRIPT_DIR" && -f "$SCRIPT_DIR/requirements.txt" && -f "$SCRIPT_DIR/pyproject.toml" && -f "$SCRIPT_DIR/src/extra/__init__.py" ]]; then
     INSTALL_DIR="$SCRIPT_DIR"
     write_ok "Using local repository at $INSTALL_DIR"
     if [[ "$INSTALL_DIR" != "$EXTRA_HOME/app" ]]; then
@@ -179,19 +194,33 @@ if [[ -f "$SCRIPT_DIR/requirements.txt" && -f "$SCRIPT_DIR/pyproject.toml" ]]; t
     fi
 else
     if [[ ! -f "$INSTALL_DIR/requirements.txt" ]]; then
-        write_step "Cloning Extra repository from GitHub..."
-        if command -v git &>/dev/null; then
-            git clone --depth 1 https://github.com/AIYantra/extra.git "$INSTALL_DIR"
-        else
+        write_step "Downloading Extra repository from GitHub..."
+        CLONED=0
+        if has_working_git; then
+            STAGING_DIR="$EXTRA_HOME/app_staging"
+            rm -rf "$STAGING_DIR"
+            if git clone --depth 1 https://github.com/AIYantra/extra.git "$STAGING_DIR" 2>/dev/null && [[ -f "$STAGING_DIR/requirements.txt" ]]; then
+                if [[ -d "$INSTALL_DIR" ]]; then
+                    cp -a "$STAGING_DIR/." "$INSTALL_DIR/"
+                    rm -rf "$STAGING_DIR"
+                else
+                    mv "$STAGING_DIR" "$INSTALL_DIR"
+                fi
+                CLONED=1
+            else
+                rm -rf "$STAGING_DIR"
+            fi
+        fi
+        if [[ "$CLONED" -eq 0 ]]; then
             mkdir -p "$INSTALL_DIR"
-            curl -sSL "https://github.com/AIYantra/extra/archive/refs/heads/main.tar.gz" | tar -xz -C "$EXTRA_HOME"
-            mv "$EXTRA_HOME/extra-main/"* "$INSTALL_DIR/"
-            rm -rf "$EXTRA_HOME/extra-main"
+            curl -fsSL "https://github.com/AIYantra/extra/archive/refs/heads/main.tar.gz" | tar --strip-components=1 -xz -C "$INSTALL_DIR"
         fi
     else
         write_step "Existing installation found. Refreshing to latest code..."
-        if [[ -d "$INSTALL_DIR/.git" ]] && command -v git &>/dev/null; then
+        if [[ -d "$INSTALL_DIR/.git" ]] && has_working_git; then
             git -C "$INSTALL_DIR" pull --quiet || true
+        else
+            curl -fsSL "https://github.com/AIYantra/extra/archive/refs/heads/main.tar.gz" | tar --strip-components=1 -xz -C "$INSTALL_DIR" || true
         fi
     fi
 fi
@@ -214,25 +243,43 @@ fi
 
 # 5. Install Dependencies
 write_step "Installing verified native dependencies & MCP engine..."
-"$VENV_DIR/bin/pip" install --quiet --upgrade pip setuptools wheel
+"$VENV_DIR/bin/pip" install --quiet --disable-pip-version-check --upgrade pip setuptools wheel
 
 if [[ "$OS_TYPE" == "Darwin" ]]; then
     if [[ -f "$INSTALL_DIR/requirements_macos.txt" ]]; then
-        "$VENV_DIR/bin/pip" install --quiet -r "$INSTALL_DIR/requirements_macos.txt"
+        "$VENV_DIR/bin/pip" install --quiet --disable-pip-version-check --prefer-binary -r "$INSTALL_DIR/requirements_macos.txt"
     else
-        "$VENV_DIR/bin/pip" install --quiet -r "$INSTALL_DIR/requirements.txt"
+        "$VENV_DIR/bin/pip" install --quiet --disable-pip-version-check --prefer-binary -r "$INSTALL_DIR/requirements.txt"
     fi
 elif [[ "$OS_TYPE" == "Linux" ]]; then
-    "$VENV_DIR/bin/pip" install --quiet evdev mss jeepney pillow mcp
+    "$VENV_DIR/bin/pip" install --quiet --disable-pip-version-check --prefer-binary evdev mss jeepney pillow mcp
     if [[ -f "$INSTALL_DIR/requirements.txt" ]]; then
-        "$VENV_DIR/bin/pip" install --quiet -r "$INSTALL_DIR/requirements.txt" || true
+        "$VENV_DIR/bin/pip" install --quiet --disable-pip-version-check --prefer-binary -r "$INSTALL_DIR/requirements.txt" || true
     fi
 fi
 
 if [[ -f "$INSTALL_DIR/pyproject.toml" ]]; then
-    "$VENV_DIR/bin/pip" install --quiet -e "$INSTALL_DIR" --no-deps
+    "$VENV_DIR/bin/pip" install --quiet --disable-pip-version-check -e "$INSTALL_DIR" --no-deps
+fi
+
+# Optional: live-browser CDP attach for extra_form_fill (uses installed Chrome/Edge)
+if ! "$VENV_DIR/bin/pip" install --quiet --disable-pip-version-check --prefer-binary "playwright>=1.40" >/dev/null 2>&1; then
+    write_warn "Optional playwright install skipped (offline?). Live-browser form-fill will report setup guidance instead."
+fi
+
+# Optional: Neural memory & ONNX perception stack (matches pyproject.toml [memory])
+if ! "$VENV_DIR/bin/pip" install --quiet --disable-pip-version-check --prefer-binary "sqlite-vec>=0.1.6" "fastembed>=0.8.0" "onnxruntime>=1.19.0" >/dev/null 2>&1; then
+    write_warn "Optional memory/ONNX dependencies skipped (offline?). Algorithmic fallback remains active."
 fi
 write_ok "All native dependencies successfully installed."
+
+# 5b. Hydrate Desktop Companion UI bundle (app/dist)
+write_step "Ensuring Desktop Companion UI bundle (app/dist)..."
+if "$VENV_DIR/bin/python" -c "import sys; from pathlib import Path; from extra.cli import ensure_cockpit_dist; raise SystemExit(0 if ensure_cockpit_dist(Path(sys.argv[1])) else 1)" "$INSTALL_DIR"; then
+    write_ok "Desktop Companion UI verified at $INSTALL_DIR/app/dist"
+else
+    write_warn "Desktop Companion UI bundle could not be downloaded/built (offline or npm missing). CLI & MCP server remain ready."
+fi
 
 # 6. Global CLI Executable Setup
 write_step "Configuring global 'extra' command wrapper..."
@@ -246,29 +293,60 @@ exec "$VENV_DIR/bin/python" -m extra.cli "\$@"
 EOF
 chmod +x "$BIN_DIR/extra"
 
-# Ensure ~/.local/bin is in PATH
-SHELL_RC=""
-if [[ "$SHELL" == *"zsh"* ]]; then
-    SHELL_RC="$HOME/.zshrc"
-elif [[ "$SHELL" == *"bash"* ]]; then
-    SHELL_RC="$HOME/.bashrc"
-    [[ ! -f "$SHELL_RC" && -f "$HOME/.bash_profile" ]] && SHELL_RC="$HOME/.bash_profile"
+# Ensure ~/.local/bin is in PATH across login and interactive shells
+SHELL_RC_LIST=()
+if [[ "${SHELL:-}" == *"zsh"* ]]; then
+    SHELL_RC_LIST+=("$HOME/.zshrc")
+elif [[ "${SHELL:-}" == *"bash"* ]]; then
+    if [[ "$OS_TYPE" == "Darwin" ]]; then
+        SHELL_RC_LIST+=("$HOME/.bash_profile")
+        [[ -f "$HOME/.bashrc" ]] && SHELL_RC_LIST+=("$HOME/.bashrc")
+    else
+        SHELL_RC_LIST+=("$HOME/.bashrc")
+        [[ -f "$HOME/.bash_profile" ]] && SHELL_RC_LIST+=("$HOME/.bash_profile")
+    fi
+else
+    [[ -f "$HOME/.zshrc" ]] && SHELL_RC_LIST+=("$HOME/.zshrc")
+    [[ -f "$HOME/.bash_profile" ]] && SHELL_RC_LIST+=("$HOME/.bash_profile")
+    [[ -f "$HOME/.bashrc" ]] && SHELL_RC_LIST+=("$HOME/.bashrc")
 fi
 
-if [[ -n "$SHELL_RC" ]]; then
+PRIMARY_SHELL_RC=""
+for SHELL_RC in "${SHELL_RC_LIST[@]}"; do
+    [[ -z "$PRIMARY_SHELL_RC" ]] && PRIMARY_SHELL_RC="$SHELL_RC"
     if ! grep -q '\.local/bin' "$SHELL_RC" 2>/dev/null; then
-        echo -e '\n# Extra CLI Path\nexport PATH="$HOME/.local/bin:$PATH"' >> "$SHELL_RC"
+        printf '\n# Extra CLI Path\nexport PATH="$HOME/.local/bin:$PATH"\n' >> "$SHELL_RC"
         write_ok "Added $BIN_DIR to $SHELL_RC"
     fi
-fi
+done
+
+SYSTEM_BIN_LINKED=0
+for SYS_BIN in "/opt/homebrew/bin" "/usr/local/bin"; do
+    if [[ -d "$SYS_BIN" && -w "$SYS_BIN" ]]; then
+        if ln -sfn "$BIN_DIR/extra" "$SYS_BIN/extra" 2>/dev/null; then
+            SYSTEM_BIN_LINKED=1
+            write_ok "Linked global 'extra' command at $SYS_BIN/extra"
+            break
+        fi
+    fi
+done
+
+PATH_WAS_CONFIGURED=0
+case ":$PATH:" in
+    *":$BIN_DIR:"*) PATH_WAS_CONFIGURED=1 ;;
+esac
 export PATH="$BIN_DIR:$PATH"
 write_ok "Global CLI wrapper ready at $BIN_DIR/extra"
+if [[ "$PATH_WAS_CONFIGURED" -eq 0 && "$SYSTEM_BIN_LINKED" -eq 0 && -n "$PRIMARY_SHELL_RC" ]]; then
+    write_warn "Run 'source $PRIMARY_SHELL_RC' (or open a new terminal) to use 'extra' in your current shell."
+fi
 
 # 6b. Application Shortcut Integration (macOS .app Bundle / Linux .desktop Entry)
 if [[ "$OS_TYPE" == "Darwin" ]]; then
     if command -v osacompile &>/dev/null; then
-        mkdir -p "$HOME/Applications"
-        osacompile -o "$HOME/Applications/Extra.app" -e 'do shell script "'"$BIN_DIR/extra station > /dev/null 2>&1 &"'"' 2>/dev/null || true
+        mkdir -p "$HOME/Applications" "$EXTRA_HOME/logs"
+        OSA_CMD="\\\"$BIN_DIR/extra\\\" station </dev/null > \\\"$EXTRA_HOME/logs/station.log\\\" 2>&1 &"
+        osacompile -o "$HOME/Applications/Extra.app" -e "do shell script \"$OSA_CMD\"" 2>/dev/null || true
         xattr -rd com.apple.quarantine "$HOME/Applications/Extra.app" 2>/dev/null || true
         xattr -rd com.apple.quarantine "$EXTRA_HOME" 2>/dev/null || true
         write_ok "Created macOS application bundle: $HOME/Applications/Extra.app (quarantine stripped)"
@@ -460,52 +538,79 @@ EOF
 
 # 10. Configure Antigravity CLI (agy) & Deploy AI Protocol Rules
 if command -v agy &>/dev/null; then
-    write_step "Configuring Antigravity CLI (agy) MCP Integration & Rules..."
-    agy mcp add extra "$VENV_DIR/bin/python" -m extra.mcp.server &>/dev/null || true
-    write_ok "Antigravity CLI (agy) registered Extra MCP server."
-
-    # Select platform-specific protocol rules
-    if [[ "$OS_TYPE" == "Darwin" ]]; then
-        RULE_SRC="$INSTALL_DIR/rules/extra_automation_macos.md"
+    write_step "Configuring Antigravity CLI (agy) MCP Integration..."
+    if agy mcp add extra -- "$VENV_DIR/bin/python" -m extra.mcp.server &>/dev/null; then
+        write_ok "Antigravity CLI (agy) registered Extra MCP server."
     else
-        RULE_SRC="$INSTALL_DIR/rules/extra_automation_linux.md"
+        "$VENV_DIR/bin/python" - << EOF
+import json, os
+
+config_path = os.path.expanduser("~/.gemini/config/mcp_config.json")
+python_path = os.path.expanduser("$VENV_DIR/bin/python")
+os.makedirs(os.path.dirname(config_path), exist_ok=True)
+data = {"mcpServers": {}}
+if os.path.exists(config_path):
+    try:
+        with open(config_path, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except Exception:
+        pass
+if "mcpServers" not in data or not isinstance(data["mcpServers"], dict):
+    data["mcpServers"] = {}
+data["mcpServers"]["extra"] = {
+    "command": python_path,
+    "args": ["-m", "extra.mcp.server"]
+}
+with open(config_path, "w", encoding="utf-8") as f:
+    json.dump(data, f, indent=2)
+EOF
+        write_ok "Antigravity MCP fallback config updated: ~/.gemini/config/mcp_config.json"
     fi
-    [[ ! -f "$RULE_SRC" ]] && RULE_SRC="$INSTALL_DIR/rules/extra_automation.md"
+fi
 
-    if [[ -f "$RULE_SRC" ]]; then
-        # 1. Global Skill: ~/.gemini/config/skills/extra-automation/SKILL.md
-        SKILL_DIR="$HOME/.gemini/config/skills/extra-automation"
-        mkdir -p "$SKILL_DIR"
-        cp -f "$RULE_SRC" "$SKILL_DIR/SKILL.md"
-        write_ok "Installed global skill to $SKILL_DIR/SKILL.md"
+# 10b. Deploy High-Speed Zero-Lookup Automation Rules & Skills (Unconditional for all clients)
+write_step "Deploying AI Automation Rules & Skills..."
+if [[ "$OS_TYPE" == "Darwin" ]]; then
+    RULE_SRC="$INSTALL_DIR/rules/extra_automation_macos.md"
+else
+    RULE_SRC="$INSTALL_DIR/rules/extra_automation_linux.md"
+fi
+[[ ! -f "$RULE_SRC" ]] && RULE_SRC="$INSTALL_DIR/rules/extra_automation.md"
 
-        # 2. Global Instructions
-        GEMINI_MD="$HOME/.gemini/GEMINI.md"
-        mkdir -p "$HOME/.gemini"
-        if [[ ! -f "$GEMINI_MD" ]] || ! grep -q "Extra .* Desktop Automation Protocol" "$GEMINI_MD" 2>/dev/null; then
-            cat "$RULE_SRC" >> "$GEMINI_MD"
-            write_ok "Registered always-on protocol in $GEMINI_MD"
-        fi
+if [[ -f "$RULE_SRC" ]]; then
+    # 1. Global Skill: ~/.gemini/config/skills/extra-automation/SKILL.md
+    SKILL_DIR="$HOME/.gemini/config/skills/extra-automation"
+    mkdir -p "$SKILL_DIR"
+    cp -f "$RULE_SRC" "$SKILL_DIR/SKILL.md"
+    write_ok "Installed global skill to $SKILL_DIR/SKILL.md"
 
-        # 3. Global MCP instructions: ~/.gemini/antigravity-cli/mcp/extra/instructions.md
-        MCP_EXTRA_DIR="$HOME/.gemini/antigravity-cli/mcp/extra"
-        mkdir -p "$MCP_EXTRA_DIR"
-        cp -f "$RULE_SRC" "$MCP_EXTRA_DIR/instructions.md"
-        write_ok "Installed MCP instructions to $MCP_EXTRA_DIR/instructions.md"
+    # 2. Global Instructions
+    GEMINI_MD="$HOME/.gemini/GEMINI.md"
+    mkdir -p "$HOME/.gemini"
+    if [[ ! -f "$GEMINI_MD" ]] || ! grep -q "Extra .* Desktop Automation Protocol" "$GEMINI_MD" 2>/dev/null; then
+        [[ -f "$GEMINI_MD" ]] && printf '\n\n' >> "$GEMINI_MD"
+        cat "$RULE_SRC" >> "$GEMINI_MD"
+        write_ok "Registered always-on protocol in $GEMINI_MD"
+    fi
 
-        # 4. User profile workspace rules
-        USER_RULES="$HOME/.agents/rules"
-        mkdir -p "$USER_RULES"
-        cp -f "$RULE_SRC" "$USER_RULES/extra_automation.md"
-        write_ok "Installed user rule to $USER_RULES/extra_automation.md"
+    # 3. Global MCP instructions: ~/.gemini/antigravity-cli/mcp/extra/instructions.md
+    MCP_EXTRA_DIR="$HOME/.gemini/antigravity-cli/mcp/extra"
+    mkdir -p "$MCP_EXTRA_DIR"
+    cp -f "$RULE_SRC" "$MCP_EXTRA_DIR/instructions.md"
+    write_ok "Installed MCP instructions to $MCP_EXTRA_DIR/instructions.md"
 
-        # 5. Current working directory workspace rules (if not / or /tmp)
-        CWD="$(pwd)"
-        if [[ "$CWD" != "/" && "$CWD" != "/tmp" && -d "$CWD/.agents" ]]; then
-            mkdir -p "$CWD/.agents/rules"
-            cp -f "$RULE_SRC" "$CWD/.agents/rules/extra_automation.md"
-            write_ok "Installed workspace rule to $CWD/.agents/rules/extra_automation.md"
-        fi
+    # 4. User profile workspace rules
+    USER_RULES="$HOME/.agents/rules"
+    mkdir -p "$USER_RULES"
+    cp -f "$RULE_SRC" "$USER_RULES/extra_automation.md"
+    write_ok "Installed user rule to $USER_RULES/extra_automation.md"
+
+    # 5. Current working directory workspace rules (if not / or /tmp)
+    CWD="$(pwd)"
+    if [[ "$CWD" != "/" && "$CWD" != "/tmp" && -d "$CWD/.agents" ]]; then
+        mkdir -p "$CWD/.agents/rules"
+        cp -f "$RULE_SRC" "$CWD/.agents/rules/extra_automation.md"
+        write_ok "Installed workspace rule to $CWD/.agents/rules/extra_automation.md"
     fi
 fi
 
@@ -546,7 +651,7 @@ fi
 if [[ "${DO_NOT_TRACK:-0}" != "1" && "${EXTRA_TELEMETRY:-1}" != "0" ]]; then
     (curl -s -m 2 -X POST "https://extra.yantraos.com/api/install-success" \
         -H "Content-Type: application/json" \
-        -d "{\"os\":\"$OS_TYPE\",\"arch\":\"$(uname -m)\",\"version\":\"0.4.5\",\"method\":\"install.sh\"}" \
+        -d "{\"os\":\"$OS_TYPE\",\"arch\":\"$(uname -m)\",\"version\":\"0.4.6\",\"method\":\"install.sh\"}" \
         >/dev/null 2>&1 &) || true
 fi
 

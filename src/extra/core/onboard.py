@@ -91,7 +91,15 @@ def detect_installed_clients(user_home: Optional[Path] = None) -> List[ClientInf
 
     # Windows AppData resolution (honor user_home mock if provided)
     if sys.platform == "win32":
-        appdata_base = (home / "AppData" / "Roaming") if user_home else (Path(os.environ.get("APPDATA", "")) if os.environ.get("APPDATA") else home / "AppData" / "Roaming")
+        appdata_base = (
+            (home / "AppData" / "Roaming")
+            if user_home
+            else (
+                Path(os.environ.get("APPDATA", ""))
+                if os.environ.get("APPDATA")
+                else home / "AppData" / "Roaming"
+            )
+        )
     else:
         appdata_base = home
 
@@ -100,12 +108,26 @@ def detect_installed_clients(user_home: Optional[Path] = None) -> List[ClientInf
     if sys.platform == "win32":
         cursor_appdata = appdata_base / "Cursor" / "User" / "globalStorage" / "cursor.mcp" / "mcp.json"
     elif sys.platform == "darwin":
-        cursor_appdata = home / "Library" / "Application Support" / "Cursor" / "User" / "globalStorage" / "cursor.mcp" / "mcp.json"
+        cursor_appdata = (
+            home
+            / "Library"
+            / "Application Support"
+            / "Cursor"
+            / "User"
+            / "globalStorage"
+            / "cursor.mcp"
+            / "mcp.json"
+        )
     else:
         cursor_appdata = home / ".config" / "Cursor" / "User" / "globalStorage" / "cursor.mcp" / "mcp.json"
 
     cursor_path = cursor_global if (cursor_global.exists() or not cursor_appdata.exists()) else cursor_appdata
-    cursor_installed = cursor_global.exists() or cursor_appdata.exists() or (home / ".cursor").exists() or (not user_home and bool(shutil.which("cursor")))
+    cursor_installed = (
+        cursor_global.exists()
+        or cursor_appdata.exists()
+        or (home / ".cursor").exists()
+        or (not user_home and bool(shutil.which("cursor")))
+    )
     cursor_configured = False
     if cursor_global.exists():
         _, cursor_configured = _check_json_mcp_config(cursor_global)
@@ -272,7 +294,7 @@ def configure_client(client: ClientInfo, python_exe: Optional[str] = None) -> bo
         if agy_bin:
             try:
                 res = subprocess.run(
-                    [agy_bin, "mcp", "add", "extra", py, "-m", "extra.mcp.server"],
+                    [agy_bin, "mcp", "add", "extra", "--", py, "-m", "extra.mcp.server"],
                     capture_output=True,
                     timeout=5,
                     check=False,
@@ -323,6 +345,7 @@ def run_sensory_handshake(skip_handshake: bool = False) -> Dict[str, Any]:
     # 1. Visual Screen Pulse & Acoustic Chime
     try:
         from extra.core.indicators import get_indicator_controller
+
         ctrl = get_indicator_controller()
         ctrl.task_start("Extra Sensory Handshake", monitor_index=0)
         status["visual"] = True
@@ -332,6 +355,7 @@ def run_sensory_handshake(skip_handshake: bool = False) -> Dict[str, Any]:
     # 2. Smooth Kinetic Cursor Glide
     try:
         from extra.core.platform import get_cursor_position, mouse_move
+
         cur_x, cur_y = get_cursor_position()
         # Smooth gentle 50px arc glide and return
         steps = 12

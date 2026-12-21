@@ -23,7 +23,38 @@ logger = logging.getLogger("extra.relay")
 
 DEFAULT_RELAY_URL = "wss://rf4v1b6vul.execute-api.ap-south-1.amazonaws.com/prod"
 ACTION_DEDUP_TTL_SEC = 86400.0
+WS_KEEPALIVE_INTERVAL_SEC = 45.0
+STATUS_HEARTBEAT_INTERVAL_SEC = 180.0
+RELAY_SCREENSHOT_MAX_EDGE = 1920
+RELAY_SCREENSHOT_JPEG_QUALITY = 70
 _SAFE_ACTION_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
+
+
+def _encode_relay_screenshot_jpeg(
+    image_path: str,
+    max_edge: int = RELAY_SCREENSHOT_MAX_EDGE,
+    quality: int = RELAY_SCREENSHOT_JPEG_QUALITY,
+) -> tuple[bytes, int, int]:
+    """
+    Encodes a local screenshot into an upload-optimized JPEG while returning the
+    original physical desktop dimensions `(width, height)` for coordinate mapping.
+    """
+    import io
+
+    from PIL import Image
+
+    with Image.open(image_path) as im:
+        orig_w, orig_h = im.size
+        work = im
+        if max(orig_w, orig_h) > max_edge:
+            scale = max_edge / float(max(orig_w, orig_h))
+            new_size = (max(1, int(round(orig_w * scale))), max(1, int(round(orig_h * scale))))
+            work = im.resize(new_size, Image.Resampling.LANCZOS)
+        if work.mode != "RGB":
+            work = work.convert("RGB")
+        buf = io.BytesIO()
+        work.save(buf, format="JPEG", quality=quality, optimize=True)
+        return buf.getvalue(), orig_w, orig_h
 
 
 def _account_scope_for_token(token: Optional[str]) -> str:
@@ -595,26 +626,18 @@ async def execute_local_tool(
                 if not fp or not os.path.exists(fp):
                     return False
                 try:
-                    import io
                     import urllib.request
 
-                    from PIL import Image
-
-                    im = Image.open(fp)
-                    w, h = im.size
+                    img_data, w, h = _encode_relay_screenshot_jpeg(fp)
                     inner_res["width"] = w
                     inner_res["height"] = h
                     inner_res["desktop_resolution"] = f"{w}x{h}"
-
-                    buf = io.BytesIO()
-                    im.save(buf, format="JPEG", quality=82, optimize=True)
-                    img_data = buf.getvalue()
 
                     safe_q_id = urllib.parse.quote(act_id, safe="")
                     up_url = f"https://extra.yantraos.com/api/action/upload?action_id={safe_q_id}"
                     up_headers = {
                         "Content-Type": "image/jpeg",
-                        "User-Agent": "Extra-Client/0.4.5",
+                        "User-Agent": "Extra-Client/0.4.6",
                     }
                     if relay_token and relay_token != "anonymous":
                         up_headers["Authorization"] = f"Bearer {relay_token}"
@@ -886,7 +909,25 @@ async def _run_relay_loop_inner(
                         pass
 
                 last_ping_time = time.time()
+                last_status_ping_time = last_ping_time
                 while not (stop_event and stop_event.is_set()):
+                    now = time.time()
+                    if now - last_ping_time >= WS_KEEPALIVE_INTERVAL_SEC:
+                        try:
+                            pong_waiter = await ws.ping()
+                            await asyncio.wait_for(pong_waiter, timeout=8.0)
+                            last_ping_time = now
+                        except Exception:
+                            logger.warning("Heartbeat ping timed out, reconnecting...")
+                            break
+                    if now - last_status_ping_time >= STATUS_HEARTBEAT_INTERVAL_SEC:
+                        try:
+                            await ws.send(json.dumps({"action": "ping", "device_id": device_id}))
+                            last_status_ping_time = now
+                        except Exception:
+                            logger.warning("Status heartbeat send failed, reconnecting...")
+                            break
+
                     try:
                         # Short timeout to allow timely checking of stop_event and concurrent cancel frames
                         message_raw = await asyncio.wait_for(ws.recv(), timeout=0.5)
@@ -1057,18 +1098,7 @@ async def _run_relay_loop_inner(
                             in_flight_tasks[action_id] = task
 
                     except asyncio.TimeoutError:
-                        if stop_event and stop_event.is_set():
-                            break
-                        now = time.time()
-                        if now - last_ping_time > 20.0:
-                            try:
-                                pong_waiter = await ws.ping()
-                                await asyncio.wait_for(pong_waiter, timeout=8.0)
-                                await ws.send(json.dumps({"action": "ping", "device_id": device_id}))
-                                last_ping_time = now
-                            except Exception:
-                                logger.warning("Heartbeat ping timed out, reconnecting...")
-                                break
+                        continue
 
         except (websockets.ConnectionClosed, ConnectionResetError, OSError) as e:
             if stop_event and stop_event.is_set():

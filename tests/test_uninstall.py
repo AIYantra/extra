@@ -5,7 +5,6 @@ user PATH cleaning, and recursive directory purging.
 """
 
 import json
-import os
 import platform
 import tempfile
 import unittest
@@ -14,10 +13,12 @@ from unittest.mock import MagicMock, patch
 
 from extra.core.uninstall import (
     DISCLAIMER_TEXT,
+    cleanup_antigravity,
     cleanup_claude_desktop,
     perform_uninstall,
     prompt_gui_confirmation,
     purge_extra_directory,
+    remove_from_user_path,
 )
 
 
@@ -50,7 +51,9 @@ class TestUninstallerSubsystem(unittest.TestCase):
             MB_ICONWARNING = 0x00000030
             MB_DEFBUTTON2 = 0x00000100
             # Ensure MB_DEFBUTTON2 is set in flags
-            self.assertEqual(flags & MB_DEFBUTTON2, MB_DEFBUTTON2, "MB_DEFBUTTON2 must be set to default to NO")
+            self.assertEqual(
+                flags & MB_DEFBUTTON2, MB_DEFBUTTON2, "MB_DEFBUTTON2 must be set to default to NO"
+            )
             self.assertEqual(flags & MB_YESNO, MB_YESNO)
             self.assertEqual(flags & MB_ICONWARNING, MB_ICONWARNING)
 
@@ -129,6 +132,52 @@ class TestUninstallerSubsystem(unittest.TestCase):
             res = perform_uninstall(force=True, dry_run=True, extra_dir=test_dir)
             self.assertEqual(res, 0)
             self.assertTrue((test_dir / "data.txt").exists())
+
+    def test_remove_from_user_path_posix_cleans_extra_local_bin_only(self):
+        """POSIX PATH cleanup removes # Extra CLI Path block and .extra/bin while preserving user PATH lines."""
+        with tempfile.TemporaryDirectory() as tmp_dir:
+            fake_home = Path(tmp_dir)
+            zshrc = fake_home / ".zshrc"
+            zshrc.write_text(
+                'export PATH="$HOME/bin:$PATH"\n\n# Extra CLI Path\nexport PATH="$HOME/.local/bin:$PATH"\nexport FOO=1\n',
+                encoding="utf-8",
+            )
+            with (
+                patch("extra.core.uninstall.platform.system", return_value="Darwin"),
+                patch.object(Path, "home", return_value=fake_home),
+            ):
+                modified = remove_from_user_path()
+
+            self.assertTrue(modified)
+            updated = zshrc.read_text(encoding="utf-8")
+            self.assertNotIn("# Extra CLI Path", updated)
+            self.assertNotIn("$HOME/.local/bin:$PATH", updated)
+            self.assertIn('export PATH="$HOME/bin:$PATH"', updated)
+            self.assertIn("export FOO=1", updated)
+
+    def test_cleanup_antigravity_strips_macos_and_linux_protocol_headings(self):
+        """cleanup_antigravity removes macOS/Linux Extra protocol blocks from GEMINI.md."""
+        for heading in (
+            "## Extra macOS Desktop Automation Protocol",
+            "## Extra Linux Desktop Automation Protocol",
+        ):
+            with tempfile.TemporaryDirectory() as tmp_dir:
+                fake_home = Path(tmp_dir)
+                gemini_md = fake_home / ".gemini" / "GEMINI.md"
+                gemini_md.parent.mkdir(parents=True)
+                gemini_md.write_text(
+                    f"# User Rules\nKeep me\n\n{heading}\nExtra rule body\n",
+                    encoding="utf-8",
+                )
+                with (
+                    patch("extra.core.uninstall.subprocess.run"),
+                    patch.object(Path, "home", return_value=fake_home),
+                ):
+                    cleanup_antigravity()
+                cleaned = gemini_md.read_text(encoding="utf-8")
+                self.assertIn("# User Rules", cleaned)
+                self.assertIn("Keep me", cleaned)
+                self.assertNotIn(heading, cleaned)
 
 
 if __name__ == "__main__":
