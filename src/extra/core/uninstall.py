@@ -12,11 +12,10 @@ import os
 import platform
 import shutil
 import subprocess
-import sys
 import tempfile
 import time
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple
+from typing import List, Optional
 
 logger = logging.getLogger("extra.uninstall")
 
@@ -58,9 +57,9 @@ def prompt_gui_confirmation(
 
             MB_YESNO = 0x00000004
             MB_ICONWARNING = 0x00000030
-            MB_DEFBUTTON2 = 0x00000100      # Button 2 (NO) is selected by default!
-            MB_SETFOREGROUND = 0x00010000   # Bring window to foreground
-            MB_TOPMOST = 0x00040000         # Always on top
+            MB_DEFBUTTON2 = 0x00000100  # Button 2 (NO) is selected by default!
+            MB_SETFOREGROUND = 0x00010000  # Bring window to foreground
+            MB_TOPMOST = 0x00040000  # Always on top
 
             flags = MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2 | MB_SETFOREGROUND | MB_TOPMOST
             result = ctypes.windll.user32.MessageBoxW(0, DISCLAIMER_TEXT, title, flags)
@@ -129,7 +128,9 @@ def cleanup_claude_desktop(config_path: Optional[Path] = None) -> bool:
                 return False
             config_path = Path(appdata) / "Claude" / "claude_desktop_config.json"
         elif platform.system() == "Darwin":
-            config_path = Path.home() / "Library" / "Application Support" / "Claude" / "claude_desktop_config.json"
+            config_path = (
+                Path.home() / "Library" / "Application Support" / "Claude" / "claude_desktop_config.json"
+            )
         else:
             return False
 
@@ -185,14 +186,18 @@ def cleanup_antigravity() -> List[str]:
     if gemini_md.exists():
         try:
             content = gemini_md.read_text(encoding="utf-8")
-            marker = "## Extra Windows Desktop Automation Protocol"
-            if marker in content:
+            markers = (
+                "## Extra Windows Desktop Automation Protocol",
+                "## Extra macOS Desktop Automation Protocol",
+                "## Extra Linux Desktop Automation Protocol",
+            )
+            if any(m in content for m in markers):
                 # Remove from marker to next major heading or end
                 lines = content.splitlines()
                 kept_lines = []
                 skipping = False
                 for line in lines:
-                    if marker in line:
+                    if any(m in line for m in markers):
                         skipping = True
                     elif skipping and line.startswith("# ") and not line.startswith("## Extra"):
                         skipping = False
@@ -330,14 +335,33 @@ def remove_from_user_path() -> bool:
             if sh_rc.exists():
                 try:
                     content = sh_rc.read_text(encoding="utf-8")
-                    if ".extra/bin" in content:
-                        new_lines = [
-                            line for line in content.splitlines() if ".extra/bin" not in line
-                        ]
+                    if ".extra/bin" in content or "# Extra CLI Path" in content:
+                        new_lines = []
+                        skip_next_local_bin = False
+                        for line in content.splitlines():
+                            if line.strip() == "# Extra CLI Path":
+                                skip_next_local_bin = True
+                                continue
+                            if skip_next_local_bin and ".local/bin" in line:
+                                skip_next_local_bin = False
+                                continue
+                            skip_next_local_bin = False
+                            if ".extra/bin" in line:
+                                continue
+                            new_lines.append(line)
                         sh_rc.write_text("\n".join(new_lines) + "\n", encoding="utf-8")
                         modified = True
                 except Exception:
                     pass
+        for sys_bin in (Path("/opt/homebrew/bin/extra"), Path("/usr/local/bin/extra")):
+            try:
+                if sys_bin.is_symlink():
+                    target_str = str(sys_bin.resolve())
+                    if ".local/bin/extra" in target_str or ".extra" in target_str:
+                        sys_bin.unlink()
+                        modified = True
+            except Exception:
+                pass
         return modified
 
     return False
@@ -355,8 +379,13 @@ def purge_extra_directory(extra_dir: Optional[Path] = None, delay_sec: int = 2) 
 
     # 1. Delete immediately accessible subdirectories
     immediate_subdirs = [
-        "workspace", "blueprints", "checkpoints", "memory", "skills",
-        "archive_legacy_scratch", "extracted_deliverables"
+        "workspace",
+        "blueprints",
+        "checkpoints",
+        "memory",
+        "skills",
+        "archive_legacy_scratch",
+        "extracted_deliverables",
     ]
     for sub in immediate_subdirs:
         sub_path = target / sub

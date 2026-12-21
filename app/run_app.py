@@ -4767,6 +4767,38 @@ def check_single_instance_and_focus() -> bool:
     return False
 
 
+def _report_missing_frontend_error(dist_dir: Path) -> None:
+    """Log missing frontend diagnostics and notify GUI users instead of exiting silently."""
+    msg = (
+        f"Built Extra Desktop Companion frontend was not found at:\n{dist_dir}\n\n"
+        "Run 'extra update' (or 'npm install && npm run build' inside the app/ directory) to restore it."
+    )
+    print(f"  [ERROR] {msg}", flush=True)
+    try:
+        log_dir = EXTRA_DIR / "logs"
+        log_dir.mkdir(parents=True, exist_ok=True)
+        (log_dir / "companion.log").write_text(
+            f"[{datetime.datetime.now().isoformat()}] [ERROR] {msg}\n",
+            encoding="utf-8",
+        )
+    except Exception:
+        pass
+    try:
+        if sys.platform == "win32":
+            ctypes.windll.user32.MessageBoxW(0, msg, "Extra Companion — Missing Frontend", 0x00000010)
+        elif sys.platform == "darwin":
+            escaped = msg.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
+            subprocess.Popen(
+                [
+                    "osascript",
+                    "-e",
+                    f'display alert "Extra Companion — Missing Frontend" message "{escaped}" as critical',
+                ]
+            )
+    except Exception:
+        pass
+
+
 def main():
     multiprocessing.freeze_support()
 
@@ -4819,19 +4851,32 @@ def main():
         except Exception:
             return False
 
+    def _ensure_dist_ready() -> None:
+        if (DIST_DIR / "index.html").is_file():
+            return
+        if not getattr(sys, "frozen", False):
+            try:
+                from extra.cli import ensure_cockpit_dist
+
+                if ensure_cockpit_dist(BUNDLE_DIR.parent):
+                    return
+            except Exception:
+                pass
+        _report_missing_frontend_error(DIST_DIR)
+        sys.exit(1)
+
     if is_port_in_use(app_port):
         if is_our_server_running(app_port):
             app_url = f"http://127.0.0.1:{app_port}"
             print(f"  [OK] Connected to UI server on {app_url}", flush=True)
         else:
+            _ensure_dist_ready()
             app_port = 5174
             httpd = start_static_server(app_port)
             app_url = f"http://127.0.0.1:{app_port}"
             print(f"  [OK] Port 5173 busy; local cockpit asset server active on {app_url}", flush=True)
     else:
-        if not DIST_DIR.exists():
-            print(f"  [ERROR] Built frontend not found at {DIST_DIR}.", flush=True)
-            sys.exit(1)
+        _ensure_dist_ready()
         httpd = start_static_server(app_port)
         app_url = f"http://127.0.0.1:{app_port}"
         print(f"  [OK] Local cockpit asset server active on {app_url}", flush=True)

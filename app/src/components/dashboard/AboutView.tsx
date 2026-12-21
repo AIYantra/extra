@@ -70,6 +70,24 @@ function UpdatesTab() {
         <div className="space-y-4">
           <div>
             <div className="flex items-center justify-between gap-3">
+              <p className="font-medium text-[#1a1a1c]">v0.4.6</p>
+              <p className="font-mono text-[11px] tabular-nums text-[#868c98]">
+                2026-12-21
+              </p>
+            </div>
+            <p className="mt-1">
+              Complete macOS &amp; Windows One-Line Installer Hardening, Self-Healing Cockpit Frontend Distribution (extra-cockpit-dist.zip), PowerShell 5.1 Safe MCP Config Merging, OAuth 2.1 CSRF &amp; Account Switcher, OpenAI Plugin Manifest Alignment, and Relay Keepalive/Downscale Tuning.
+            </p>
+            <div className="mt-2 flex flex-wrap items-center gap-4">
+              <WebsiteLink
+                href="https://github.com/AIYantra/extra/compare/v0.4.5...v0.4.6"
+                label="Full changelog"
+              />
+              <WebsiteLink href={UPDATE_RELEASES_URL} label="All releases" />
+            </div>
+          </div>
+          <div className="border-t border-[#dfe4eb] pt-3">
+            <div className="flex items-center justify-between gap-3">
               <p className="font-medium text-[#1a1a1c]">v0.4.5</p>
               <p className="font-mono text-[11px] tabular-nums text-[#868c98]">
                 2026-12-10

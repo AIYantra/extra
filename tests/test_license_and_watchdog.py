@@ -135,6 +135,14 @@ class TestLicenseVerificationAndWatchdog(unittest.TestCase):
             rc = cmd_watchdog(args)
             self.assertEqual(rc, 0)
 
+    def test_heartbeat_intervals_decouple_ws_keepalive_from_status_sync(self):
+        from extra.relay.client import STATUS_HEARTBEAT_INTERVAL_SEC, WS_KEEPALIVE_INTERVAL_SEC
+
+        self.assertGreaterEqual(WS_KEEPALIVE_INTERVAL_SEC, 45.0)
+        self.assertLess(WS_KEEPALIVE_INTERVAL_SEC, 120.0)
+        self.assertGreaterEqual(STATUS_HEARTBEAT_INTERVAL_SEC, 180.0)
+        self.assertGreater(STATUS_HEARTBEAT_INTERVAL_SEC, WS_KEEPALIVE_INTERVAL_SEC)
+
 
 if __name__ == "__main__":
     unittest.main()

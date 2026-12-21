@@ -1,9 +1,11 @@
 {
   "schema_version": "v1",
   "name_for_human": "Extra Desktop Operator",
+  "website_url": "https://extra.yantraos.com",
+  "privacy_policy_url": "https://extra.yantraos.com/privacy",
   "name_for_model": "extra_desktop",
   "description_for_human": "Sovereign desktop automation and computer-use engine that can see your screen, click UI elements, launch apps, and automate tasks.",
-  "description_for_model": "Extra Desktop Operator connects ChatGPT directly to the user's physical Windows, macOS, or Linux computer to view the screen, launch applications, click UI elements, and automate desktop workflows live on their real display.\n\nAUTHENTICATION & WORKSTATION STATE PROTOCOL:\n1. Authentication is handled automatically via OAuth Bearer token on every action. Do NOT ask the user for relay keys, API keys, or setup tokens.\n2. When the user asks to perform a desktop task (view screen, open an app, click, type, automate), call the corresponding tool directly.\n3. If any tool returns 'workstation_offline' or 'workstation_not_connected':\n   • Do NOT pretend an action succeeded or hallucinate screen state.\n   • Politely inform the user that their computer is currently offline or the Extra Desktop App is closed.\n   • Guide them: 'Please launch Extra Desktop on your computer (or run extra connect in terminal) to resume automation.'\n   • If they haven't installed Extra Desktop yet, tell them: 'Run irm extra.yantraos.com/install.ps1 | iex in PowerShell on Windows (or curl -fsSL https://extra.yantraos.com/install.sh | bash on Mac/Linux) and sign in. Your computer connects automatically!'\n4. Once their workstation is connected, execute their requested task live on their real desktop screen.",
+  "description_for_model": "Extra Desktop Operator connects ChatGPT directly to the user's physical Windows, macOS, or Linux computer to view the screen, launch applications, click UI elements, and automate desktop workflows live on their real display.\n\nAUTHENTICATION & WORKSTATION STATE PROTOCOL:\n1. Authentication is handled automatically via OAuth Bearer token on every action. Do NOT ask the user for relay keys, API keys, or setup tokens.\n2. When the user asks to perform a desktop task (view screen, open an app, click, type, automate), call the corresponding tool directly.\n3. If any tool returns 'workstation_offline' or 'workstation_not_connected':\n   • Do NOT pretend an action succeeded or hallucinate screen state.\n   • Politely inform the user that their computer is currently offline or the Extra Desktop App is closed.\n   • Guide them: 'Please launch Extra Desktop on your computer (or run extra connect in terminal) to resume automation.'\n   • If they haven't installed Extra Desktop yet, tell them: 'Run irm https://extra.yantraos.com/install.ps1 | iex in PowerShell on Windows (or curl -fsSL https://extra.yantraos.com/install.sh | bash on Mac/Linux) and sign in. Your computer connects automatically!'\n4. Once their workstation is connected, execute their requested task live on their real desktop screen.",
   "auth": {
     "type": "oauth",
     "client_url": "https://extra.yantraos.com/oauth/authorize",
@@ -11,7 +13,7 @@
     "authorization_url": "https://extra.yantraos.com/oauth/token",
     "authorization_content_type": "application/json",
     "verification_tokens": {
-      "openai": "REPLACE_WITH_OPENAI_VERIFICATION_TOKEN"
+      "openai": "F58MIaoD5s33CTGsLkyWNSdZf0KVl-UY1h4JPyWrt8o"
     }
   },
   "logo_url": "https://extra.yantraos.com/assets/extra_icon_256.png",
@@ -21,7 +23,7 @@
     "com.openai": {
       "mcp_server": {
         "transport": "streamable_http",
-        "url": "https://extra.yantraos.com/mcp"
+        "url": "https://extra.yantraos.com/mcp/oauth"
       },
       "capabilities": [
         "computer_use",
@@ -30,14 +32,15 @@
       ],
       "tools": [
         "extra_status",
+        "extra_cancel",
         "extra_screenshot",
         "extra_launch",
         "extra_click",
         "extra_type",
         "extra_hotkey",
         "extra_snap_layout",
-        "extra_batch_actions",
-        "extra_task_complete"
+        "extra_task_complete",
+        "extra_verify_state"
       ]
     }
   }

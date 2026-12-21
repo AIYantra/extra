@@ -301,6 +301,35 @@ class TestUpdatePipeline(unittest.TestCase):
         self.assertEqual(st["progress_percent"], 0)
         self.assertEqual(st["state"], "idle")
 
+    def test_encode_relay_screenshot_jpeg_downscales_and_preserves_resolution(self):
+        import io
+        import tempfile
+        from pathlib import Path
+
+        from PIL import Image
+
+        from extra.relay.client import _encode_relay_screenshot_jpeg
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            # 1080p stays 1:1 native for accurate remote click coordinates
+            src_1080 = Path(tmpdir) / "screen_1080.png"
+            Image.new("RGBA", (1920, 1080), (20, 40, 80, 255)).save(src_1080, format="PNG")
+            jpg_1080, w_1080, h_1080 = _encode_relay_screenshot_jpeg(str(src_1080))
+            self.assertEqual((w_1080, h_1080), (1920, 1080))
+            with Image.open(io.BytesIO(jpg_1080)) as enc_1080:
+                self.assertEqual(enc_1080.format, "JPEG")
+                self.assertEqual(enc_1080.size, (1920, 1080))
+
+            # >1920px (1440p/4K) downscales to <=1920px while preserving physical dims
+            src_1440 = Path(tmpdir) / "screen_1440.png"
+            Image.new("RGBA", (2560, 1440), (20, 40, 80, 255)).save(src_1440, format="PNG")
+            jpg_1440, orig_w, orig_h = _encode_relay_screenshot_jpeg(str(src_1440))
+            self.assertEqual((orig_w, orig_h), (2560, 1440))
+            with Image.open(io.BytesIO(jpg_1440)) as encoded:
+                self.assertEqual(encoded.format, "JPEG")
+                self.assertLessEqual(max(encoded.size), 1920)
+                self.assertEqual(encoded.size, (1920, 1080))
+
 
 if __name__ == "__main__":
     unittest.main()
