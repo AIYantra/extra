@@ -103,6 +103,61 @@ def _print_cloud_relay_section() -> None:
         print(f"  Cloud Relay:   [WARN] Check skipped ({ex})")
 
 
+def _fetch_local_engine_elevation(timeout: float = 1.5) -> Optional[bool]:
+    """Reads `is_elevated` from the local engine's /health. None when the engine can't be read."""
+    import urllib.request
+
+    try:
+        req = urllib.request.Request(
+            f"{LOCAL_ENGINE_URL}/health",
+            headers={
+                "Host": "127.0.0.1:8000",
+                "User-Agent": "Extra-CLI-Doctor",
+                "Accept": "application/json",
+            },
+        )
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            data = json.loads(resp.read().decode("utf-8", errors="replace") or "{}")
+        value = data.get("is_elevated") if isinstance(data, dict) else None
+        return bool(value) if value is not None else None
+    except Exception:
+        return None
+
+
+def cmd_doctor_bundle(args: Optional[argparse.Namespace] = None) -> int:
+    """`extra doctor --bundle [PATH]`: runs doctor and writes a redacted diagnostics zip for support."""
+    from extra.core import support_bundle
+
+    raw_path = getattr(args, "bundle", None) if args is not None else None
+    out_path = Path(raw_path).expanduser() if raw_path else support_bundle.default_bundle_path()
+    if out_path.suffix.lower() != ".zip":
+        out_path = (
+            out_path / support_bundle.default_bundle_path().name
+            if out_path.is_dir()
+            else out_path.with_suffix(".zip")
+        )
+
+    print("[*] Running Extra doctor and collecting diagnostics...", flush=True)
+    doctor_output = support_bundle.capture_output(lambda: cmd_doctor(args))
+    relay_status, relay_error = _fetch_local_relay_status()
+    try:
+        manifest = support_bundle.build_bundle(
+            out_path,
+            doctor_output=doctor_output,
+            extra_version=__version__,
+            relay_status=relay_status,
+            relay_status_error=relay_error,
+            engine_elevated=_fetch_local_engine_elevation(),
+        )
+    except OSError as ex:
+        print(f"[FAIL] Could not write the diagnostics bundle to {out_path}: {ex}")
+        return 1
+    print(f"[OK] Diagnostics bundle written: {out_path}")
+    print(f"     {len(manifest['entries'])} files; keys, tokens and passwords removed, emails masked.")
+    print("     Attach this zip to your email to support@yantraos.com.")
+    return 0
+
+
 def cmd_doctor(args: Optional[argparse.Namespace] = None) -> int:
     """Runs a complete cross-platform system health and capability diagnostic."""
     ensure_dpi_aware()
@@ -2670,6 +2725,14 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Repair Windows 11 Smart App Control (SAC) shortcuts to use signed Python runtime",
     )
+    doctor_parser.add_argument(
+        "--bundle",
+        nargs="?",
+        const="",
+        default=None,
+        metavar="PATH",
+        help="Write a redacted diagnostics zip for support (default: ~/Desktop/extra-diagnostics-<time>.zip)",
+    )
 
     # permissions
     perm_parser = subparsers.add_parser(
@@ -3134,6 +3197,8 @@ def main() -> None:
     elif args.command == "audit":
         sys.exit(cmd_audit(args))
     elif args.command == "doctor":
+        if getattr(args, "bundle", None) is not None:
+            sys.exit(cmd_doctor_bundle(args))
         sys.exit(cmd_doctor(args))
     elif args.command == "permissions":
         sys.exit(cmd_permissions(args))
