@@ -14,6 +14,7 @@ import time
 from typing import Any, Optional, Tuple
 
 import mss
+from mss.exception import ScreenShotError
 from PIL import Image
 
 from extra.core.platform.base import (
@@ -37,7 +38,12 @@ ERROR_ACCESS_DENIED = 5
 
 
 def _is_access_denied_error(ex: BaseException) -> bool:
-    """True for GDI capture failures with ERROR_ACCESS_DENIED (e.g. mss "BitBlt: Access is denied")."""
+    """
+    True for GDI capture failures with ERROR_ACCESS_DENIED (e.g. mss "BitBlt: Access is denied").
+
+    Decided by the Win32 error code (``winerror`` or mss ``details["error_code"]``). The message
+    text is consulted only for mss ScreenShotError, never for unrelated exceptions.
+    """
     for candidate in (ex, getattr(ex, "__cause__", None)):
         if candidate is None:
             continue
@@ -46,17 +52,9 @@ def _is_access_denied_error(ex: BaseException) -> bool:
         details = getattr(candidate, "details", None)
         if isinstance(details, dict) and details.get("error_code") == ERROR_ACCESS_DENIED:
             return True
-    return "access is denied" in str(ex).lower()
-
-
-def _raise_if_no_interactive_desktop() -> None:
-    """Raises NoInteractiveDesktopError when the session is disconnected, locked or on a secure desktop."""
-    try:
-        state = get_interactive_desktop_state()
-    except Exception:
-        return
-    if not state.get("interactive", True):
-        raise NoInteractiveDesktopError(state.get("reason") or "unknown")
+        if isinstance(candidate, ScreenShotError) and "access is denied" in str(candidate).lower():
+            return True
+    return False
 
 
 def _shutdown_executor_nonblocking(
@@ -193,8 +191,6 @@ class ScreenCaptureEngine(AbstractCaptureEngine):
             )
         )
 
-        _raise_if_no_interactive_desktop()
-
         executor = self._get_executor()
         future = executor.submit(self._worker_grab, monitor_index, crop_box)
         try:
@@ -211,7 +207,8 @@ class ScreenCaptureEngine(AbstractCaptureEngine):
         except Exception as ex:
             if not _is_access_denied_error(ex):
                 raise
-            # GDI BitBlt fails with ERROR_ACCESS_DENIED when there's no interactive input desktop.
+            # GDI BitBlt fails with ERROR_ACCESS_DENIED when there's no interactive input desktop;
+            # probe the session only now to report why.
             try:
                 reason = get_interactive_desktop_state().get("reason") or "unknown"
             except Exception:

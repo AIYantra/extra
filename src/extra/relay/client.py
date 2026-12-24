@@ -75,6 +75,7 @@ def _sanitize_reject_text(text: str, limit: int = RELAY_REJECT_TEXT_MAX_CHARS) -
         clean = clean[: limit - 3].rstrip() + "..."
     return clean
 
+
 # Same value as extra.core.platform.base.NO_INTERACTIVE_DESKTOP (not imported to keep this module light).
 NO_INTERACTIVE_DESKTOP = "no_interactive_desktop"
 
@@ -689,7 +690,6 @@ async def execute_local_tool(
                 res = await _CUSTOM_TOOL_EXECUTOR(tool_name, safe_args)
             else:
                 res = await asyncio.to_thread(_CUSTOM_TOOL_EXECUTOR, tool_name, safe_args)
-            outcome = {"success": True, "result": res}
         else:
             # 2. Lazy fallback to extra.mcp.server
             from extra.mcp import server as mcp_server
@@ -714,10 +714,11 @@ async def execute_local_tool(
             else:
                 res = await asyncio.to_thread(tool_func, **safe_args)
 
-            if isinstance(res, dict) and res.get("error_code") == NO_INTERACTIVE_DESKTOP:
-                # Structured session-state failure: report it as the action's outcome.
-                return dict(res)
-            outcome = {"success": True, "result": res}
+        # Structured session-state failure from either path (registered executor or local
+        # engine): report it as the action's outcome instead of wrapping it as a success.
+        if isinstance(res, dict) and res.get("error_code") == NO_INTERACTIVE_DESKTOP:
+            return dict(res)
+        outcome = {"success": True, "result": res}
 
         # Cloud Relay Invariant: Remote cloud agents (e.g. ChatGPT on chatgpt.com) run on external
         # servers and have zero access to the local workstation filesystem (C:\Users\...).

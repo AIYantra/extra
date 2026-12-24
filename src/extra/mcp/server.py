@@ -156,6 +156,56 @@ _platform_tag = (
 server = MCPServer(f"Extra-{_platform_tag}-Flashless")
 
 
+def _structured_session_state_errors(fn: Any) -> Any:
+    """
+    Wraps an MCP tool so a NoInteractiveDesktopError raised anywhere inside it (screenshot,
+    click verification, any other screen capture) is returned as its structured
+    `to_dict()` result instead of failing as a generic tool error.
+
+    functools.wraps keeps the tool's signature, so its input schema is unchanged.
+    """
+    import functools
+    import inspect
+
+    if inspect.iscoroutinefunction(fn):
+
+        @functools.wraps(fn)
+        async def _async_tool(*args: Any, **kwargs: Any) -> Any:
+            try:
+                return await fn(*args, **kwargs)
+            except NoInteractiveDesktopError as nd_err:
+                return nd_err.to_dict()
+
+        return _async_tool
+
+    @functools.wraps(fn)
+    def _sync_tool(*args: Any, **kwargs: Any) -> Any:
+        try:
+            return fn(*args, **kwargs)
+        except NoInteractiveDesktopError as nd_err:
+            return nd_err.to_dict()
+
+    return _sync_tool
+
+
+_register_tool = server.tool
+
+
+def _tool_with_structured_errors(*args: Any, **kwargs: Any) -> Any:
+    """Drop-in for `server.tool(...)`: registers the wrapped tool, returns the original function."""
+    register = _register_tool(*args, **kwargs)
+
+    def _decorator(fn: Any) -> Any:
+        register(_structured_session_state_errors(fn))
+        return fn
+
+    return _decorator
+
+
+# Every `@server.tool()` below registers through the wrapper: the shared tool error path.
+server.tool = _tool_with_structured_errors
+
+
 # Singletons for supervisor plane
 
 _uia_plane = UIAutomationPlane()

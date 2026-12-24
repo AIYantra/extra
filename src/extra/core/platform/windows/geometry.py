@@ -262,6 +262,9 @@ WTS_CURRENT_SERVER_HANDLE = 0
 WTS_INFO_CONNECT_STATE = 8  # WTSConnectState
 WTS_DISCONNECTED = 4
 DESKTOP_READOBJECTS = 0x0001
+# System input desktops that never show the user's session: the secure desktop (sign-in,
+# lock screen, Administrator prompt), the screen saver and the disconnected-session screen.
+_NON_INTERACTIVE_DESKTOP_NAMES = frozenset({"winlogon", "screen-saver", "disconnect"})
 
 
 def _wts_connect_state(session_id: int) -> Optional[int]:
@@ -303,7 +306,13 @@ def _wts_connect_state(session_id: int) -> Optional[int]:
 
 
 def _input_desktop_name() -> Optional[str]:
-    """Name of the current input desktop ('Default' normally), '' if it can't be opened, None if unknown."""
+    """
+    Name of the current input desktop ('Default' normally).
+
+    Returns '' only when OpenInputDesktop returns NULL (the input desktop can't be opened,
+    as on the secure desktop), and None when the state is unknown: the APIs are unavailable,
+    a call raised, or the desktop opened but its name couldn't be read.
+    """
     if user32 is None or not hasattr(user32, "OpenInputDesktop"):
         return None
     try:
@@ -315,9 +324,11 @@ def _input_desktop_name() -> Optional[str]:
         if not h_desk:
             return ""
         try:
-            return _get_desktop_name(h_desk)
+            name = _get_desktop_name(h_desk)
         finally:
             user32.CloseDesktop(h_desk)
+        # _get_desktop_name returns '' when the name query fails; the desktop did open, so that's unknown.
+        return name or None
     except Exception:
         return None
 
@@ -328,7 +339,10 @@ def get_interactive_desktop_state() -> Dict[str, Any]:
 
     Returns ``{"interactive": bool, "reason": None | "session_disconnected" |
     "locked_or_secure_desktop", "session_id": int | None, "input_desktop": str | None}``.
-    Fails open (``interactive=True``) when the OS APIs are unavailable.
+    Reports a locked or secure desktop only when the input desktop can't be opened or is a
+    known system desktop (Winlogon, Screen-saver, Disconnect). Fails open
+    (``interactive=True``) whenever the state is unknown, including when the APIs are
+    unavailable or the input desktop opened but its name couldn't be read.
     """
     state: Dict[str, Any] = {
         "interactive": True,
@@ -345,9 +359,10 @@ def get_interactive_desktop_state() -> Dict[str, Any]:
         return state
     desk_name = _input_desktop_name()
     state["input_desktop"] = desk_name
-    if desk_name is not None and desk_name.lower() != "default":
-        # '' = input desktop can't be opened (Winlogon/secure desktop); other names = lock/screensaver.
+    if desk_name == "" or (desk_name is not None and desk_name.lower() in _NON_INTERACTIVE_DESKTOP_NAMES):
+        # '' = OpenInputDesktop returned NULL (secure desktop); otherwise a known system desktop.
         state.update(interactive=False, reason="locked_or_secure_desktop")
+    # Anything else ('Default', another named desktop, or None = unknown) fails open.
     return state
 
 
