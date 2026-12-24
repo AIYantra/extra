@@ -309,6 +309,26 @@ extra/
 
 ---
 
+## 🪟 Windows troubleshooting
+
+### Why does capture fail after I disconnect Remote Desktop?
+
+Windows only draws a desktop for a session that someone is looking at. When you close a Remote Desktop or Windows App connection, or the screen locks, the session has no active desktop, so screenshots and input fail. Extra then returns the error `no_interactive_desktop` with a reason (`session_disconnected`, `locked_or_secure_desktop` or `unknown`) instead of `BitBlt: Access is denied`.
+
+To keep the session running after you disconnect, move it to the computer's physical console instead of disconnecting. Before you disconnect, open a terminal **as Administrator** in the remote session and run (in `cmd.exe`):
+
+```bat
+for /f "skip=1 tokens=3" %s in ('query user %USERNAME%') do tscon.exe %s /dest:console
+```
+
+Your Remote Desktop window closes and the session keeps its desktop, so Extra can keep capturing and controlling it.
+
+* The computer's own monitor now shows your unlocked desktop. Anyone at that machine can see and use it.
+* If the screen locks (manually, by timeout or by policy), capture stops again until someone signs in.
+* In a batch file, write `%%s` instead of `%s`.
+
+---
+
 ## 🌌 Part of the yantraOS Sovereign Ecosystem
 
 Extra is the Windows bridge for **[yantraOS](https://yantraos.com)**, the sovereign Arch Linux operating system engineered for autonomous computing.

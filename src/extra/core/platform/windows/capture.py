@@ -19,10 +19,12 @@ from PIL import Image
 from extra.core.platform.base import (
     AbstractCaptureEngine,
     CaptureResult,
+    NoInteractiveDesktopError,
 )
 from extra.core.platform.windows.geometry import (
     attach_input_desktop,
     ensure_dpi_aware,
+    get_interactive_desktop_state,
     get_monitors_info,
     get_primary_monitor,
 )
@@ -30,6 +32,31 @@ from extra.core.platform.windows.geometry import (
 logger = logging.getLogger("extra.core.platform.windows.capture")
 
 DEFAULT_CAPTURE_TIMEOUT_SEC: float = 2.5
+
+ERROR_ACCESS_DENIED = 5
+
+
+def _is_access_denied_error(ex: BaseException) -> bool:
+    """True for GDI capture failures with ERROR_ACCESS_DENIED (e.g. mss "BitBlt: Access is denied")."""
+    for candidate in (ex, getattr(ex, "__cause__", None)):
+        if candidate is None:
+            continue
+        if getattr(candidate, "winerror", None) == ERROR_ACCESS_DENIED:
+            return True
+        details = getattr(candidate, "details", None)
+        if isinstance(details, dict) and details.get("error_code") == ERROR_ACCESS_DENIED:
+            return True
+    return "access is denied" in str(ex).lower()
+
+
+def _raise_if_no_interactive_desktop() -> None:
+    """Raises NoInteractiveDesktopError when the session is disconnected, locked or on a secure desktop."""
+    try:
+        state = get_interactive_desktop_state()
+    except Exception:
+        return
+    if not state.get("interactive", True):
+        raise NoInteractiveDesktopError(state.get("reason") or "unknown")
 
 
 def _shutdown_executor_nonblocking(
@@ -166,6 +193,8 @@ class ScreenCaptureEngine(AbstractCaptureEngine):
             )
         )
 
+        _raise_if_no_interactive_desktop()
+
         executor = self._get_executor()
         future = executor.submit(self._worker_grab, monitor_index, crop_box)
         try:
@@ -179,6 +208,16 @@ class ScreenCaptureEngine(AbstractCaptureEngine):
             raise TimeoutError(
                 f"Screen capture timed out after {effective_timeout:.2f}s; capture worker recycled."
             ) from ex
+        except Exception as ex:
+            if not _is_access_denied_error(ex):
+                raise
+            # GDI BitBlt fails with ERROR_ACCESS_DENIED when there's no interactive input desktop.
+            try:
+                reason = get_interactive_desktop_state().get("reason") or "unknown"
+            except Exception:
+                reason = "unknown"
+            logger.warning("Screen capture denied (%s); reporting no_interactive_desktop/%s.", ex, reason)
+            raise NoInteractiveDesktopError(reason, detail=str(ex)) from ex
 
         img = Image.frombytes("RGB", size, bgra_bytes, "raw", raw_mode)
         duration_ms = (time.perf_counter() - t_start) * 1000.0

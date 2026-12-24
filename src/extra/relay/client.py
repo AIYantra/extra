@@ -75,6 +75,9 @@ def _sanitize_reject_text(text: str, limit: int = RELAY_REJECT_TEXT_MAX_CHARS) -
         clean = clean[: limit - 3].rstrip() + "..."
     return clean
 
+# Same value as extra.core.platform.base.NO_INTERACTIVE_DESKTOP (not imported to keep this module light).
+NO_INTERACTIVE_DESKTOP = "no_interactive_desktop"
+
 
 def describe_relay_rejection(status_code: Optional[int], body: Any) -> tuple[Optional[str], str]:
     """
@@ -711,6 +714,9 @@ async def execute_local_tool(
             else:
                 res = await asyncio.to_thread(tool_func, **safe_args)
 
+            if isinstance(res, dict) and res.get("error_code") == NO_INTERACTIVE_DESKTOP:
+                # Structured session-state failure: report it as the action's outcome.
+                return dict(res)
             outcome = {"success": True, "result": res}
 
         # Cloud Relay Invariant: Remote cloud agents (e.g. ChatGPT on chatgpt.com) run on external
@@ -801,6 +807,10 @@ async def execute_local_tool(
 
         return outcome
     except Exception as e:
+        if getattr(e, "code", None) == NO_INTERACTIVE_DESKTOP and callable(getattr(e, "to_dict", None)):
+            # extra.core.platform.base.NoInteractiveDesktopError (matched by code to keep this module light)
+            logger.warning("Local tool %s: no interactive desktop (%s)", tool_name, getattr(e, "reason", ""))
+            return e.to_dict()
         logger.error("Error executing local tool %s: %s", tool_name, e)
         return {"success": False, "error": str(e)}
 

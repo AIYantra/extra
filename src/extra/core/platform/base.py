@@ -169,6 +169,52 @@ def get_bbox_center(bbox: Tuple[int, int, int, int]) -> Tuple[int, int]:
     return ((x1 + x2) // 2, (y1 + y2) // 2)
 
 
+# ── Session state errors ───────────────────────────────────────────────────────
+
+NO_INTERACTIVE_DESKTOP = "no_interactive_desktop"
+
+NO_INTERACTIVE_DESKTOP_MESSAGES: Dict[str, str] = {
+    "session_disconnected": (
+        "Windows has no active desktop to capture or control: this Remote Desktop session is "
+        "disconnected. Reconnect to the session, or before disconnecting, redirect it to the "
+        "console with tscon (see 'Windows troubleshooting' in the Extra README)."
+    ),
+    "locked_or_secure_desktop": (
+        "Windows has no active desktop to capture or control: the screen is locked, or a secure "
+        "desktop (sign-in screen or Administrator prompt) is showing. Unlock the computer or answer "
+        "the prompt, then retry."
+    ),
+    "unknown": (
+        "Windows denied screen capture, which usually means there's no active desktop (disconnected "
+        "Remote Desktop session, locked screen, or an Administrator prompt). Make sure the desktop is "
+        "unlocked and showing, then retry."
+    ),
+}
+
+
+class NoInteractiveDesktopError(RuntimeError):
+    """Raised when the OS session has no interactive input desktop to capture or control."""
+
+    code = NO_INTERACTIVE_DESKTOP
+
+    def __init__(self, reason: str = "unknown", detail: Optional[str] = None) -> None:
+        self.reason = reason if reason in NO_INTERACTIVE_DESKTOP_MESSAGES else "unknown"
+        self.message = NO_INTERACTIVE_DESKTOP_MESSAGES[self.reason]
+        self.detail = detail
+        super().__init__(f"[{NO_INTERACTIVE_DESKTOP}] {self.message}")
+
+    def to_dict(self) -> Dict[str, Any]:
+        payload: Dict[str, Any] = {
+            "success": False,
+            "error_code": NO_INTERACTIVE_DESKTOP,
+            "reason": self.reason,
+            "error": self.message,
+        }
+        if self.detail:
+            payload["detail"] = self.detail
+        return payload
+
+
 # ── Abstract Base Classes (ABCs) ───────────────────────────────────────────────
 
 

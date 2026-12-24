@@ -536,18 +536,24 @@ def cmd_doctor(args: Optional[argparse.Namespace] = None) -> int:
 
     # 5. Screen Capture Benchmark
     print("\n[Screen Capture Benchmark]")
+    from extra.core.platform.base import NoInteractiveDesktopError
+
     latencies = []
-    for _ in range(3):
-        cap = capture_screen(0)
-        latencies.append(cap.duration_ms)
-    avg_latency = sum(latencies) / len(latencies)
-    print(
-        f"  Capture Runs:  {latencies[0]:.1f}ms, {latencies[1]:.1f}ms, {latencies[2]:.1f}ms (Average: {avg_latency:.1f}ms)"
-    )
-    if avg_latency < 100:
-        print(f"  [OK] High-speed screen capture verified ({avg_latency:.1f}ms).")
-    else:
-        print("  [WARN] Screen capture took longer than expected.")
+    try:
+        for _ in range(3):
+            cap = capture_screen(0)
+            latencies.append(cap.duration_ms)
+    except NoInteractiveDesktopError as nd_err:
+        print(f"  [WARN] {nd_err.code} ({nd_err.reason}): {nd_err.message}")
+    if len(latencies) == 3:
+        avg_latency = sum(latencies) / len(latencies)
+        print(
+            f"  Capture Runs:  {latencies[0]:.1f}ms, {latencies[1]:.1f}ms, {latencies[2]:.1f}ms (Average: {avg_latency:.1f}ms)"
+        )
+        if avg_latency < 100:
+            print(f"  [OK] High-speed screen capture verified ({avg_latency:.1f}ms).")
+        else:
+            print("  [WARN] Screen capture took longer than expected.")
 
     # 6. Semantic UI Automation Plane
     print("\n[Semantic UI Tree Inspection]")

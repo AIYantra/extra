@@ -105,6 +105,7 @@ from extra.core.mode import (
     get_mode_config,
     set_execution_mode,
 )
+from extra.core.platform.base import NoInteractiveDesktopError
 from extra.core.scout import scout_and_generate_skill
 from extra.core.stall_breaker import StallBreaker, StallStatus
 from extra.core.subtask import run_subtask
@@ -250,7 +251,11 @@ def extra_screenshot(
 
     crop_tuple = tuple(crop_box) if crop_box and len(crop_box) == 4 else None
 
-    cap = capture_screen(monitor_index=monitor_index, crop_box=crop_tuple)
+    try:
+        cap = capture_screen(monitor_index=monitor_index, crop_box=crop_tuple)
+    except NoInteractiveDesktopError as nd_err:
+        # No input desktop (disconnected remote session, locked or secure desktop): structured error.
+        return nd_err.to_dict()
 
     result: Dict[str, Any] = {
         "monitor_index": monitor_index,
