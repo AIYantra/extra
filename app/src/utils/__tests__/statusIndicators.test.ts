@@ -68,6 +68,31 @@ describe("getStatusIndicators", () => {
     expect(signedOut.tooltip).toContain("Not signed in");
   });
 
+  it("shows a neutral checking state, not 'stopped', before the first relay status poll", () => {
+    const r = relay({ relayStatus: null });
+    expect(r).toMatchObject({ tone: "neutral", label: "Checking relay...", action: null });
+    expect(r.label).not.toContain("stopped");
+    expect(r.tooltip).not.toContain("Click to reconnect");
+  });
+
+  it("offers reconnect only for an explicit stopped status; unknown values stay neutral", () => {
+    expect(
+      relay({ relayStatus: { status: "stopped", connected: false, token_configured: true, last_error_code: null } }),
+    ).toMatchObject({ tone: "warn", label: "Cloud relay stopped", action: "reconnect_relay" });
+    const unknown = relay({
+      relayStatus: { status: "error" as any, connected: false, token_configured: true, last_error_code: null },
+    });
+    expect(unknown).toMatchObject({ tone: "neutral", label: "Cloud relay unknown", action: null });
+    expect(unknown.tooltip).toContain("doesn't recognize");
+  });
+
+  it("keeps the hub reject reason while the relay retries in 'connecting'", () => {
+    const r = relay({
+      relayStatus: { status: "connecting", connected: false, token_configured: true, last_error_code: "fleet_full" },
+    });
+    expect(r).toMatchObject({ tone: "warn", label: "Device limit full", action: null });
+  });
+
   it("gives every engine/relay combination a distinct relay label or tooltip", () => {
     const seen = new Set<string>();
     const cases: Partial<StatusIndicatorInput>[] = [
@@ -79,6 +104,8 @@ describe("getStatusIndicators", () => {
       { relayStatus: { status: "reconnecting", connected: false, token_configured: true, last_error_code: null } },
       { relayStatus: { status: "reconnecting", connected: false, token_configured: true, last_error_code: "invalid_key" } },
       { relayStatus: { status: "connecting", connected: false, token_configured: true, last_error_code: null } },
+      { relayStatus: null },
+      { relayStatus: { status: "error" as any, connected: false, token_configured: true, last_error_code: null } },
     ];
     for (const c of cases) {
       const r = relay(c);

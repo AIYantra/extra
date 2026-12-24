@@ -5176,14 +5176,9 @@ async def _health_endpoint(request: Any) -> Any:
 
     from starlette.responses import JSONResponse
 
-    return JSONResponse(
-        {
-            "status": "healthy",
-            "version": _EXTRA_VERSION,
-            "platform": _platform_tag,
-            "is_elevated": _engine_process_elevated(),
-        }
-    )
+    # Public route: liveness and version only. The engine's elevation is reported
+    # on the authenticated telemetry route (/api/telemetry), not here.
+    return JSONResponse({"status": "healthy", "version": _EXTRA_VERSION, "platform": _platform_tag})
 
 
 def _engine_process_elevated() -> bool:
@@ -5295,6 +5290,8 @@ async def _telemetry_endpoint(request: Any) -> Any:
             "speed_mode": speed_mode_val,
             "is_paused": bool(_is_engine_paused or getattr(_stall_breaker, "is_paused", False)),
             "last_action": _last_dispatched_action,
+            # Authenticated route (not in _PUBLIC_SSE_PATHS): the app and `extra doctor` read it here.
+            "is_elevated": _engine_process_elevated(),
         }
     )
 

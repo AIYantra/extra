@@ -4,7 +4,6 @@ export interface ServerHealth {
   status: "healthy" | "unhealthy" | "offline";
   version?: string;
   platform?: string;
-  is_elevated?: boolean;
 }
 
 export interface EngineElevationStatus {

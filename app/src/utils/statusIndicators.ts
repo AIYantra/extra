@@ -97,12 +97,22 @@ function getRelayIndicator(input: StatusIndicatorInput): StatusIndicator {
     };
   }
 
+  if (!relayStatus) {
+    // Before the first status poll returns, the relay state is unknown: don't claim it stopped.
+    return {
+      tone: "neutral",
+      label: "Checking relay...",
+      tooltip: "Checking the cloud relay status with the local engine.",
+      action: null,
+    };
+  }
+
   const reject = getRelayRejectInfo(relayStatus);
   if (reject) {
     return { tone: "warn", label: reject.label, tooltip: reject.nextStep, action: null };
   }
 
-  switch (relayStatus?.status) {
+  switch (relayStatus.status) {
     case "connected":
       return {
         tone: "ok",
@@ -132,13 +142,21 @@ function getRelayIndicator(input: StatusIndicatorInput): StatusIndicator {
           "Lost the connection to the Extra Cloud Hub; retrying automatically. ChatGPT shows this computer as Offline until it reconnects. Click to reconnect now.",
         action: "reconnect_relay",
       };
-    default:
+    case "stopped":
       return {
         tone: "warn",
         label: "Cloud relay stopped",
         tooltip:
           "The local engine is running but isn't connected to the Extra Cloud Hub, so ChatGPT shows this computer as Offline. Click to reconnect.",
         action: "reconnect_relay",
+      };
+    default:
+      // A status this app doesn't know: stay neutral rather than offering a fix that may not apply.
+      return {
+        tone: "neutral",
+        label: "Cloud relay unknown",
+        tooltip: "The local engine reported a relay status this app doesn't recognize. It updates on the next check.",
+        action: null,
       };
   }
 }

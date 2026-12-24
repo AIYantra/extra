@@ -761,6 +761,10 @@ ELEVATION_PROMPT_MESSAGE = (
     "Extra is running as Administrator but its engine isn't. Restart the engine as Administrator?"
 )
 
+# The elevation helpers below read the OS from here, so tests can simulate another
+# platform without patching the process-wide sys.platform.
+_PLATFORM = sys.platform
+
 
 def decide_engine_elevation_prompt(
     platform_name: str, app_elevated: bool, engine_elevated: Optional[bool]
@@ -782,7 +786,7 @@ def decide_engine_elevation_prompt(
 
 
 def _app_process_elevated() -> bool:
-    if sys.platform != "win32":
+    if _PLATFORM != "win32":
         return False
     try:
         from extra.core.platform.windows.uipi import is_current_process_elevated
@@ -793,9 +797,17 @@ def _app_process_elevated() -> bool:
 
 
 def get_engine_elevation() -> Optional[bool]:
-    """Reads `is_elevated` from the engine's /health. None when unreachable or not reported."""
+    """Reads `is_elevated` from the engine's authenticated /api/telemetry route.
+
+    Sends this app's loopback token, the same credential the app gave the engine it
+    spawned (see is_extra_server_authorized). None when the engine is unreachable,
+    rejects the token (another engine holds the port) or doesn't report the field.
+    """
     try:
-        req = urllib.request.Request("http://127.0.0.1:8000/health", headers={"User-Agent": "ExtraApp"})
+        req = urllib.request.Request(
+            "http://127.0.0.1:8000/api/telemetry",
+            headers={"User-Agent": "ExtraApp", "Authorization": f"Bearer {EXTRA_LOOPBACK_TOKEN}"},
+        )
         with urllib.request.urlopen(req, timeout=0.8) as resp:
             data = json.loads(resp.read().decode("utf-8", errors="replace") or "{}")
         value = data.get("is_elevated") if isinstance(data, dict) else None
@@ -805,7 +817,7 @@ def get_engine_elevation() -> Optional[bool]:
 
 
 def get_engine_elevation_status() -> dict:
-    return decide_engine_elevation_prompt(sys.platform, _app_process_elevated(), get_engine_elevation())
+    return decide_engine_elevation_prompt(_PLATFORM, _app_process_elevated(), get_engine_elevation())
 
 
 def restart_engine_elevated(wait_sec: float = 20.0) -> dict:
@@ -814,7 +826,7 @@ def restart_engine_elevated(wait_sec: float = 20.0) -> dict:
     Only called after the user confirms the prompt. Refuses when the app itself
     isn't elevated, because the restart could not raise the engine's level.
     """
-    if not (sys.platform == "win32" and _app_process_elevated()):
+    if not (_PLATFORM == "win32" and _app_process_elevated()):
         return {
             "restarted": False,
             "engine_elevated": get_engine_elevation(),

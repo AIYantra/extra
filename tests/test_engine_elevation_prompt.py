@@ -50,7 +50,7 @@ class TestEngineElevationDecision(unittest.TestCase):
 
     def test_status_combines_app_and_engine_elevation(self):
         with (
-            patch.object(run_app.sys, "platform", "win32"),
+            patch.object(run_app, "_PLATFORM", "win32"),
             patch.object(run_app, "_app_process_elevated", return_value=True),
             patch.object(run_app, "get_engine_elevation", return_value=False),
         ):
@@ -58,6 +58,19 @@ class TestEngineElevationDecision(unittest.TestCase):
         self.assertTrue(st["offer_restart"])
         self.assertTrue(st["app_elevated"])
         self.assertIs(st["engine_elevated"], False)
+
+    def test_status_follows_module_platform_not_sys_platform(self):
+        self.assertEqual(run_app._PLATFORM, sys.platform)
+        with (
+            patch.object(run_app, "_PLATFORM", "linux"),
+            patch.object(run_app, "_app_process_elevated", return_value=True),
+            patch.object(run_app, "get_engine_elevation", return_value=False),
+        ):
+            st = run_app.get_engine_elevation_status()
+        self.assertFalse(st["supported"])
+        self.assertFalse(st["offer_restart"])
+        with patch.object(run_app, "_PLATFORM", "darwin"):
+            self.assertFalse(run_app._app_process_elevated())
 
 
 class TestRestartEngineElevated(unittest.TestCase):
@@ -73,7 +86,7 @@ class TestRestartEngineElevated(unittest.TestCase):
 
     def test_restarts_and_reports_elevation(self):
         with (
-            patch.object(run_app.sys, "platform", "win32"),
+            patch.object(run_app, "_PLATFORM", "win32"),
             patch.object(run_app, "_app_process_elevated", return_value=True),
             patch.object(run_app, "get_engine_elevation", return_value=True),
             patch.object(
@@ -87,7 +100,7 @@ class TestRestartEngineElevated(unittest.TestCase):
 
     def test_reports_when_engine_still_not_elevated(self):
         with (
-            patch.object(run_app.sys, "platform", "win32"),
+            patch.object(run_app, "_PLATFORM", "win32"),
             patch.object(run_app, "_app_process_elevated", return_value=True),
             patch.object(run_app, "get_engine_elevation", return_value=False),
             patch.object(
@@ -99,8 +112,63 @@ class TestRestartEngineElevated(unittest.TestCase):
         self.assertIn("port 8000", res["message"])
 
 
+class _FakeResponse:
+    def __init__(self, payload):
+        self._body = json.dumps(payload).encode("utf-8")
+
+    def read(self):
+        return self._body
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *_exc):
+        return False
+
+
+class TestAppReadsEngineElevationWithToken(unittest.TestCase):
+    """D13: the app reads the engine's elevation from the authenticated telemetry route."""
+
+    def test_reads_is_elevated_from_authenticated_telemetry(self):
+        seen = []
+
+        def _fake_urlopen(req, timeout=None):
+            seen.append(req)
+            return _FakeResponse({"status": "online", "is_elevated": False})
+
+        with patch.object(run_app.urllib.request, "urlopen", _fake_urlopen):
+            self.assertIs(run_app.get_engine_elevation(), False)
+        self.assertEqual(len(seen), 1)
+        self.assertEqual(seen[0].full_url, "http://127.0.0.1:8000/api/telemetry")
+        self.assertEqual(seen[0].get_header("Authorization"), f"Bearer {run_app.EXTRA_LOOPBACK_TOKEN}")
+
+    def test_rejected_token_or_missing_field_is_unknown(self):
+        import urllib.error
+
+        def _reject(req, timeout=None):
+            raise urllib.error.HTTPError(req.full_url, 401, "Unauthorized", hdrs=None, fp=None)
+
+        with patch.object(run_app.urllib.request, "urlopen", _reject):
+            self.assertIsNone(run_app.get_engine_elevation())
+        with patch.object(
+            run_app.urllib.request, "urlopen", lambda req, timeout=None: _FakeResponse({"status": "online"})
+        ):
+            self.assertIsNone(run_app.get_engine_elevation())
+
+    def test_unknown_engine_elevation_never_prompts(self):
+        with (
+            patch.object(run_app, "_PLATFORM", "win32"),
+            patch.object(run_app, "_app_process_elevated", return_value=True),
+            patch.object(run_app.urllib.request, "urlopen", side_effect=OSError("connection refused")),
+        ):
+            st = run_app.get_engine_elevation_status()
+        self.assertIsNone(st["engine_elevated"])
+        self.assertFalse(st["offer_restart"])
+
+
 class TestEngineHealthReportsElevation(unittest.TestCase):
-    def test_health_includes_is_elevated(self):
+    def test_health_omits_is_elevated(self):
+        """D13: the public /health route no longer discloses the engine's elevation."""
         import asyncio
 
         from extra.mcp import server as mcp_server
@@ -108,9 +176,32 @@ class TestEngineHealthReportsElevation(unittest.TestCase):
         resp = asyncio.run(mcp_server._health_endpoint(None))
         body = json.loads(resp.body)
         self.assertEqual(body["status"], "healthy")
-        self.assertIsInstance(body["is_elevated"], bool)
-        if sys.platform != "win32":
-            self.assertFalse(body["is_elevated"])
+        self.assertNotIn("is_elevated", body)
+
+    def test_authenticated_telemetry_reports_is_elevated(self):
+        import tempfile
+
+        from starlette.testclient import TestClient
+
+        from extra.mcp import server as mcp_server
+
+        self.assertIn("/health", mcp_server._PUBLIC_SSE_PATHS)
+        self.assertNotIn("/api/telemetry", mcp_server._PUBLIC_SSE_PATHS)
+        token = "t" * 40
+        host = {"Host": "127.0.0.1:8000"}
+        with tempfile.TemporaryDirectory() as tmpdir, patch.object(Path, "home", return_value=Path(tmpdir)):
+            client = TestClient(
+                mcp_server.BearerAuthASGIMiddleware(mcp_server.create_unified_mcp_app(), token=token)
+            )
+            health = client.get("/health", headers=host)
+            self.assertEqual(health.status_code, 200)
+            self.assertNotIn("is_elevated", health.json())
+            self.assertEqual(client.get("/api/telemetry", headers=host).status_code, 401)
+            for elevated in (True, False):
+                with patch.object(mcp_server, "_engine_process_elevated", return_value=elevated):
+                    resp = client.get("/api/telemetry", headers={**host, "Authorization": f"Bearer {token}"})
+                self.assertEqual(resp.status_code, 200)
+                self.assertIs(resp.json()["is_elevated"], elevated)
 
     def test_engine_elevation_helper_follows_token_check(self):
         from extra.mcp import server as mcp_server
