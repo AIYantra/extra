@@ -415,7 +415,11 @@ export interface LiveRelayStatus {
   cloud_sse_url: string;
   last_heartbeat: number;
   last_error: string | null;
+  /** Hub reject reason code from the last failed connect (null when none). */
+  last_error_code?: RelayRejectCode | null;
 }
+
+export type RelayRejectCode = "invalid_key" | "fleet_full" | "account_inactive" | "auth_required";
 
 export interface AutostartInfo {
   supported: boolean;

@@ -40,6 +40,76 @@ from extra.core.geometry import (
 from extra.core.uia_plane import SetOfMarkAnnotator
 from extra.fastpath.shell import resolve_executable
 
+LOCAL_ENGINE_URL = "http://127.0.0.1:8000"
+
+
+def _fetch_local_relay_status(timeout: float = 1.5) -> tuple[Optional[dict], Optional[str]]:
+    """
+    Reads the relay status snapshot from the local engine (`/api/relay/status`).
+
+    Authenticates the same way the desktop app does: Bearer with the persisted
+    loopback token in ~/.extra/.loopback_token (when present). Returns
+    `(status, None)` on success or `(None, reason)` when the engine can't be read.
+    """
+    import urllib.error
+    import urllib.request
+
+    headers = {"Host": "127.0.0.1:8000", "User-Agent": "Extra-CLI-Doctor", "Accept": "application/json"}
+    try:
+        token_file = Path.home() / ".extra" / ".loopback_token"
+        if token_file.exists():
+            loopback_token = token_file.read_text(encoding="utf-8").strip()
+            if loopback_token:
+                headers["Authorization"] = f"Bearer {loopback_token}"
+    except Exception:
+        pass
+    req = urllib.request.Request(f"{LOCAL_ENGINE_URL}/api/relay/status", headers=headers, method="GET")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+            data = json.loads(raw) if raw else {}
+            if not isinstance(data, dict):
+                return None, "unexpected response from the local engine"
+            return data, None
+    except urllib.error.HTTPError as he:
+        return None, f"local engine answered HTTP {he.code}"
+    except (urllib.error.URLError, OSError, TimeoutError):
+        return None, "not_running"
+    except Exception as ex:
+        return None, f"could not read the local engine ({ex})"
+
+
+def _print_cloud_relay_section() -> None:
+    """Prints the `[Cloud Relay]` doctor section. Never raises."""
+    print("\n[Cloud Relay]")
+    try:
+        status, reason = _fetch_local_relay_status()
+        if status is None:
+            if reason == "not_running":
+                print(
+                    "  Local Engine:  [INFO] Not running on 127.0.0.1:8000, so relay status is unavailable."
+                )
+                print(
+                    "                 Open the Extra app or run `extra connect`, then run `extra doctor` again."
+                )
+            else:
+                print(f"  Local Engine:  [WARN] Relay status unavailable: {reason}")
+            return
+        from extra.relay.client import RELAY_REJECT_MESSAGES
+
+        relay_state = str(status.get("status") or "unknown")
+        code = status.get("last_error_code") or None
+        print(f"  Status:        {relay_state}")
+        print(f"  Reject Code:   {code or 'none'}")
+        if code and code in RELAY_REJECT_MESSAGES:
+            print(f"  Next Step:     {RELAY_REJECT_MESSAGES[code]}")
+        elif status.get("last_error") and relay_state != "connected":
+            print(f"  Last Error:    {status.get('last_error')}")
+        if relay_state == "connected":
+            print("  [OK] Connected to the Extra Cloud Hub.")
+    except Exception as ex:
+        print(f"  Cloud Relay:   [WARN] Check skipped ({ex})")
+
 
 def cmd_doctor(args: Optional[argparse.Namespace] = None) -> int:
     """Runs a complete cross-platform system health and capability diagnostic."""
@@ -569,6 +639,9 @@ def cmd_doctor(args: Optional[argparse.Namespace] = None) -> int:
             print(f"  Hybrid SQLite Mem:  [INFO] Not initialized or notice: {mem_ex}")
     except Exception as e:
         print(f"  [WARN] SOUL perception & memory notice: {e}")
+
+    # 11. Cloud Relay (read from the running local engine)
+    _print_cloud_relay_section()
 
     print("\n" + "=" * 65)
     print(" DOCTOR DIAGNOSTIC COMPLETE: SYSTEM IS READY FOR EXTRA")

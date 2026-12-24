@@ -29,6 +29,53 @@ RELAY_SCREENSHOT_MAX_EDGE = 1920
 RELAY_SCREENSHOT_JPEG_QUALITY = 70
 _SAFE_ACTION_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
 
+# Stable reason codes the hub puts at the start of a `$connect` reject body,
+# e.g. "[fleet_full] Forbidden: Fleet limit reached (1/1 machines paired)...".
+RELAY_REJECT_MESSAGES: Dict[str, str] = {
+    "invalid_key": (
+        "This relay key isn't recognized. Run `extra key` on this computer, "
+        "or sign in again in the Extra app."
+    ),
+    "fleet_full": (
+        "Your plan's device limit is full. Remove an unused computer at "
+        "https://extra.yantraos.com/dashboard, then this computer connects automatically."
+    ),
+    "account_inactive": "This Extra account isn't active. Sign in at https://extra.yantraos.com/dashboard.",
+    "auth_required": (
+        "No relay key is configured. Sign in in the Extra app or run `extra connect --key <key>`."
+    ),
+}
+_REJECT_CODE_RE = re.compile(r"^\s*\[([a-z_]+)\]\s*")
+
+
+def describe_relay_rejection(status_code: Optional[int], body: Any) -> tuple[Optional[str], str]:
+    """
+    Maps a rejected WebSocket handshake to `(reason_code, user_message)`.
+
+    A body starting with a known `[code]` yields that code and its next-step message.
+    Anything else yields `(None, <raw body>)`, or the HTTP status when the body is empty.
+    """
+    if isinstance(body, (bytes, bytearray)):
+        text = bytes(body).decode("utf-8", errors="replace")
+    else:
+        text = str(body or "")
+    text = text.strip()
+    match = _REJECT_CODE_RE.match(text)
+    if match and match.group(1) in RELAY_REJECT_MESSAGES:
+        code = match.group(1)
+        return code, RELAY_REJECT_MESSAGES[code]
+    if text:
+        return None, text
+    return None, f"HTTP {status_code}" if status_code is not None else "Connection rejected"
+
+
+def parse_relay_error_code(error: Optional[str]) -> Optional[str]:
+    """Returns the reason code of an error passed as `"<code>: <message>"`, else None."""
+    if not error or ":" not in error:
+        return None
+    candidate = error.split(":", 1)[0].strip()
+    return candidate if candidate in RELAY_REJECT_MESSAGES else None
+
 
 def _encode_relay_screenshot_jpeg(
     image_path: str,
@@ -721,6 +768,12 @@ async def _run_relay_loop_inner(
     """
     import websockets
 
+    # websockets>=14 exports InvalidStatus (handshake rejected; carries status + body).
+    # Resolve it from the module object so a stand-in module without it never matches.
+    invalid_status_cls = getattr(websockets, "InvalidStatus", None) or type(
+        "_NoInvalidStatus", (Exception,), {}
+    )
+
     if not device_id:
         device_id = get_persistent_device_id()
 
@@ -1132,12 +1185,22 @@ async def _run_relay_loop_inner(
                 break
 
             err_str = str(e)
-            if "403" in err_str:
+            if isinstance(e, invalid_status_cls):
+                response = getattr(e, "response", None)
+                status_code = getattr(response, "status_code", None)
+                reject_code, reject_msg = describe_relay_rejection(
+                    status_code, getattr(response, "body", b"")
+                )
+                err_str = f"{reject_code}: {reject_msg}" if reject_code else reject_msg
                 logger.warning(
-                    "Relay connection rejected (HTTP 403 Forbidden). Token may be invalid, rotated, or fleet machine limit reached."
+                    "Relay connection rejected (HTTP %s, code=%s): %s",
+                    status_code,
+                    reject_code or "none",
+                    reject_msg,
                 )
                 print(
-                    f"[!] Relay connection rejected (HTTP 403 Forbidden: invalid key or fleet limit reached). Rechecking local config in {reconnect_delay}s...",
+                    f"[!] Relay connection rejected (HTTP {status_code}): {reject_msg} "
+                    f"Rechecking local config in {reconnect_delay}s...",
                     flush=True,
                 )
             else:

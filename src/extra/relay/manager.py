@@ -15,6 +15,7 @@ from typing import Any, Dict, Optional
 from extra.relay.client import (
     DEFAULT_RELAY_URL,
     get_default_device_name,
+    parse_relay_error_code,
     run_relay_loop,
     save_extra_config,
 )
@@ -41,6 +42,8 @@ class RelayManager:
         self._hub_url: str = DEFAULT_RELAY_URL
         self._last_heartbeat: float = 0.0
         self._last_error: Optional[str] = None
+        # Hub reject reason code (invalid_key, fleet_full, ...); None unless the last error carried one.
+        self._last_error_code: Optional[str] = None
         self._stop_event: threading.Event = threading.Event()
         self._offline_requested: bool = False
         self._offline_persisted: Optional[bool] = None
@@ -108,8 +111,10 @@ class RelayManager:
             if state == "connected":
                 self._last_heartbeat = time.time()
                 self._last_error = None
+                self._last_error_code = None
             elif state == "reconnecting":
                 self._last_error = error
+                self._last_error_code = parse_relay_error_code(error)
 
     def auto_start_if_configured(self) -> bool:
         """
@@ -168,6 +173,7 @@ class RelayManager:
                     self._status = "stopped"
                     self._running = False
                 self._last_error = "No relay passkey configured. Please sign in to connect to Cloud Hub."
+                self._last_error_code = None
             return False
 
         clean_token = token.strip() if (token and isinstance(token, str) and token.strip()) else None
@@ -193,6 +199,7 @@ class RelayManager:
                 self._status = "stopping"
                 self._running = True
                 self._last_error = "Previous relay worker is still stopping; cannot start overlapping worker."
+                self._last_error_code = None
                 logger.warning("Refusing RelayManager.start(): previous worker thread has not exited yet.")
                 return False
 
@@ -219,6 +226,7 @@ class RelayManager:
             if not self._token or self._token == "anonymous":
                 self._status = "stopped"
                 self._last_error = "No relay passkey configured. Please sign in to connect to Cloud Hub."
+                self._last_error_code = None
                 return False
 
             if device_name:
@@ -259,12 +267,14 @@ class RelayManager:
                 self._status = "stopping"
                 self._running = True
                 self._last_error = "Previous relay worker is still stopping; cannot start overlapping worker."
+                self._last_error_code = None
                 logger.warning("Refusing RelayManager.start(): previous worker thread has not exited yet.")
                 return False
 
             if not self._token or self._token == "anonymous":
                 self._status = "stopped"
                 self._last_error = "No relay passkey configured. Please sign in to connect to Cloud Hub."
+                self._last_error_code = None
                 return False
 
             self._offline_requested = False
@@ -272,6 +282,7 @@ class RelayManager:
             self._running = True
             self._status = "connecting"
             self._last_error = None
+            self._last_error_code = None
 
             worker_thread = None
             current_stop_event = self._stop_event
@@ -306,6 +317,7 @@ class RelayManager:
                     with self._lock:
                         if self._thread is None or self._thread is worker_thread:
                             self._last_error = str(ex)
+                            self._last_error_code = None
                 finally:
                     try:
                         from extra.core.platform.power import get_wake_guard
@@ -402,6 +414,7 @@ class RelayManager:
             self._offline_persisted = persisted
             if persistence_error:
                 self._last_error = f"Offline preference save failed: {persistence_error}"
+                self._last_error_code = None
 
         return {
             "session_stopped": session_stopped,
@@ -454,6 +467,7 @@ class RelayManager:
                 "cloud_sse_url": "https://extra.yantraos.com/sse",
                 "last_heartbeat": self._last_heartbeat,
                 "last_error": self._last_error,
+                "last_error_code": self._last_error_code,
                 "timestamp": time.time(),
             }
 

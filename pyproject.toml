@@ -44,7 +44,7 @@ authors = [
 ]
 dependencies = [
     "mcp>=1.0.0,<3",
-    "websockets>=13.0",
+    "websockets>=14.0",
     "pillow>=11.1.0",
     "psutil>=6.0.0",
     "imagehash>=4.3.1",

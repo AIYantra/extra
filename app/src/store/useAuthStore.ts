@@ -48,7 +48,8 @@ export const useAuthStore = create<AuthStoreState>()(
       setAuth: (token: string, user: ExtraUser) => {
         authClient.saveSessionLocally(token, user);
         authClient.syncToLocalDaemon(token, user).catch(() => {});
-        authClient.pairDevice(token, "Extra (Windows 11)").catch(() => {});
+        // No pair-device call here: the relay's $connect registers this computer
+        // with its real hardware-derived device_id (CP-01).
         set({
           token,
           user,

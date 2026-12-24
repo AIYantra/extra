@@ -28,6 +28,7 @@ import {
   extraDataService,
   type LiveRelayStatus,
 } from "../../services/extraDataService";
+import { getRelayRejectInfo } from "../../utils/relayReject";
 
 interface DashboardTopBarProps {
   currentTab?: string;
@@ -157,6 +158,7 @@ export function DashboardTopBar({
     }
   }, []);
 
+  const relayReject = getRelayRejectInfo(relayStatus);
   const activeTitle = TAB_TITLES[currentTab] || "Dashboard";
   const shortcutLabel = isMac ? "⌘K" : "Ctrl+K";
 
@@ -349,6 +351,18 @@ export function DashboardTopBar({
                         <span className="size-1.5 rounded-full bg-amber-500 animate-pulse" />
                         Stopping...
                       </span>
+                    ) : relayReject && !isLocalOfflineMode ? (
+                      <Tooltip>
+                        <TooltipTrigger asChild>
+                          <span className="inline-flex items-center gap-1 font-medium text-amber-600 cursor-default">
+                            <span className="size-1.5 rounded-full bg-amber-500" />
+                            {relayReject.label}
+                          </span>
+                        </TooltipTrigger>
+                        <TooltipContent side="bottom" className="text-xs max-w-xs">
+                          {relayReject.nextStep}
+                        </TooltipContent>
+                      </Tooltip>
                     ) : (relayStatus?.status === "connecting" || relayStatus?.status === "reconnecting") && !isLocalOfflineMode ? (
                       <span className="inline-flex items-center gap-1 font-medium text-amber-600">
                         <span className="size-1.5 rounded-full bg-amber-500 animate-pulse" />
