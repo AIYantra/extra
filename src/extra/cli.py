@@ -15,7 +15,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 
 # Add project root to sys.path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -103,23 +103,45 @@ def _print_cloud_relay_section() -> None:
         print(f"  Cloud Relay:   [WARN] Check skipped ({ex})")
 
 
-def _fetch_local_engine_elevation(timeout: float = 1.5) -> Optional[bool]:
-    """Reads `is_elevated` from the local engine's /health. None when the engine can't be read."""
+_EXTRA_ENGINE_PLATFORMS = ("Windows", "macOS", "Linux")
+
+
+def _read_local_engine_json(path: str, headers: Dict[str, str], timeout: float) -> Any:
     import urllib.request
 
+    req = urllib.request.Request(f"{LOCAL_ENGINE_URL}{path}", headers=headers, method="GET")
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8", errors="replace") or "{}")
+
+
+def _looks_like_extra_engine_health(data: Any) -> bool:
+    """True when a /health body has the Extra engine's shape: status, version and platform tag."""
+    return (
+        isinstance(data, dict)
+        and data.get("status") == "healthy"
+        and isinstance(data.get("version"), str)
+        and data.get("platform") in _EXTRA_ENGINE_PLATFORMS
+    )
+
+
+def _fetch_local_engine_elevation(timeout: float = 1.5) -> Optional[bool]:
+    """
+    Reads the engine's `is_elevated` from its authenticated /api/telemetry route.
+
+    The persisted loopback token is sent only after the unauthenticated /health answer looks
+    like the Extra engine, so an unrelated process on 127.0.0.1:8000 never receives it.
+    Returns None when the engine can't be read, doesn't look like Extra, or rejects the token.
+    """
+    headers = {"Host": "127.0.0.1:8000", "User-Agent": "Extra-CLI-Doctor", "Accept": "application/json"}
     try:
-        req = urllib.request.Request(
-            f"{LOCAL_ENGINE_URL}/health",
-            headers={
-                "Host": "127.0.0.1:8000",
-                "User-Agent": "Extra-CLI-Doctor",
-                "Accept": "application/json",
-            },
-        )
-        with urllib.request.urlopen(req, timeout=timeout) as resp:
-            data = json.loads(resp.read().decode("utf-8", errors="replace") or "{}")
+        if not _looks_like_extra_engine_health(_read_local_engine_json("/health", headers, timeout)):
+            return None
+        token_file = Path.home() / ".extra" / ".loopback_token"
+        token = token_file.read_text(encoding="utf-8").strip() if token_file.is_file() else ""
+        auth_headers = dict(headers, Authorization=f"Bearer {token}") if token else headers
+        data = _read_local_engine_json("/api/telemetry", auth_headers, timeout)
         value = data.get("is_elevated") if isinstance(data, dict) else None
-        return bool(value) if value is not None else None
+        return value if isinstance(value, bool) else None
     except Exception:
         return None
 
