@@ -29,6 +29,15 @@ import {
   type LiveRelayStatus,
 } from "../../services/extraDataService";
 import { getRelayRejectInfo } from "../../utils/relayReject";
+import { getStatusIndicators, type StatusIndicator } from "../../utils/statusIndicators";
+import type { EngineElevationStatus } from "../../services/telemetryClient";
+import { EngineElevationPrompt } from "./EngineElevationPrompt";
+
+const INDICATOR_TONE_CLASSES: Record<StatusIndicator["tone"], { pill: string; dot: string }> = {
+  ok: { pill: "bg-[#f8f9fb] border-[#dfe4eb]", dot: "bg-[#0e8345]" },
+  warn: { pill: "bg-[#fff8e6] border-[#f5dfa8] hover:border-[#e3b008]", dot: "bg-amber-500" },
+  neutral: { pill: "bg-[#f8f9fb] border-[#dfe4eb]", dot: "bg-[#868c98]" },
+};
 
 interface DashboardTopBarProps {
   currentTab?: string;
@@ -89,6 +98,11 @@ export function DashboardTopBar({
   const [relayStatus, setRelayStatus] = useState<LiveRelayStatus | null>(null);
   const [isElevated, setIsElevated] = useState<boolean | null>(null);
   const [togglingOffline, setTogglingOffline] = useState(false);
+  const [elevation, setElevation] = useState<EngineElevationStatus | null>(null);
+  const [isElevationPromptOpen, setIsElevationPromptOpen] = useState(false);
+  const [restartingElevated, setRestartingElevated] = useState(false);
+  const [reconnectingRelay, setReconnectingRelay] = useState(false);
+  const elevationPromptShownRef = useRef(false);
   const dropdownRef = useRef<HTMLDivElement>(null);
   const accountTriggerRef = useRef<HTMLButtonElement>(null);
 
@@ -96,14 +110,21 @@ export function DashboardTopBar({
     let mounted = true;
     const updateStatus = async () => {
       try {
-        const [stat, op] = await Promise.all([
+        const [stat, op, elev] = await Promise.all([
           extraDataService.fetchRelayStatus(),
           extraDataService.fetchOperator(),
+          telemetryClient.fetchEngineElevation(),
         ]);
         if (mounted) {
           setRelayStatus(stat);
           if (op && op.is_elevated !== undefined) {
             setIsElevated(op.is_elevated);
+          }
+          setElevation(elev);
+          // Ask once per app session; the top-bar pill reopens the prompt afterwards.
+          if (elev?.offer_restart && !elevationPromptShownRef.current) {
+            elevationPromptShownRef.current = true;
+            setIsElevationPromptOpen(true);
           }
         }
       } catch {}
@@ -128,6 +149,43 @@ export function DashboardTopBar({
     } else {
       toast.error(result.message, { duration: 5000 });
     }
+  };
+
+  const handleRestartEngineElevated = async () => {
+    if (restartingElevated) return;
+    setRestartingElevated(true);
+    soundEngine.playTick();
+    const result = await telemetryClient.restartEngineElevated();
+    setRestartingElevated(false);
+    if (result.ok) {
+      soundEngine.playSuccessChime();
+      toast.success(result.message);
+      setIsElevationPromptOpen(false);
+    } else {
+      toast.error(result.message, { duration: 6000 });
+    }
+    const elev = await telemetryClient.fetchEngineElevation();
+    setElevation(elev);
+  };
+
+  const handleReconnectRelay = async () => {
+    if (reconnectingRelay) return;
+    setReconnectingRelay(true);
+    soundEngine.playTick();
+    const res = await extraDataService
+      .startRelay(relayToken || user?.relay_token || undefined)
+      .catch(() => ({ success: false, error: "Could not start Cloud Relay." }));
+    const stat = await extraDataService.fetchRelayStatus().catch(() => null);
+    if (stat) setRelayStatus(stat);
+    setReconnectingRelay(false);
+    if (!res.success) {
+      toast.error((res as { error?: string }).error || "Could not start Cloud Relay.", { duration: 5000 });
+    }
+  };
+
+  const runIndicatorAction = (indicator: StatusIndicator) => {
+    if (indicator.action === "restart_engine") void handleRestartEngine();
+    if (indicator.action === "reconnect_relay") void handleReconnectRelay();
   };
 
   useEffect(() => {
@@ -159,6 +217,19 @@ export function DashboardTopBar({
   }, []);
 
   const relayReject = getRelayRejectInfo(relayStatus);
+  const indicators = getStatusIndicators({
+    engineOnline: isServerOnline,
+    restartingEngine,
+    reconnectingRelay,
+    relayStatus,
+    isAuthenticated,
+    isLocalOfflineMode,
+  });
+  // The badge describes the engine (it sends the input); fall back to the app's level for engines that don't report it.
+  const badgeElevated =
+    elevation && elevation.engine_elevated !== null && elevation.engine_elevated !== undefined
+      ? elevation.engine_elevated
+      : isElevated;
   const activeTitle = TAB_TITLES[currentTab] || "Dashboard";
   const shortcutLabel = isMac ? "⌘K" : "Ctrl+K";
 
@@ -179,31 +250,64 @@ export function DashboardTopBar({
           </span>
         </div>
 
-        {/* Engine Daemon Health Status — Only shown when offline or reconnecting */}
-        {!isServerOnline && (
+        {/* Two separate status pills: Local engine (this computer) and Cloud relay (what ChatGPT sees) */}
+        {[indicators.engine, indicators.relay].map((indicator, idx) => {
+          const tone = INDICATOR_TONE_CLASSES[indicator.tone];
+          const clickable = indicator.action !== null;
+          const busy = idx === 0 ? restartingEngine : reconnectingRelay;
+          return (
+            <Tooltip key={idx === 0 ? "engine" : "relay"}>
+              <TooltipTrigger asChild>
+                <button
+                  type="button"
+                  aria-label={idx === 0 ? "Local engine status" : "Cloud relay status"}
+                  onClick={clickable ? () => runIndicatorAction(indicator) : undefined}
+                  disabled={busy}
+                  className={`hidden sm:inline-flex items-center gap-1.5 px-2 py-1 rounded-md border transition-colors duration-150 disabled:opacity-60 whitespace-nowrap shrink-0 ${tone.pill} ${
+                    clickable ? "cursor-pointer" : "cursor-default"
+                  }`}
+                >
+                  <span className={`size-1.5 rounded-full shrink-0 ${tone.dot}`} />
+                  <span className="text-[11px] font-mono text-[#525866] tabular-nums">{indicator.label}</span>
+                  {clickable && (
+                    <RefreshCw className={`size-3 text-[#b7791f] shrink-0 ${busy ? "animate-spin" : ""}`} />
+                  )}
+                </button>
+              </TooltipTrigger>
+              <TooltipContent side="bottom" className="text-xs max-w-xs">
+                {indicator.tooltip}
+              </TooltipContent>
+            </Tooltip>
+          );
+        })}
+
+        {/* Elevated app + standard-user engine: reopen the restart prompt */}
+        {elevation?.offer_restart && (
           <Tooltip>
             <TooltipTrigger asChild>
               <button
                 type="button"
-                onClick={handleRestartEngine}
-                disabled={restartingEngine}
-                className="hidden sm:inline-flex items-center gap-1.5 px-2 py-1 rounded-md bg-[#fff8e6] border border-[#f5dfa8] hover:border-[#e3b008] transition-colors duration-150 cursor-pointer disabled:opacity-60 whitespace-nowrap shrink-0"
+                onClick={() => setIsElevationPromptOpen(true)}
+                className="hidden sm:inline-flex items-center gap-1.5 px-2 py-1 rounded-md bg-[#fff8e6] border border-[#f5dfa8] hover:border-[#e3b008] transition-colors duration-150 cursor-pointer whitespace-nowrap shrink-0"
               >
-                <span className="size-1.5 rounded-full shrink-0 bg-amber-500" />
-                <span className="text-[11px] font-mono text-[#525866] tabular-nums">
-                  {restartingEngine ? "Restarting..." : "Engine Offline"}
-                </span>
-                <RefreshCw
-                  className={`size-3 text-[#b7791f] shrink-0 ${restartingEngine ? "animate-spin" : ""}`}
-                />
+                <Shield className="size-3 text-[#b7791f] shrink-0" />
+                <span className="text-[11px] font-mono text-[#525866]">Engine not elevated</span>
               </button>
             </TooltipTrigger>
-            <TooltipContent side="bottom" className="text-xs">
-              Engine daemon unreachable — click to restart it with this app's token
+            <TooltipContent side="bottom" className="text-xs max-w-xs">
+              {elevation.message}
             </TooltipContent>
           </Tooltip>
         )}
       </div>
+
+      <EngineElevationPrompt
+        isOpen={isElevationPromptOpen && !!elevation?.offer_restart}
+        isRestarting={restartingElevated}
+        message={elevation?.message || ""}
+        onConfirm={() => void handleRestartEngineElevated()}
+        onClose={() => setIsElevationPromptOpen(false)}
+      />
 
       {/* Center: Command Palette Trigger with Platform-Aware Keycap (Unslop Pass 4 & 7) */}
       <div className="sm:flex-1 sm:max-w-xs md:max-w-md shrink-0">
@@ -231,28 +335,28 @@ export function DashboardTopBar({
       {/* Right: Account Status & Calm Emergency Pause */}
       <div className="flex items-center gap-2 shrink-0">
         {/* Elevation / UIPI Status Badge */}
-        {isElevated !== null && (
+        {badgeElevated !== null && (
           <Tooltip>
             <TooltipTrigger asChild>
               <div
                 className={`hidden md:inline-flex items-center gap-1.5 h-8 px-2.5 rounded-lg border text-xs font-medium cursor-default select-none shadow-2xs transition-colors duration-150 ${
-                  isElevated
+                  badgeElevated
                     ? "bg-[#edfcf2] border-[#bbf0cf] text-[#0e8345]"
                     : "bg-[#f8f9fb] border-[#dfe4eb] text-[#525866]"
                 }`}
               >
-                {isElevated ? (
+                {badgeElevated ? (
                   <ShieldCheck className="size-3.5 text-[#0e8345]" />
                 ) : (
                   <Shield className="size-3.5 text-[#868c98]" />
                 )}
                 <span className="font-mono text-[11px]">
-                  {isElevated ? "Admin (UIPI Full)" : "Standard Mode"}
+                  {badgeElevated ? "Admin (UIPI Full)" : "Standard Mode"}
                 </span>
               </div>
             </TooltipTrigger>
             <TooltipContent side="bottom" className="text-xs max-w-xs">
-              {isElevated
+              {badgeElevated
                 ? "Administrator Elevation Active: Extra has full Win32 UIPI privileges and can automate standard, elevated, and ERP applications."
                 : "Standard User Mode: Windows UIPI blocks clicks into elevated apps (Task Manager, ERPs). To automate elevated apps, launch terminal as Administrator or run 'extra elevate connect'."}
             </TooltipContent>

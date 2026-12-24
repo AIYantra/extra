@@ -5176,7 +5176,26 @@ async def _health_endpoint(request: Any) -> Any:
 
     from starlette.responses import JSONResponse
 
-    return JSONResponse({"status": "healthy", "version": _EXTRA_VERSION, "platform": _platform_tag})
+    return JSONResponse(
+        {
+            "status": "healthy",
+            "version": _EXTRA_VERSION,
+            "platform": _platform_tag,
+            "is_elevated": _engine_process_elevated(),
+        }
+    )
+
+
+def _engine_process_elevated() -> bool:
+    """True when this engine process holds an elevated (Administrator) token. Windows only."""
+    if sys.platform != "win32":
+        return False
+    try:
+        from extra.core.platform.windows.uipi import is_current_process_elevated
+
+        return bool(is_current_process_elevated())
+    except Exception:
+        return False
 
 
 _is_engine_paused: bool = False

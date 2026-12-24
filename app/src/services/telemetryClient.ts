@@ -4,6 +4,16 @@ export interface ServerHealth {
   status: "healthy" | "unhealthy" | "offline";
   version?: string;
   platform?: string;
+  is_elevated?: boolean;
+}
+
+export interface EngineElevationStatus {
+  supported: boolean;
+  app_elevated: boolean;
+  /** null when the engine is down or doesn't report it. */
+  engine_elevated: boolean | null;
+  offer_restart: boolean;
+  message: string;
 }
 
 export interface LiveTelemetryResponse {
@@ -354,6 +364,28 @@ export class LoopbackTelemetryClient {
       return null;
     } catch {
       return null;
+    }
+  }
+
+  async fetchEngineElevation(): Promise<EngineElevationStatus | null> {
+    try {
+      const res = await fetch("/api/extra/engine/elevation", { method: "GET" });
+      if (res.ok) return (await res.json()) as EngineElevationStatus;
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
+  /** Restarts the engine from the elevated app so it inherits Administrator rights. User-confirmed only. */
+  async restartEngineElevated(): Promise<{ ok: boolean; message: string }> {
+    try {
+      const res = await fetch("/api/extra/engine/restart-elevated", { method: "POST" });
+      const data = await res.json().catch(() => ({}));
+      const ok = res.ok && data?.engine_elevated === true;
+      return { ok, message: data?.message || data?.error || `Restart failed (HTTP ${res.status})` };
+    } catch (e: any) {
+      return { ok: false, message: e?.message || "App server unreachable" };
     }
   }
 
