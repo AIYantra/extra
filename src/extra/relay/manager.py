@@ -14,8 +14,8 @@ from typing import Any, Dict, Optional
 
 from extra.relay.client import (
     DEFAULT_RELAY_URL,
+    RELAY_REJECT_MESSAGES,
     get_default_device_name,
-    parse_relay_error_code,
     run_relay_loop,
     save_extra_config,
 )
@@ -89,10 +89,16 @@ class RelayManager:
         except Exception:
             return False
 
+    def _clear_last_error_locked(self) -> None:
+        """Drops the last connect error and hub reject code. Caller holds self._lock."""
+        self._last_error = None
+        self._last_error_code = None
+
     def _state_callback(
         self,
         state: str,
         error: Optional[str] = None,
+        code: Optional[str] = None,
         source_thread: Optional[threading.Thread] = None,
     ) -> None:
         with self._lock:
@@ -106,15 +112,20 @@ class RelayManager:
             if state == "stopped":
                 if source_thread is None or self._thread is None or source_thread is self._thread:
                     self._status = "disabled" if self._offline_requested else "stopped"
+                    self._clear_last_error_locked()
                 return
             self._status = state
             if state == "connected":
                 self._last_heartbeat = time.time()
-                self._last_error = None
-                self._last_error_code = None
+                self._clear_last_error_locked()
+            elif state == "disabled":
+                self._clear_last_error_locked()
             elif state == "reconnecting":
                 self._last_error = error
-                self._last_error_code = parse_relay_error_code(error)
+                # The relay loop passes the reason code as its own value; it is never parsed from `error`.
+                self._last_error_code = code if code in RELAY_REJECT_MESSAGES else None
+            # "connecting" keeps the previous error and reason code, so a hub reject stays
+            # visible while the loop retries.
 
     def auto_start_if_configured(self) -> bool:
         """
@@ -133,6 +144,7 @@ class RelayManager:
             if data.get("is_local_mode", False):
                 with self._lock:
                     self._status = "disabled"
+                    self._clear_last_error_locked()
                 logger.info("Local air-gapped mode active; cloud relay not started.")
                 return False
 
@@ -158,6 +170,8 @@ class RelayManager:
         else:
             self._status = "disabled" if self._offline_requested else "stopped"
             self._running = False
+        # A stop ends the connect attempts, so their last error and reject code no longer apply.
+        self._clear_last_error_locked()
         self._stop_event.set()
 
     def start(
@@ -216,6 +230,7 @@ class RelayManager:
                             if disk_data.get("is_local_mode", False) and not force:
                                 logger.info("Local air-gapped mode active; cloud relay start rejected.")
                                 self._status = "disabled"
+                                self._clear_last_error_locked()
                                 return False
                             t_disk = disk_data.get("relay_token")
                             if t_disk and isinstance(t_disk, str) and t_disk.strip():
@@ -305,8 +320,8 @@ class RelayManager:
                             hub_url=self._hub_url,
                             token=self._token,  # type: ignore
                             device_name=self._device_name,
-                            on_state_change=lambda st, err: self._state_callback(
-                                st, err, source_thread=worker_thread
+                            on_state_change=lambda st, err, code=None: self._state_callback(
+                                st, err, code, source_thread=worker_thread
                             ),
                             stop_event=current_stop_event,
                             on_sender_change=lambda fn: self._set_sender(fn, source_thread=worker_thread),

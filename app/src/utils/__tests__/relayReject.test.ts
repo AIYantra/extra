@@ -26,4 +26,17 @@ describe("getRelayRejectInfo", () => {
     expect(getRelayRejectInfo({ status: "reconnecting", last_error_code: "something_new" as any })).toBeNull();
     expect(getRelayRejectInfo({ status: "connected", last_error_code: "fleet_full" })).toBeNull();
   });
+
+  it("keeps the reject reason while the next retry is connecting (no flicker)", () => {
+    const reconnecting = getRelayRejectInfo({ status: "reconnecting", last_error_code: "fleet_full" });
+    const connecting = getRelayRejectInfo({ status: "connecting", last_error_code: "fleet_full" });
+    expect(connecting).not.toBeNull();
+    expect(connecting).toEqual(reconnecting);
+    expect(connecting?.label).toBe("Device limit full");
+
+    expect(getRelayRejectInfo({ status: "connecting", last_error_code: null })).toBeNull();
+    expect(getRelayRejectInfo({ status: "connecting", last_error_code: undefined })).toBeNull();
+    expect(getRelayRejectInfo({ status: "stopped", last_error_code: "fleet_full" })).toBeNull();
+    expect(getRelayRejectInfo({ status: "disabled", last_error_code: "invalid_key" })).toBeNull();
+  });
 });

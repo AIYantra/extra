@@ -81,7 +81,8 @@ class TestDoctorCloudRelay(unittest.TestCase):
         self.assertIn("[Cloud Relay]", text)
         self.assertIn("boom", text)
 
-    def test_reads_engine_with_loopback_token(self):
+    def test_reads_engine_without_sending_loopback_token(self):
+        """`/api/relay/status` is public, so the doctor never sends the loopback token to port 8000."""
         import tempfile
 
         stub = {"status": "reconnecting", "last_error_code": "invalid_key", "last_error": "invalid_key: ..."}
@@ -93,7 +94,23 @@ class TestDoctorCloudRelay(unittest.TestCase):
                 with patch.object(extra_cli, "LOCAL_ENGINE_URL", engine.url):
                     text = _capture(extra_cli._print_cloud_relay_section)
         self.assertIn(RELAY_REJECT_MESSAGES["invalid_key"], text)
-        self.assertEqual(engine.seen_headers[0].get("Authorization"), "Bearer " + "a" * 48)
+        self.assertEqual(len(engine.seen_headers), 1)
+        sent = {name.lower(): value for name, value in engine.seen_headers[0].items()}
+        self.assertNotIn("authorization", sent)
+        self.assertNotIn("a" * 48, " ".join(sent.values()))
+
+    def test_engine_serves_full_relay_status_without_token(self):
+        """The engine answers /api/relay/status without credentials even when Bearer auth is on."""
+        from starlette.testclient import TestClient
+
+        import extra.mcp.server as mcp_server
+
+        app = mcp_server.BearerAuthASGIMiddleware(mcp_server.create_unified_mcp_app(), token="t" * 40)
+        resp = TestClient(app).get("/api/relay/status", headers={"Host": "127.0.0.1:8000"})
+        self.assertEqual(resp.status_code, 200)
+        body = resp.json()
+        for key in ("status", "running", "token_configured", "last_error", "last_error_code"):
+            self.assertIn(key, body)
 
 
 if __name__ == "__main__":

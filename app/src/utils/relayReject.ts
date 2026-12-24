@@ -31,13 +31,15 @@ const REJECT_INFO: Record<RelayRejectCode, Omit<RelayRejectInfo, "code">> = {
 };
 
 /**
- * Returns the reject reason to show when the relay is reconnecting because the
- * hub rejected it with a known reason code; null otherwise.
+ * Returns the reject reason to show while the relay is retrying ("reconnecting",
+ * or "connecting" on the next attempt) because the hub rejected it with a known
+ * reason code; null otherwise. Showing it during "connecting" too keeps the label
+ * from flickering to "Connecting..." on every retry.
  */
 export function getRelayRejectInfo(
   status: Pick<LiveRelayStatus, "status" | "last_error_code"> | null | undefined,
 ): RelayRejectInfo | null {
-  if (!status || status.status !== "reconnecting") return null;
+  if (!status || (status.status !== "reconnecting" && status.status !== "connecting")) return null;
   const code = status.last_error_code;
   if (!code || !(code in REJECT_INFO)) return null;
   return { code, ...REJECT_INFO[code] };

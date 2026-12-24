@@ -47,22 +47,14 @@ def _fetch_local_relay_status(timeout: float = 1.5) -> tuple[Optional[dict], Opt
     """
     Reads the relay status snapshot from the local engine (`/api/relay/status`).
 
-    Authenticates the same way the desktop app does: Bearer with the persisted
-    loopback token in ~/.extra/.loopback_token (when present). Returns
-    `(status, None)` on success or `(None, reason)` when the engine can't be read.
+    `/api/relay/status` is a public engine route, so no credentials are sent: the
+    persisted loopback token never goes to whatever process listens on 127.0.0.1:8000.
+    Returns `(status, None)` on success or `(None, reason)` when the engine can't be read.
     """
     import urllib.error
     import urllib.request
 
     headers = {"Host": "127.0.0.1:8000", "User-Agent": "Extra-CLI-Doctor", "Accept": "application/json"}
-    try:
-        token_file = Path.home() / ".extra" / ".loopback_token"
-        if token_file.exists():
-            loopback_token = token_file.read_text(encoding="utf-8").strip()
-            if loopback_token:
-                headers["Authorization"] = f"Bearer {loopback_token}"
-    except Exception:
-        pass
     req = urllib.request.Request(f"{LOCAL_ENGINE_URL}/api/relay/status", headers=headers, method="GET")
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:

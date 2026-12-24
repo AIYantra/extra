@@ -6,6 +6,7 @@ directly on the physical glass without exposing any local inbound ports.
 """
 
 import asyncio
+import inspect
 import json
 import logging
 import os
@@ -16,6 +17,7 @@ import socket
 import sys
 import threading
 import time
+import unicodedata
 import urllib.parse
 from typing import Any, Dict, Optional
 
@@ -46,6 +48,32 @@ RELAY_REJECT_MESSAGES: Dict[str, str] = {
     ),
 }
 _REJECT_CODE_RE = re.compile(r"^\s*\[([a-z_]+)\]\s*")
+# A raw reject body is shown in the console, logs, last_error and /api/relay/status.
+RELAY_REJECT_TEXT_MAX_CHARS = 300
+# Only this much of the body is examined; the shown text is capped at RELAY_REJECT_TEXT_MAX_CHARS.
+_REJECT_BODY_SCAN_CHARS = 16384
+# Terminal escape sequences: CSI (ESC [ or 0x9B ... final byte), OSC (ESC ] ... BEL/ST), 2-byte ESC codes.
+_TERMINAL_ESCAPE_RE = re.compile(
+    r"(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]|(?:\x1b\]|\x9d)[^\x07\x1b\x9c]*(?:\x07|\x1b\\|\x9c)?|\x1b[@-Z\\-_]"
+)
+
+
+def _sanitize_reject_text(text: str, limit: int = RELAY_REJECT_TEXT_MAX_CHARS) -> str:
+    """
+    Makes hub-supplied text safe to print and store: removes terminal escape sequences
+    and control/format characters, folds whitespace to single spaces and caps the length.
+    """
+    text = _TERMINAL_ESCAPE_RE.sub("", text[:_REJECT_BODY_SCAN_CHARS])
+    kept = []
+    for ch in text:
+        if ch.isspace():
+            kept.append(" ")
+        elif not unicodedata.category(ch).startswith("C"):
+            kept.append(ch)
+    clean = " ".join("".join(kept).split())
+    if len(clean) > limit:
+        clean = clean[: limit - 3].rstrip() + "..."
+    return clean
 
 
 def describe_relay_rejection(status_code: Optional[int], body: Any) -> tuple[Optional[str], str]:
@@ -54,12 +82,13 @@ def describe_relay_rejection(status_code: Optional[int], body: Any) -> tuple[Opt
 
     A body starting with a known `[code]` yields that code and its next-step message.
     Anything else yields `(None, <raw body>)`, or the HTTP status when the body is empty.
+    The raw body is sanitized and capped at RELAY_REJECT_TEXT_MAX_CHARS characters.
     """
     if isinstance(body, (bytes, bytearray)):
-        text = bytes(body).decode("utf-8", errors="replace")
+        text = bytes(body[: _REJECT_BODY_SCAN_CHARS * 4]).decode("utf-8", errors="replace")
     else:
         text = str(body or "")
-    text = text.strip()
+    text = _sanitize_reject_text(text)
     match = _REJECT_CODE_RE.match(text)
     if match and match.group(1) in RELAY_REJECT_MESSAGES:
         code = match.group(1)
@@ -69,12 +98,39 @@ def describe_relay_rejection(status_code: Optional[int], body: Any) -> tuple[Opt
     return None, f"HTTP {status_code}" if status_code is not None else "Connection rejected"
 
 
-def parse_relay_error_code(error: Optional[str]) -> Optional[str]:
-    """Returns the reason code of an error passed as `"<code>: <message>"`, else None."""
-    if not error or ":" not in error:
+def _state_callback_takes_code(callback: Any) -> bool:
+    """True when `callback` accepts a third positional argument (the hub reject reason code)."""
+    try:
+        params = inspect.signature(callback).parameters.values()
+    except (TypeError, ValueError):
+        return False
+    positional = 0
+    for param in params:
+        if param.kind == inspect.Parameter.VAR_POSITIONAL:
+            return True
+        if param.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD):
+            positional += 1
+    return positional >= 3
+
+
+def _adapt_state_callback(callback: Optional[Any]) -> Optional[Any]:
+    """
+    Wraps an `on_state_change` callback so the relay loop can always call it as
+    `(state, error, code)`, where `code` is the hub reject reason code or None.
+
+    The code is passed only to callbacks that take a third positional argument;
+    `(state, error)` callbacks keep receiving two arguments.
+    """
+    if callback is None:
         return None
-    candidate = error.split(":", 1)[0].strip()
-    return candidate if candidate in RELAY_REJECT_MESSAGES else None
+    takes_code = _state_callback_takes_code(callback)
+
+    def _emit(state: str, error: Optional[str] = None, code: Optional[str] = None) -> Any:
+        if takes_code:
+            return callback(state, error, code)
+        return callback(state, error)
+
+    return _emit
 
 
 def _encode_relay_screenshot_jpeg(
@@ -773,6 +829,8 @@ async def _run_relay_loop_inner(
     invalid_status_cls = getattr(websockets, "InvalidStatus", None) or type(
         "_NoInvalidStatus", (Exception,), {}
     )
+    # Always callable as (state, error, code); 2-argument callbacks still get (state, error).
+    on_state_change = _adapt_state_callback(on_state_change)
 
     if not device_id:
         device_id = get_persistent_device_id()
@@ -1185,6 +1243,7 @@ async def _run_relay_loop_inner(
                 break
 
             err_str = str(e)
+            reject_code: Optional[str] = None
             if isinstance(e, invalid_status_cls):
                 response = getattr(e, "response", None)
                 status_code = getattr(response, "status_code", None)
@@ -1208,7 +1267,8 @@ async def _run_relay_loop_inner(
                 print(f"[!] Relay error: {e}. Reconnecting in {reconnect_delay}s...", flush=True)
             if on_state_change:
                 try:
-                    on_state_change("reconnecting", err_str)
+                    # The reason code travels as its own value; err_str is display text only.
+                    on_state_change("reconnecting", err_str, reject_code)
                 except Exception:
                     pass
             # Interruptible delay
