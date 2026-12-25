@@ -128,18 +128,22 @@ def _fetch_local_engine_elevation(timeout: float = 1.5) -> Optional[bool]:
     """
     Reads the engine's `is_elevated` from its authenticated /api/telemetry route.
 
-    The persisted loopback token is sent only after the unauthenticated /health answer looks
-    like the Extra engine, so an unrelated process on 127.0.0.1:8000 never receives it.
-    Returns None when the engine can't be read, doesn't look like Extra, or rejects the token.
+    The persisted loopback token is sent only after the engine proves it holds that token
+    (HMAC challenge on /health, see extra.core.engine_identity). A listener that merely imitates
+    /health, or an older engine without the proof, never receives the token.
+    Returns None when the engine can't be verified or read, or rejects the token.
     """
+    from extra.core import engine_identity
+
     headers = {"Host": "127.0.0.1:8000", "User-Agent": "Extra-CLI-Doctor", "Accept": "application/json"}
     try:
-        if not _looks_like_extra_engine_health(_read_local_engine_json("/health", headers, timeout)):
-            return None
         token_file = Path.home() / ".extra" / ".loopback_token"
         token = token_file.read_text(encoding="utf-8").strip() if token_file.is_file() else ""
-        auth_headers = dict(headers, Authorization=f"Bearer {token}") if token else headers
-        data = _read_local_engine_json("/api/telemetry", auth_headers, timeout)
+        if not engine_identity.verify_engine_identity(LOCAL_ENGINE_URL, token, timeout):
+            return None
+        data = _read_local_engine_json(
+            "/api/telemetry", dict(headers, Authorization=f"Bearer {token}"), timeout
+        )
         value = data.get("is_elevated") if isinstance(data, dict) else None
         return value if isinstance(value, bool) else None
     except Exception:

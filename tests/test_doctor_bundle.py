@@ -5,13 +5,14 @@ from __future__ import annotations
 import json
 import threading
 import time
+import urllib.parse
 import zipfile
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 import pytest
 
-from extra.core import support_bundle
+from extra.core import engine_identity, support_bundle
 
 SEEDED_SECRETS = {
     "relay": "extra_rel_9f8e7d6c5b4a39281706f5e4d3c2b1a0",
@@ -410,8 +411,9 @@ def test_bundle_truncates_huge_log_lines(tmp_path: Path) -> None:
 class _ElevationStubEngine:
     """Local HTTP stub for /health and /api/telemetry that records every request's headers."""
 
-    def __init__(self, health, telemetry=None, telemetry_status: int = 200):
+    def __init__(self, health, telemetry=None, telemetry_status: int = 200, proof_token: str = ""):
         self.health = health
+        self.proof_token = proof_token  # a real engine holds the token and can answer the challenge
         self.telemetry = telemetry or {}
         self.telemetry_status = telemetry_status
         self.requests: list = []
@@ -420,9 +422,13 @@ class _ElevationStubEngine:
         class Handler(BaseHTTPRequestHandler):
             def do_GET(self):  # noqa: N802
                 outer.requests.append((self.path, {k.lower(): v for k, v in self.headers.items()}))
-                if self.path == "/health":
-                    status, payload = 200, outer.health
-                elif self.path == "/api/telemetry":
+                route, _, query = self.path.partition("?")
+                if route == "/health":
+                    status, payload = 200, dict(outer.health)
+                    nonce = urllib.parse.parse_qs(query).get("challenge", [""])[0]
+                    if outer.proof_token and nonce:
+                        payload["identity_proof"] = engine_identity.compute_proof(outer.proof_token, nonce)
+                elif route == "/api/telemetry":
                     status, payload = outer.telemetry_status, outer.telemetry
                 else:
                     status, payload = 404, {}
@@ -467,10 +473,12 @@ def test_engine_elevation_read_from_authenticated_telemetry(
     from extra import cli
 
     token = _home_with_loopback_token(tmp_path, monkeypatch)
-    with _ElevationStubEngine(_EXTRA_HEALTH, {"status": "online", "is_elevated": elevated}) as engine:
+    with _ElevationStubEngine(
+        _EXTRA_HEALTH, {"status": "online", "is_elevated": elevated}, proof_token=token
+    ) as engine:
         monkeypatch.setattr(cli, "LOCAL_ENGINE_URL", engine.url)
         assert cli._fetch_local_engine_elevation(timeout=2.0) is elevated
-    paths = [path for path, _headers in engine.requests]
+    paths = [path.partition("?")[0] for path, _headers in engine.requests]
     assert paths == ["/health", "/api/telemetry"]
     health_headers, telemetry_headers = engine.requests[0][1], engine.requests[1][1]
     assert "authorization" not in health_headers
@@ -486,7 +494,7 @@ def test_engine_elevation_never_sends_token_to_unknown_listener(
     with _ElevationStubEngine({"status": "ok", "service": "something else"}, {"is_elevated": True}) as engine:
         monkeypatch.setattr(cli, "LOCAL_ENGINE_URL", engine.url)
         assert cli._fetch_local_engine_elevation(timeout=2.0) is None
-    assert [path for path, _headers in engine.requests] == ["/health"]
+    assert [path.partition("?")[0] for path, _headers in engine.requests] == ["/health"]
     assert all("authorization" not in headers for _path, headers in engine.requests)
 
 
@@ -495,7 +503,9 @@ def test_engine_elevation_unknown_when_token_rejected(
 ) -> None:
     from extra import cli
 
-    _home_with_loopback_token(tmp_path, monkeypatch)
-    with _ElevationStubEngine(_EXTRA_HEALTH, {"error": "unauthorized"}, telemetry_status=401) as engine:
+    token = _home_with_loopback_token(tmp_path, monkeypatch)
+    with _ElevationStubEngine(
+        _EXTRA_HEALTH, {"error": "unauthorized"}, telemetry_status=401, proof_token=token
+    ) as engine:
         monkeypatch.setattr(cli, "LOCAL_ENGINE_URL", engine.url)
         assert cli._fetch_local_engine_elevation(timeout=2.0) is None

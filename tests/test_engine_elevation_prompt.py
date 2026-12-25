@@ -7,6 +7,7 @@ import json
 import sys
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 _RUN_APP_PATH = Path(__file__).resolve().parent.parent / "app" / "run_app.py"
@@ -127,7 +128,17 @@ class _FakeResponse:
 
 
 class TestAppReadsEngineElevationWithToken(unittest.TestCase):
-    """D13: the app reads the engine's elevation from the authenticated telemetry route."""
+    """D13: the app reads the engine's elevation from the authenticated telemetry route.
+
+    The identity proof (QA-111/112) is stubbed as passing here; tests/test_loopback_identity.py covers it.
+    """
+
+    def setUp(self):
+        from extra.core import engine_identity
+
+        patcher = patch.object(engine_identity, "verify_engine_identity", return_value=True)
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def test_reads_is_elevated_from_authenticated_telemetry(self):
         seen = []
@@ -173,7 +184,7 @@ class TestEngineHealthReportsElevation(unittest.TestCase):
 
         from extra.mcp import server as mcp_server
 
-        resp = asyncio.run(mcp_server._health_endpoint(None))
+        resp = asyncio.run(mcp_server._health_endpoint(SimpleNamespace(query_params={})))
         body = json.loads(resp.body)
         self.assertEqual(body["status"], "healthy")
         self.assertNotIn("is_elevated", body)

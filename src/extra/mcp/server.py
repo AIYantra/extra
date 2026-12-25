@@ -5233,7 +5233,17 @@ async def _health_endpoint(request: Any) -> Any:
 
     # Public route: liveness and version only. The engine's elevation is reported
     # on the authenticated telemetry route (/api/telemetry), not here.
-    return JSONResponse({"status": "healthy", "version": _EXTRA_VERSION, "platform": _platform_tag})
+    body = {"status": "healthy", "version": _EXTRA_VERSION, "platform": _platform_tag}
+    # Backward-compatible identity proof, only when the caller sends a nonce. It shows this
+    # engine holds the shared token without revealing it (see extra.core.engine_identity).
+    from extra.core import engine_identity
+
+    proof = engine_identity.proof_for_request(
+        os.environ.get("EXTRA_AUTH_TOKEN"), request.query_params.get(engine_identity.CHALLENGE_PARAM)
+    )
+    if proof:
+        body[engine_identity.PROOF_FIELD] = proof
+    return JSONResponse(body)
 
 
 def _engine_process_elevated() -> bool:

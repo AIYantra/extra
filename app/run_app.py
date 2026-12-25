@@ -801,9 +801,15 @@ def get_engine_elevation() -> Optional[bool]:
 
     Sends this app's loopback token, the same credential the app gave the engine it
     spawned (see is_extra_server_authorized). None when the engine is unreachable,
-    rejects the token (another engine holds the port) or doesn't report the field.
+    can't prove it holds the token (another listener or an older engine holds the port),
+    rejects the token or doesn't report the field. The token is sent only after that proof
+    (QA-111/112).
     """
     try:
+        from extra.core.engine_identity import verify_engine_identity
+
+        if not verify_engine_identity("http://127.0.0.1:8000", EXTRA_LOOPBACK_TOKEN, timeout=0.8):
+            return None
         req = urllib.request.Request(
             "http://127.0.0.1:8000/api/telemetry",
             headers={"User-Agent": "ExtraApp", "Authorization": f"Bearer {EXTRA_LOOPBACK_TOKEN}"},
