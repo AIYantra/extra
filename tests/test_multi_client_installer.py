@@ -18,6 +18,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import urllib.error
 import zipfile
 from pathlib import Path
 from unittest.mock import MagicMock, patch
@@ -128,7 +129,14 @@ class TestMultiClientInstaller(unittest.TestCase):
             mock_resp.__enter__.return_value = mock_resp
             mock_resp.__exit__.return_value = False
 
-            with patch("urllib.request.urlopen", return_value=mock_resp):
+            def _no_checksum_file(req, *a, **k):
+                # An older release publishes no .sha256 file: the archive is accepted as before.
+                url = getattr(req, "full_url", req)
+                if str(url).endswith(".sha256"):
+                    raise urllib.error.HTTPError(str(url), 404, "Not Found", {}, None)
+                return mock_resp
+
+            with patch("urllib.request.urlopen", side_effect=_no_checksum_file):
                 ok = ensure_cockpit_dist(repo_dir)
 
             self.assertTrue(ok)

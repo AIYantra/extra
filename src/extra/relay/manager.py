@@ -14,6 +14,7 @@ from typing import Any, Dict, Optional
 
 from extra.relay.client import (
     DEFAULT_RELAY_URL,
+    RELAY_REJECT_MESSAGES,
     get_default_device_name,
     run_relay_loop,
     save_extra_config,
@@ -41,6 +42,8 @@ class RelayManager:
         self._hub_url: str = DEFAULT_RELAY_URL
         self._last_heartbeat: float = 0.0
         self._last_error: Optional[str] = None
+        # Hub reject reason code (invalid_key, fleet_full, ...); None unless the last error carried one.
+        self._last_error_code: Optional[str] = None
         self._stop_event: threading.Event = threading.Event()
         self._offline_requested: bool = False
         self._offline_persisted: Optional[bool] = None
@@ -86,10 +89,16 @@ class RelayManager:
         except Exception:
             return False
 
+    def _clear_last_error_locked(self) -> None:
+        """Drops the last connect error and hub reject code. Caller holds self._lock."""
+        self._last_error = None
+        self._last_error_code = None
+
     def _state_callback(
         self,
         state: str,
         error: Optional[str] = None,
+        code: Optional[str] = None,
         source_thread: Optional[threading.Thread] = None,
     ) -> None:
         with self._lock:
@@ -103,13 +112,20 @@ class RelayManager:
             if state == "stopped":
                 if source_thread is None or self._thread is None or source_thread is self._thread:
                     self._status = "disabled" if self._offline_requested else "stopped"
+                    self._clear_last_error_locked()
                 return
             self._status = state
             if state == "connected":
                 self._last_heartbeat = time.time()
-                self._last_error = None
+                self._clear_last_error_locked()
+            elif state == "disabled":
+                self._clear_last_error_locked()
             elif state == "reconnecting":
                 self._last_error = error
+                # The relay loop passes the reason code as its own value; it is never parsed from `error`.
+                self._last_error_code = code if code in RELAY_REJECT_MESSAGES else None
+            # "connecting" keeps the previous error and reason code, so a hub reject stays
+            # visible while the loop retries.
 
     def auto_start_if_configured(self) -> bool:
         """
@@ -128,6 +144,7 @@ class RelayManager:
             if data.get("is_local_mode", False):
                 with self._lock:
                     self._status = "disabled"
+                    self._clear_last_error_locked()
                 logger.info("Local air-gapped mode active; cloud relay not started.")
                 return False
 
@@ -153,6 +170,8 @@ class RelayManager:
         else:
             self._status = "disabled" if self._offline_requested else "stopped"
             self._running = False
+        # A stop ends the connect attempts, so their last error and reject code no longer apply.
+        self._clear_last_error_locked()
         self._stop_event.set()
 
     def start(
@@ -168,6 +187,7 @@ class RelayManager:
                     self._status = "stopped"
                     self._running = False
                 self._last_error = "No relay passkey configured. Please sign in to connect to Cloud Hub."
+                self._last_error_code = None
             return False
 
         clean_token = token.strip() if (token and isinstance(token, str) and token.strip()) else None
@@ -193,6 +213,7 @@ class RelayManager:
                 self._status = "stopping"
                 self._running = True
                 self._last_error = "Previous relay worker is still stopping; cannot start overlapping worker."
+                self._last_error_code = None
                 logger.warning("Refusing RelayManager.start(): previous worker thread has not exited yet.")
                 return False
 
@@ -209,6 +230,7 @@ class RelayManager:
                             if disk_data.get("is_local_mode", False) and not force:
                                 logger.info("Local air-gapped mode active; cloud relay start rejected.")
                                 self._status = "disabled"
+                                self._clear_last_error_locked()
                                 return False
                             t_disk = disk_data.get("relay_token")
                             if t_disk and isinstance(t_disk, str) and t_disk.strip():
@@ -219,6 +241,7 @@ class RelayManager:
             if not self._token or self._token == "anonymous":
                 self._status = "stopped"
                 self._last_error = "No relay passkey configured. Please sign in to connect to Cloud Hub."
+                self._last_error_code = None
                 return False
 
             if device_name:
@@ -259,12 +282,14 @@ class RelayManager:
                 self._status = "stopping"
                 self._running = True
                 self._last_error = "Previous relay worker is still stopping; cannot start overlapping worker."
+                self._last_error_code = None
                 logger.warning("Refusing RelayManager.start(): previous worker thread has not exited yet.")
                 return False
 
             if not self._token or self._token == "anonymous":
                 self._status = "stopped"
                 self._last_error = "No relay passkey configured. Please sign in to connect to Cloud Hub."
+                self._last_error_code = None
                 return False
 
             self._offline_requested = False
@@ -272,6 +297,7 @@ class RelayManager:
             self._running = True
             self._status = "connecting"
             self._last_error = None
+            self._last_error_code = None
 
             worker_thread = None
             current_stop_event = self._stop_event
@@ -294,8 +320,8 @@ class RelayManager:
                             hub_url=self._hub_url,
                             token=self._token,  # type: ignore
                             device_name=self._device_name,
-                            on_state_change=lambda st, err: self._state_callback(
-                                st, err, source_thread=worker_thread
+                            on_state_change=lambda st, err, code=None: self._state_callback(
+                                st, err, code, source_thread=worker_thread
                             ),
                             stop_event=current_stop_event,
                             on_sender_change=lambda fn: self._set_sender(fn, source_thread=worker_thread),
@@ -306,6 +332,7 @@ class RelayManager:
                     with self._lock:
                         if self._thread is None or self._thread is worker_thread:
                             self._last_error = str(ex)
+                            self._last_error_code = None
                 finally:
                     try:
                         from extra.core.platform.power import get_wake_guard
@@ -402,6 +429,7 @@ class RelayManager:
             self._offline_persisted = persisted
             if persistence_error:
                 self._last_error = f"Offline preference save failed: {persistence_error}"
+                self._last_error_code = None
 
         return {
             "session_stopped": session_stopped,
@@ -454,6 +482,7 @@ class RelayManager:
                 "cloud_sse_url": "https://extra.yantraos.com/sse",
                 "last_heartbeat": self._last_heartbeat,
                 "last_error": self._last_error,
+                "last_error_code": self._last_error_code,
                 "timestamp": time.time(),
             }
 
@@ -471,7 +500,7 @@ class RelayManager:
             # Health probe against HTTPS endpoint
             req = urllib.request.Request(
                 "https://extra.yantraos.com/health",
-                headers={"User-Agent": "Extra-Desktop/0.4.6"},
+                headers={"User-Agent": "Extra-Desktop/0.4.7"},
             )
             with urllib.request.urlopen(req, timeout=4.0) as resp:
                 elapsed_ms = round((time.perf_counter() - start) * 1000, 1)

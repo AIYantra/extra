@@ -6,6 +6,7 @@ directly on the physical glass without exposing any local inbound ports.
 """
 
 import asyncio
+import inspect
 import json
 import logging
 import os
@@ -16,6 +17,7 @@ import socket
 import sys
 import threading
 import time
+import unicodedata
 import urllib.parse
 from typing import Any, Dict, Optional
 
@@ -28,6 +30,111 @@ STATUS_HEARTBEAT_INTERVAL_SEC = 180.0
 RELAY_SCREENSHOT_MAX_EDGE = 1920
 RELAY_SCREENSHOT_JPEG_QUALITY = 70
 _SAFE_ACTION_ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,128}$")
+
+# Stable reason codes the hub puts at the start of a `$connect` reject body,
+# e.g. "[fleet_full] Forbidden: Fleet limit reached (1/1 machines paired)...".
+RELAY_REJECT_MESSAGES: Dict[str, str] = {
+    "invalid_key": (
+        "This relay key isn't recognized. Run `extra key` on this computer, "
+        "or sign in again in the Extra app."
+    ),
+    "fleet_full": (
+        "Your plan's device limit is full. Remove an unused computer at "
+        "https://extra.yantraos.com/dashboard, then this computer connects automatically."
+    ),
+    "account_inactive": "This Extra account isn't active. Sign in at https://extra.yantraos.com/dashboard.",
+    "auth_required": (
+        "No relay key is configured. Sign in in the Extra app or run `extra connect --key <key>`."
+    ),
+}
+_REJECT_CODE_RE = re.compile(r"^\s*\[([a-z_]+)\]\s*")
+# A raw reject body is shown in the console, logs, last_error and /api/relay/status.
+RELAY_REJECT_TEXT_MAX_CHARS = 300
+# Only this much of the body is examined; the shown text is capped at RELAY_REJECT_TEXT_MAX_CHARS.
+_REJECT_BODY_SCAN_CHARS = 16384
+# Terminal escape sequences: CSI (ESC [ or 0x9B ... final byte), OSC (ESC ] ... BEL/ST), 2-byte ESC codes.
+_TERMINAL_ESCAPE_RE = re.compile(
+    r"(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]|(?:\x1b\]|\x9d)[^\x07\x1b\x9c]*(?:\x07|\x1b\\|\x9c)?|\x1b[@-Z\\-_]"
+)
+
+
+def _sanitize_reject_text(text: str, limit: int = RELAY_REJECT_TEXT_MAX_CHARS) -> str:
+    """
+    Makes hub-supplied text safe to print and store: removes terminal escape sequences
+    and control/format characters, folds whitespace to single spaces and caps the length.
+    """
+    text = _TERMINAL_ESCAPE_RE.sub("", text[:_REJECT_BODY_SCAN_CHARS])
+    kept = []
+    for ch in text:
+        if ch.isspace():
+            kept.append(" ")
+        elif not unicodedata.category(ch).startswith("C"):
+            kept.append(ch)
+    clean = " ".join("".join(kept).split())
+    if len(clean) > limit:
+        clean = clean[: limit - 3].rstrip() + "..."
+    return clean
+
+
+# Same value as extra.core.platform.base.NO_INTERACTIVE_DESKTOP (not imported to keep this module light).
+NO_INTERACTIVE_DESKTOP = "no_interactive_desktop"
+
+
+def describe_relay_rejection(status_code: Optional[int], body: Any) -> tuple[Optional[str], str]:
+    """
+    Maps a rejected WebSocket handshake to `(reason_code, user_message)`.
+
+    A body starting with a known `[code]` yields that code and its next-step message.
+    Anything else yields `(None, <raw body>)`, or the HTTP status when the body is empty.
+    The raw body is sanitized and capped at RELAY_REJECT_TEXT_MAX_CHARS characters.
+    """
+    if isinstance(body, (bytes, bytearray)):
+        text = bytes(body[: _REJECT_BODY_SCAN_CHARS * 4]).decode("utf-8", errors="replace")
+    else:
+        text = str(body or "")
+    text = _sanitize_reject_text(text)
+    match = _REJECT_CODE_RE.match(text)
+    if match and match.group(1) in RELAY_REJECT_MESSAGES:
+        code = match.group(1)
+        return code, RELAY_REJECT_MESSAGES[code]
+    if text:
+        return None, text
+    return None, f"HTTP {status_code}" if status_code is not None else "Connection rejected"
+
+
+def _state_callback_takes_code(callback: Any) -> bool:
+    """True when `callback` accepts a third positional argument (the hub reject reason code)."""
+    try:
+        params = inspect.signature(callback).parameters.values()
+    except (TypeError, ValueError):
+        return False
+    positional = 0
+    for param in params:
+        if param.kind == inspect.Parameter.VAR_POSITIONAL:
+            return True
+        if param.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD):
+            positional += 1
+    return positional >= 3
+
+
+def _adapt_state_callback(callback: Optional[Any]) -> Optional[Any]:
+    """
+    Wraps an `on_state_change` callback so the relay loop can always call it as
+    `(state, error, code)`, where `code` is the hub reject reason code or None.
+
+    The code is passed only to callbacks that take a third positional argument;
+    `(state, error)` callbacks keep receiving two arguments.
+    """
+    if callback is None:
+        return None
+    takes_code = _state_callback_takes_code(callback)
+
+    def _emit(state: str, error: Optional[str] = None, code: Optional[str] = None) -> Any:
+        if takes_code:
+            return callback(state, error, code)
+        return callback(state, error)
+
+    return _emit
 
 
 def _encode_relay_screenshot_jpeg(
@@ -583,7 +690,6 @@ async def execute_local_tool(
                 res = await _CUSTOM_TOOL_EXECUTOR(tool_name, safe_args)
             else:
                 res = await asyncio.to_thread(_CUSTOM_TOOL_EXECUTOR, tool_name, safe_args)
-            outcome = {"success": True, "result": res}
         else:
             # 2. Lazy fallback to extra.mcp.server
             from extra.mcp import server as mcp_server
@@ -608,7 +714,11 @@ async def execute_local_tool(
             else:
                 res = await asyncio.to_thread(tool_func, **safe_args)
 
-            outcome = {"success": True, "result": res}
+        # Structured session-state failure from either path (registered executor or local
+        # engine): report it as the action's outcome instead of wrapping it as a success.
+        if isinstance(res, dict) and res.get("error_code") == NO_INTERACTIVE_DESKTOP:
+            return dict(res)
+        outcome = {"success": True, "result": res}
 
         # Cloud Relay Invariant: Remote cloud agents (e.g. ChatGPT on chatgpt.com) run on external
         # servers and have zero access to the local workstation filesystem (C:\Users\...).
@@ -637,7 +747,7 @@ async def execute_local_tool(
                     up_url = f"https://extra.yantraos.com/api/action/upload?action_id={safe_q_id}"
                     up_headers = {
                         "Content-Type": "image/jpeg",
-                        "User-Agent": "Extra-Client/0.4.6",
+                        "User-Agent": "Extra-Client/0.4.7",
                     }
                     if relay_token and relay_token != "anonymous":
                         up_headers["Authorization"] = f"Bearer {relay_token}"
@@ -698,6 +808,10 @@ async def execute_local_tool(
 
         return outcome
     except Exception as e:
+        if getattr(e, "code", None) == NO_INTERACTIVE_DESKTOP and callable(getattr(e, "to_dict", None)):
+            # extra.core.platform.base.NoInteractiveDesktopError (matched by code to keep this module light)
+            logger.warning("Local tool %s: no interactive desktop (%s)", tool_name, getattr(e, "reason", ""))
+            return e.to_dict()
         logger.error("Error executing local tool %s: %s", tool_name, e)
         return {"success": False, "error": str(e)}
 
@@ -720,6 +834,14 @@ async def _run_relay_loop_inner(
     and honest pre-execution vs in-flight cancellation semantics.
     """
     import websockets
+
+    # websockets>=14 exports InvalidStatus (handshake rejected; carries status + body).
+    # Resolve it from the module object so a stand-in module without it never matches.
+    invalid_status_cls = getattr(websockets, "InvalidStatus", None) or type(
+        "_NoInvalidStatus", (Exception,), {}
+    )
+    # Always callable as (state, error, code); 2-argument callbacks still get (state, error).
+    on_state_change = _adapt_state_callback(on_state_change)
 
     if not device_id:
         device_id = get_persistent_device_id()
@@ -1132,12 +1254,23 @@ async def _run_relay_loop_inner(
                 break
 
             err_str = str(e)
-            if "403" in err_str:
+            reject_code: Optional[str] = None
+            if isinstance(e, invalid_status_cls):
+                response = getattr(e, "response", None)
+                status_code = getattr(response, "status_code", None)
+                reject_code, reject_msg = describe_relay_rejection(
+                    status_code, getattr(response, "body", b"")
+                )
+                err_str = f"{reject_code}: {reject_msg}" if reject_code else reject_msg
                 logger.warning(
-                    "Relay connection rejected (HTTP 403 Forbidden). Token may be invalid, rotated, or fleet machine limit reached."
+                    "Relay connection rejected (HTTP %s, code=%s): %s",
+                    status_code,
+                    reject_code or "none",
+                    reject_msg,
                 )
                 print(
-                    f"[!] Relay connection rejected (HTTP 403 Forbidden: invalid key or fleet limit reached). Rechecking local config in {reconnect_delay}s...",
+                    f"[!] Relay connection rejected (HTTP {status_code}): {reject_msg} "
+                    f"Rechecking local config in {reconnect_delay}s...",
                     flush=True,
                 )
             else:
@@ -1145,7 +1278,8 @@ async def _run_relay_loop_inner(
                 print(f"[!] Relay error: {e}. Reconnecting in {reconnect_delay}s...", flush=True)
             if on_state_change:
                 try:
-                    on_state_change("reconnecting", err_str)
+                    # The reason code travels as its own value; err_str is display text only.
+                    on_state_change("reconnecting", err_str, reject_code)
                 except Exception:
                     pass
             # Interruptible delay

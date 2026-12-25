@@ -396,33 +396,6 @@ class AuthClient {
     }
   }
 
-  /**
-   * Pairs the current workstation to the user's account.
-   */
-  async pairDevice(token: string, deviceName: string = "Desktop Workstation"): Promise<any> {
-    try {
-      const platform = navigator.userAgent.includes("Windows")
-        ? "Windows"
-        : navigator.userAgent.includes("Mac")
-        ? "macOS"
-        : "Linux";
-
-      const res = await fetch(`${this.apiBase}/api/auth/pair-device`, {
-        method: "POST",
-        headers: {
-          Authorization: `Bearer ${token}`,
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({ device_name: deviceName, platform }),
-      });
-
-      return await res.json();
-    } catch (e) {
-      console.warn("[AuthClient] pairDevice failed:", e);
-      return null;
-    }
-  }
-
   private loopbackSessionToken: string | null = null;
 
   async getLoopbackSessionToken(): Promise<string | null> {

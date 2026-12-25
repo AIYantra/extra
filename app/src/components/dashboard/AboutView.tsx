@@ -70,7 +70,7 @@ function UpdatesTab() {
         <div className="space-y-4">
           <div>
             <div className="flex items-center justify-between gap-3">
-              <p className="font-medium text-[#1a1a1c]">v0.4.6</p>
+              <p className="font-medium text-[#1a1a1c]">v0.4.7</p>
               <p className="font-mono text-[11px] tabular-nums text-[#868c98]">
                 2026-12-21
               </p>
@@ -80,7 +80,7 @@ function UpdatesTab() {
             </p>
             <div className="mt-2 flex flex-wrap items-center gap-4">
               <WebsiteLink
-                href="https://github.com/AIYantra/extra/compare/v0.4.5...v0.4.6"
+                href="https://github.com/AIYantra/extra/compare/v0.4.6...v0.4.7"
                 label="Full changelog"
               />
               <WebsiteLink href={UPDATE_RELEASES_URL} label="All releases" />

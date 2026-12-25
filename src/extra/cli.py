@@ -15,7 +15,7 @@ import subprocess
 import sys
 import time
 from pathlib import Path
-from typing import List, Optional
+from typing import Any, Dict, List, Optional
 
 # Add project root to sys.path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
@@ -23,7 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 try:
     from extra import __version__
 except Exception:
-    __version__ = "0.4.6"
+    __version__ = "0.4.7"
 
 from extra.core.capture import capture_screen
 from extra.core.focus import (
@@ -39,6 +39,149 @@ from extra.core.geometry import (
 )
 from extra.core.uia_plane import SetOfMarkAnnotator
 from extra.fastpath.shell import resolve_executable
+
+LOCAL_ENGINE_URL = "http://127.0.0.1:8000"
+
+
+def _fetch_local_relay_status(timeout: float = 1.5) -> tuple[Optional[dict], Optional[str]]:
+    """
+    Reads the relay status snapshot from the local engine (`/api/relay/status`).
+
+    `/api/relay/status` is a public engine route, so no credentials are sent: the
+    persisted loopback token never goes to whatever process listens on 127.0.0.1:8000.
+    Returns `(status, None)` on success or `(None, reason)` when the engine can't be read.
+    """
+    import urllib.error
+    import urllib.request
+
+    headers = {"Host": "127.0.0.1:8000", "User-Agent": "Extra-CLI-Doctor", "Accept": "application/json"}
+    req = urllib.request.Request(f"{LOCAL_ENGINE_URL}/api/relay/status", headers=headers, method="GET")
+    try:
+        with urllib.request.urlopen(req, timeout=timeout) as resp:
+            raw = resp.read().decode("utf-8", errors="replace")
+            data = json.loads(raw) if raw else {}
+            if not isinstance(data, dict):
+                return None, "unexpected response from the local engine"
+            return data, None
+    except urllib.error.HTTPError as he:
+        return None, f"local engine answered HTTP {he.code}"
+    except (urllib.error.URLError, OSError, TimeoutError):
+        return None, "not_running"
+    except Exception as ex:
+        return None, f"could not read the local engine ({ex})"
+
+
+def _print_cloud_relay_section() -> None:
+    """Prints the `[Cloud Relay]` doctor section. Never raises."""
+    print("\n[Cloud Relay]")
+    try:
+        status, reason = _fetch_local_relay_status()
+        if status is None:
+            if reason == "not_running":
+                print(
+                    "  Local Engine:  [INFO] Not running on 127.0.0.1:8000, so relay status is unavailable."
+                )
+                print(
+                    "                 Open the Extra app or run `extra connect`, then run `extra doctor` again."
+                )
+            else:
+                print(f"  Local Engine:  [WARN] Relay status unavailable: {reason}")
+            return
+        from extra.relay.client import RELAY_REJECT_MESSAGES
+
+        relay_state = str(status.get("status") or "unknown")
+        code = status.get("last_error_code") or None
+        print(f"  Status:        {relay_state}")
+        print(f"  Reject Code:   {code or 'none'}")
+        if code and code in RELAY_REJECT_MESSAGES:
+            print(f"  Next Step:     {RELAY_REJECT_MESSAGES[code]}")
+        elif status.get("last_error") and relay_state != "connected":
+            print(f"  Last Error:    {status.get('last_error')}")
+        if relay_state == "connected":
+            print("  [OK] Connected to the Extra Cloud Hub.")
+    except Exception as ex:
+        print(f"  Cloud Relay:   [WARN] Check skipped ({ex})")
+
+
+_EXTRA_ENGINE_PLATFORMS = ("Windows", "macOS", "Linux")
+
+
+def _read_local_engine_json(path: str, headers: Dict[str, str], timeout: float) -> Any:
+    import urllib.request
+
+    req = urllib.request.Request(f"{LOCAL_ENGINE_URL}{path}", headers=headers, method="GET")
+    with urllib.request.urlopen(req, timeout=timeout) as resp:
+        return json.loads(resp.read().decode("utf-8", errors="replace") or "{}")
+
+
+def _looks_like_extra_engine_health(data: Any) -> bool:
+    """True when a /health body has the Extra engine's shape: status, version and platform tag."""
+    return (
+        isinstance(data, dict)
+        and data.get("status") == "healthy"
+        and isinstance(data.get("version"), str)
+        and data.get("platform") in _EXTRA_ENGINE_PLATFORMS
+    )
+
+
+def _fetch_local_engine_elevation(timeout: float = 1.5) -> Optional[bool]:
+    """
+    Reads the engine's `is_elevated` from its authenticated /api/telemetry route.
+
+    The persisted loopback token is sent only after the engine proves it holds that token
+    (HMAC challenge on /health, see extra.core.engine_identity). A listener that merely imitates
+    /health, or an older engine without the proof, never receives the token.
+    Returns None when the engine can't be verified or read, or rejects the token.
+    """
+    from extra.core import engine_identity
+
+    headers = {"Host": "127.0.0.1:8000", "User-Agent": "Extra-CLI-Doctor", "Accept": "application/json"}
+    try:
+        token_file = Path.home() / ".extra" / ".loopback_token"
+        token = token_file.read_text(encoding="utf-8").strip() if token_file.is_file() else ""
+        if not engine_identity.verify_engine_identity(LOCAL_ENGINE_URL, token, timeout):
+            return None
+        data = _read_local_engine_json(
+            "/api/telemetry", dict(headers, Authorization=f"Bearer {token}"), timeout
+        )
+        value = data.get("is_elevated") if isinstance(data, dict) else None
+        return value if isinstance(value, bool) else None
+    except Exception:
+        return None
+
+
+def cmd_doctor_bundle(args: Optional[argparse.Namespace] = None) -> int:
+    """`extra doctor --bundle [PATH]`: runs doctor and writes a redacted diagnostics zip for support."""
+    from extra.core import support_bundle
+
+    raw_path = getattr(args, "bundle", None) if args is not None else None
+    out_path = Path(raw_path).expanduser() if raw_path else support_bundle.default_bundle_path()
+    if out_path.suffix.lower() != ".zip":
+        out_path = (
+            out_path / support_bundle.default_bundle_path().name
+            if out_path.is_dir()
+            else out_path.with_suffix(".zip")
+        )
+
+    print("[*] Running Extra doctor and collecting diagnostics...", flush=True)
+    doctor_output = support_bundle.capture_output(lambda: cmd_doctor(args))
+    relay_status, relay_error = _fetch_local_relay_status()
+    try:
+        manifest = support_bundle.build_bundle(
+            out_path,
+            doctor_output=doctor_output,
+            extra_version=__version__,
+            relay_status=relay_status,
+            relay_status_error=relay_error,
+            engine_elevated=_fetch_local_engine_elevation(),
+        )
+    except OSError as ex:
+        print(f"[FAIL] Could not write the diagnostics bundle to {out_path}: {ex}")
+        return 1
+    print(f"[OK] Diagnostics bundle written: {out_path}")
+    print(f"     {len(manifest['entries'])} files; keys, tokens and passwords removed, emails masked.")
+    print("     Attach this zip to your email to support@yantraos.com.")
+    return 0
 
 
 def cmd_doctor(args: Optional[argparse.Namespace] = None) -> int:
@@ -474,18 +617,24 @@ def cmd_doctor(args: Optional[argparse.Namespace] = None) -> int:
 
     # 5. Screen Capture Benchmark
     print("\n[Screen Capture Benchmark]")
+    from extra.core.platform.base import NoInteractiveDesktopError
+
     latencies = []
-    for _ in range(3):
-        cap = capture_screen(0)
-        latencies.append(cap.duration_ms)
-    avg_latency = sum(latencies) / len(latencies)
-    print(
-        f"  Capture Runs:  {latencies[0]:.1f}ms, {latencies[1]:.1f}ms, {latencies[2]:.1f}ms (Average: {avg_latency:.1f}ms)"
-    )
-    if avg_latency < 100:
-        print(f"  [OK] High-speed screen capture verified ({avg_latency:.1f}ms).")
-    else:
-        print("  [WARN] Screen capture took longer than expected.")
+    try:
+        for _ in range(3):
+            cap = capture_screen(0)
+            latencies.append(cap.duration_ms)
+    except NoInteractiveDesktopError as nd_err:
+        print(f"  [WARN] {nd_err.code} ({nd_err.reason}): {nd_err.message}")
+    if len(latencies) == 3:
+        avg_latency = sum(latencies) / len(latencies)
+        print(
+            f"  Capture Runs:  {latencies[0]:.1f}ms, {latencies[1]:.1f}ms, {latencies[2]:.1f}ms (Average: {avg_latency:.1f}ms)"
+        )
+        if avg_latency < 100:
+            print(f"  [OK] High-speed screen capture verified ({avg_latency:.1f}ms).")
+        else:
+            print("  [WARN] Screen capture took longer than expected.")
 
     # 6. Semantic UI Automation Plane
     print("\n[Semantic UI Tree Inspection]")
@@ -569,6 +718,9 @@ def cmd_doctor(args: Optional[argparse.Namespace] = None) -> int:
             print(f"  Hybrid SQLite Mem:  [INFO] Not initialized or notice: {mem_ex}")
     except Exception as e:
         print(f"  [WARN] SOUL perception & memory notice: {e}")
+
+    # 11. Cloud Relay (read from the running local engine)
+    _print_cloud_relay_section()
 
     print("\n" + "=" * 65)
     print(" DOCTOR DIAGNOSTIC COMPLETE: SYSTEM IS READY FOR EXTRA")
@@ -1652,6 +1804,34 @@ def sync_ai_rules_and_skills(repo_dir: Path) -> bool:
     return True
 
 
+def _cockpit_zip_matches_published_sha256(zip_url: str, zip_path: Path) -> bool:
+    """Check a downloaded cockpit zip against the `<zip_url>.sha256` file published beside it.
+
+    Returns False on a mismatch or an unreadable checksum file, so the caller tries the next source.
+    A source that publishes no checksum file (HTTP 404, older releases) is accepted as before.
+    """
+    import hashlib
+    import urllib.error
+    import urllib.request
+
+    try:
+        req = urllib.request.Request(zip_url + ".sha256", headers={"User-Agent": f"Extra-CLI/{__version__}"})
+        with urllib.request.urlopen(req, timeout=10.0) as resp:
+            text = resp.read(4096).decode("utf-8", "replace")
+    except urllib.error.HTTPError as http_err:
+        return http_err.code == 404
+    except Exception:
+        return False
+    expected = (text.split() or [""])[0].strip().lower()
+    if len(expected) != 64 or any(c not in "0123456789abcdef" for c in expected):
+        return False
+    actual = hashlib.sha256(zip_path.read_bytes()).hexdigest()
+    if actual != expected:
+        print(f"  [WARN] Cockpit archive from {zip_url} failed its SHA-256 check; trying the next source.")
+        return False
+    return True
+
+
 def ensure_cockpit_dist(repo_dir: Path, force_refresh: bool = False) -> bool:
     """Ensure the built Desktop Companion frontend exists at <repo_dir>/app/dist/index.html."""
     import tempfile
@@ -1686,6 +1866,9 @@ def ensure_cockpit_dist(repo_dir: Path, force_refresh: bool = False) -> bool:
                     if getattr(resp, "status", 200) != 200:
                         continue
                     zip_path.write_bytes(resp.read())
+
+                if not _cockpit_zip_matches_published_sha256(url, zip_path):
+                    continue
 
                 with zipfile.ZipFile(zip_path, "r") as zf:
                     for member in zf.infolist():
@@ -2599,6 +2782,14 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Repair Windows 11 Smart App Control (SAC) shortcuts to use signed Python runtime",
     )
+    doctor_parser.add_argument(
+        "--bundle",
+        nargs="?",
+        const="",
+        default=None,
+        metavar="PATH",
+        help="Write a redacted diagnostics zip for support (default: ~/Desktop/extra-diagnostics-<time>.zip)",
+    )
 
     # permissions
     perm_parser = subparsers.add_parser(
@@ -3063,6 +3254,8 @@ def main() -> None:
     elif args.command == "audit":
         sys.exit(cmd_audit(args))
     elif args.command == "doctor":
+        if getattr(args, "bundle", None) is not None:
+            sys.exit(cmd_doctor_bundle(args))
         sys.exit(cmd_doctor(args))
     elif args.command == "permissions":
         sys.exit(cmd_permissions(args))

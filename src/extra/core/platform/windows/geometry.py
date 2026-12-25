@@ -257,6 +257,115 @@ def attach_input_desktop(prefer_virtual: bool = False) -> bool:
     return False
 
 
+# WTS session connect state (WTS_CONNECTSTATE_CLASS) and info class index
+WTS_CURRENT_SERVER_HANDLE = 0
+WTS_INFO_CONNECT_STATE = 8  # WTSConnectState
+WTS_DISCONNECTED = 4
+DESKTOP_READOBJECTS = 0x0001
+# System input desktops that never show the user's session: the secure desktop (sign-in,
+# lock screen, Administrator prompt), the screen saver and the disconnected-session screen.
+_NON_INTERACTIVE_DESKTOP_NAMES = frozenset({"winlogon", "screen-saver", "disconnect"})
+
+
+def _wts_connect_state(session_id: int) -> Optional[int]:
+    """Returns the WTS connect state of a session (WTSActive=0 ... WTSDisconnected=4), or None."""
+    windll = getattr(ctypes, "windll", None)
+    wtsapi32 = getattr(windll, "wtsapi32", None) if windll is not None else None
+    if wtsapi32 is None:
+        return None
+    try:
+        wtsapi32.WTSQuerySessionInformationW.argtypes = [
+            wintypes.HANDLE,
+            wintypes.DWORD,
+            ctypes.c_int,
+            ctypes.POINTER(ctypes.c_void_p),
+            ctypes.POINTER(wintypes.DWORD),
+        ]
+        wtsapi32.WTSQuerySessionInformationW.restype = wintypes.BOOL
+        wtsapi32.WTSFreeMemory.argtypes = [ctypes.c_void_p]
+        wtsapi32.WTSFreeMemory.restype = None
+        buf = ctypes.c_void_p()
+        returned = wintypes.DWORD(0)
+        ok = wtsapi32.WTSQuerySessionInformationW(
+            WTS_CURRENT_SERVER_HANDLE,
+            int(session_id),
+            WTS_INFO_CONNECT_STATE,
+            ctypes.byref(buf),
+            ctypes.byref(returned),
+        )
+        if not ok or not buf.value:
+            return None
+        try:
+            if returned.value < ctypes.sizeof(ctypes.c_int):
+                return None
+            return int(ctypes.cast(buf, ctypes.POINTER(ctypes.c_int)).contents.value)
+        finally:
+            wtsapi32.WTSFreeMemory(buf)
+    except Exception:
+        return None
+
+
+def _input_desktop_name() -> Optional[str]:
+    """
+    Name of the current input desktop ('Default' normally).
+
+    Returns '' only when OpenInputDesktop returns NULL (the input desktop can't be opened,
+    as on the secure desktop), and None when the state is unknown: the APIs are unavailable,
+    a call raised, or the desktop opened but its name couldn't be read.
+    """
+    if user32 is None or not hasattr(user32, "OpenInputDesktop"):
+        return None
+    try:
+        user32.OpenInputDesktop.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+        user32.OpenInputDesktop.restype = wintypes.HANDLE
+        user32.CloseDesktop.argtypes = [wintypes.HANDLE]
+        user32.CloseDesktop.restype = wintypes.BOOL
+        h_desk = user32.OpenInputDesktop(0, False, DESKTOP_READOBJECTS)
+        if not h_desk:
+            return ""
+        try:
+            name = _get_desktop_name(h_desk)
+        finally:
+            user32.CloseDesktop(h_desk)
+        # _get_desktop_name returns '' when the name query fails; the desktop did open, so that's unknown.
+        return name or None
+    except Exception:
+        return None
+
+
+def get_interactive_desktop_state() -> Dict[str, Any]:
+    """
+    Cheap check that this session has an interactive input desktop to capture and control.
+
+    Returns ``{"interactive": bool, "reason": None | "session_disconnected" |
+    "locked_or_secure_desktop", "session_id": int | None, "input_desktop": str | None}``.
+    Reports a locked or secure desktop only when the input desktop can't be opened or is a
+    known system desktop (Winlogon, Screen-saver, Disconnect). Fails open
+    (``interactive=True``) whenever the state is unknown, including when the APIs are
+    unavailable or the input desktop opened but its name couldn't be read.
+    """
+    state: Dict[str, Any] = {
+        "interactive": True,
+        "reason": None,
+        "session_id": None,
+        "input_desktop": None,
+    }
+    if sys.platform != "win32":
+        return state
+    session_id = _wts_session_id_for_current_process()
+    state["session_id"] = session_id
+    if session_id is not None and _wts_connect_state(session_id) == WTS_DISCONNECTED:
+        state.update(interactive=False, reason="session_disconnected")
+        return state
+    desk_name = _input_desktop_name()
+    state["input_desktop"] = desk_name
+    if desk_name == "" or (desk_name is not None and desk_name.lower() in _NON_INTERACTIVE_DESKTOP_NAMES):
+        # '' = OpenInputDesktop returned NULL (secure desktop); otherwise a known system desktop.
+        state.update(interactive=False, reason="locked_or_secure_desktop")
+    # Anything else ('Default', another named desktop, or None = unknown) fails open.
+    return state
+
+
 def get_monitors_info() -> List[MonitorInfo]:
     """
     Discovers all physical monitors with their bounding coordinates,

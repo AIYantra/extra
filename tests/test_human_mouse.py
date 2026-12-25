@@ -5,23 +5,20 @@ Fitts's Law velocity profiler, Catmull-Rom splines, and MCP tool dispatch.
 """
 
 import math
+import random
 import unittest
 from unittest.mock import patch
-from typing import List, Tuple
 
+from extra.core.input_engine import (
+    execute_batch_actions,
+)
 from extra.core.motion import (
+    FittsProfiler,
     apply_jitter,
     generate_bezier_path,
     generate_catmull_rom_spline,
     generate_stroke_path,
     generate_windmouse_path,
-    FittsProfiler,
-)
-from extra.core.input_engine import (
-    execute_batch_actions,
-    mouse_move,
-    mouse_stroke,
-    smooth_mouse_move,
 )
 from extra.mcp.server import extra_mouse_move, extra_stroke
 
@@ -42,7 +39,13 @@ class TestHumanMotionEngine(unittest.TestCase):
         """Bézier trajectory must introduce realistic orthogonal deviation."""
         start = (0, 0)
         end = (1000, 0)
-        path = generate_bezier_path(start, end, steps=30, deviation_factor=0.3)
+        # Seeded: about 0.3% of random draws give a near-straight path and failed CI by chance.
+        state = random.getstate()
+        random.seed(20261225)
+        try:
+            path = generate_bezier_path(start, end, steps=30, deviation_factor=0.3)
+        finally:
+            random.setstate(state)
         # Check that intermediate points have non-zero y deviations (orthogonal wander)
         y_deviations = [abs(p[1]) for p in path[5:-5]]
         self.assertTrue(any(y > 5 for y in y_deviations), "Expected non-zero curve deviation")
@@ -79,7 +82,7 @@ class TestHumanMotionEngine(unittest.TestCase):
         self.assertEqual(final_y, end[1])
 
         # Verify all steps have positive delay
-        for x, y, delay in steps:
+        for _x, _y, delay in steps:
             self.assertGreater(delay, 0.0)
 
     def test_fitts_profiler_duration(self):

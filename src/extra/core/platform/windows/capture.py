@@ -14,15 +14,18 @@ import time
 from typing import Any, Optional, Tuple
 
 import mss
+from mss.exception import ScreenShotError
 from PIL import Image
 
 from extra.core.platform.base import (
     AbstractCaptureEngine,
     CaptureResult,
+    NoInteractiveDesktopError,
 )
 from extra.core.platform.windows.geometry import (
     attach_input_desktop,
     ensure_dpi_aware,
+    get_interactive_desktop_state,
     get_monitors_info,
     get_primary_monitor,
 )
@@ -30,6 +33,28 @@ from extra.core.platform.windows.geometry import (
 logger = logging.getLogger("extra.core.platform.windows.capture")
 
 DEFAULT_CAPTURE_TIMEOUT_SEC: float = 2.5
+
+ERROR_ACCESS_DENIED = 5
+
+
+def _is_access_denied_error(ex: BaseException) -> bool:
+    """
+    True for GDI capture failures with ERROR_ACCESS_DENIED (e.g. mss "BitBlt: Access is denied").
+
+    Decided by the Win32 error code (``winerror`` or mss ``details["error_code"]``). The message
+    text is consulted only for mss ScreenShotError, never for unrelated exceptions.
+    """
+    for candidate in (ex, getattr(ex, "__cause__", None)):
+        if candidate is None:
+            continue
+        if getattr(candidate, "winerror", None) == ERROR_ACCESS_DENIED:
+            return True
+        details = getattr(candidate, "details", None)
+        if isinstance(details, dict) and details.get("error_code") == ERROR_ACCESS_DENIED:
+            return True
+        if isinstance(candidate, ScreenShotError) and "access is denied" in str(candidate).lower():
+            return True
+    return False
 
 
 def _shutdown_executor_nonblocking(
@@ -179,6 +204,17 @@ class ScreenCaptureEngine(AbstractCaptureEngine):
             raise TimeoutError(
                 f"Screen capture timed out after {effective_timeout:.2f}s; capture worker recycled."
             ) from ex
+        except Exception as ex:
+            if not _is_access_denied_error(ex):
+                raise
+            # GDI BitBlt fails with ERROR_ACCESS_DENIED when there's no interactive input desktop;
+            # probe the session only now to report why.
+            try:
+                reason = get_interactive_desktop_state().get("reason") or "unknown"
+            except Exception:
+                reason = "unknown"
+            logger.warning("Screen capture denied (%s); reporting no_interactive_desktop/%s.", ex, reason)
+            raise NoInteractiveDesktopError(reason, detail=str(ex)) from ex
 
         img = Image.frombytes("RGB", size, bgra_bytes, "raw", raw_mode)
         duration_ms = (time.perf_counter() - t_start) * 1000.0

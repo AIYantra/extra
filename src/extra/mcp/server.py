@@ -105,6 +105,7 @@ from extra.core.mode import (
     get_mode_config,
     set_execution_mode,
 )
+from extra.core.platform.base import NoInteractiveDesktopError
 from extra.core.scout import scout_and_generate_skill
 from extra.core.stall_breaker import StallBreaker, StallStatus
 from extra.core.subtask import run_subtask
@@ -143,7 +144,7 @@ logger = logging.getLogger("extra.mcp")
 try:
     from extra import __version__ as _EXTRA_VERSION
 except ImportError:
-    _EXTRA_VERSION = "0.4.6"
+    _EXTRA_VERSION = "0.4.7"
 
 
 # Initialize Server
@@ -153,6 +154,56 @@ _platform_tag = (
 )
 
 server = MCPServer(f"Extra-{_platform_tag}-Flashless")
+
+
+def _structured_session_state_errors(fn: Any) -> Any:
+    """
+    Wraps an MCP tool so a NoInteractiveDesktopError raised anywhere inside it (screenshot,
+    click verification, any other screen capture) is returned as its structured
+    `to_dict()` result instead of failing as a generic tool error.
+
+    functools.wraps keeps the tool's signature, so its input schema is unchanged.
+    """
+    import functools
+    import inspect
+
+    if inspect.iscoroutinefunction(fn):
+
+        @functools.wraps(fn)
+        async def _async_tool(*args: Any, **kwargs: Any) -> Any:
+            try:
+                return await fn(*args, **kwargs)
+            except NoInteractiveDesktopError as nd_err:
+                return nd_err.to_dict()
+
+        return _async_tool
+
+    @functools.wraps(fn)
+    def _sync_tool(*args: Any, **kwargs: Any) -> Any:
+        try:
+            return fn(*args, **kwargs)
+        except NoInteractiveDesktopError as nd_err:
+            return nd_err.to_dict()
+
+    return _sync_tool
+
+
+_register_tool = server.tool
+
+
+def _tool_with_structured_errors(*args: Any, **kwargs: Any) -> Any:
+    """Drop-in for `server.tool(...)`: registers the wrapped tool, returns the original function."""
+    register = _register_tool(*args, **kwargs)
+
+    def _decorator(fn: Any) -> Any:
+        register(_structured_session_state_errors(fn))
+        return fn
+
+    return _decorator
+
+
+# Every `@server.tool()` below registers through the wrapper: the shared tool error path.
+server.tool = _tool_with_structured_errors
 
 
 # Singletons for supervisor plane
@@ -250,7 +301,11 @@ def extra_screenshot(
 
     crop_tuple = tuple(crop_box) if crop_box and len(crop_box) == 4 else None
 
-    cap = capture_screen(monitor_index=monitor_index, crop_box=crop_tuple)
+    try:
+        cap = capture_screen(monitor_index=monitor_index, crop_box=crop_tuple)
+    except NoInteractiveDesktopError as nd_err:
+        # No input desktop (disconnected remote session, locked or secure desktop): structured error.
+        return nd_err.to_dict()
 
     result: Dict[str, Any] = {
         "monitor_index": monitor_index,
@@ -5176,7 +5231,31 @@ async def _health_endpoint(request: Any) -> Any:
 
     from starlette.responses import JSONResponse
 
-    return JSONResponse({"status": "healthy", "version": _EXTRA_VERSION, "platform": _platform_tag})
+    # Public route: liveness and version only. The engine's elevation is reported
+    # on the authenticated telemetry route (/api/telemetry), not here.
+    body = {"status": "healthy", "version": _EXTRA_VERSION, "platform": _platform_tag}
+    # Backward-compatible identity proof, only when the caller sends a nonce. It shows this
+    # engine holds the shared token without revealing it (see extra.core.engine_identity).
+    from extra.core import engine_identity
+
+    proof = engine_identity.proof_for_request(
+        os.environ.get("EXTRA_AUTH_TOKEN"), request.query_params.get(engine_identity.CHALLENGE_PARAM)
+    )
+    if proof:
+        body[engine_identity.PROOF_FIELD] = proof
+    return JSONResponse(body)
+
+
+def _engine_process_elevated() -> bool:
+    """True when this engine process holds an elevated (Administrator) token. Windows only."""
+    if sys.platform != "win32":
+        return False
+    try:
+        from extra.core.platform.windows.uipi import is_current_process_elevated
+
+        return bool(is_current_process_elevated())
+    except Exception:
+        return False
 
 
 _is_engine_paused: bool = False
@@ -5276,6 +5355,8 @@ async def _telemetry_endpoint(request: Any) -> Any:
             "speed_mode": speed_mode_val,
             "is_paused": bool(_is_engine_paused or getattr(_stall_breaker, "is_paused", False)),
             "last_action": _last_dispatched_action,
+            # Authenticated route (not in _PUBLIC_SSE_PATHS): the app and `extra doctor` read it here.
+            "is_elevated": _engine_process_elevated(),
         }
     )
 

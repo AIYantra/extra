@@ -245,6 +245,275 @@ class TestRelayManager(unittest.TestCase):
             self.assertFalse(saved_after["is_local_mode"])
 
 
+def _run_loop_with_rejection(status_code, body, with_code=False):
+    """Runs the relay loop once against a handshake rejected with `status_code`/`body`.
+
+    Returns (states, printed_text). The loop stops at the first 'reconnecting' state.
+    With `with_code`, the state callback takes three arguments and `states` holds
+    `(state, error, code)` tuples; otherwise it is a 2-argument callback.
+    """
+    import asyncio
+    import contextlib
+    import io
+    import tempfile
+    import threading
+    from pathlib import Path
+
+    from websockets.datastructures import Headers
+    from websockets.exceptions import InvalidStatus
+    from websockets.http11 import Response
+
+    from extra.relay import client as relay_client
+
+    stop_event = threading.Event()
+    states = []
+
+    def _on_state_two_args(state, err):
+        states.append((state, err))
+        if state == "reconnecting":
+            stop_event.set()
+
+    def _on_state_with_code(state, err, code):
+        states.append((state, err, code))
+        if state == "reconnecting":
+            stop_event.set()
+
+    _on_state = _on_state_with_code if with_code else _on_state_two_args
+
+    def _reject(*_args, **_kwargs):
+        raise InvalidStatus(Response(status_code, "Forbidden", Headers(), body))
+
+    out = io.StringIO()
+    with tempfile.TemporaryDirectory() as tmpdir:
+        fake_home = Path(tmpdir)
+        with (
+            patch.object(Path, "home", return_value=fake_home),
+            patch("websockets.connect", side_effect=_reject),
+            contextlib.redirect_stdout(out),
+        ):
+            asyncio.run(
+                relay_client._run_relay_loop_inner(
+                    token="extra_rel_test_reject_token",
+                    device_id="dev_test_reject",
+                    device_name="Test PC",
+                    reconnect_delay=0.01,
+                    on_state_change=_on_state,
+                    stop_event=stop_event,
+                    dedup_cache_path=fake_home / "dedup.json",
+                )
+            )
+    return states, out.getvalue()
+
+
+class TestRelayRejectReasons(unittest.TestCase):
+    """T-7: hub `$connect` reject bodies carry a `[code]`; the client shows a specific next step."""
+
+    CASES = [
+        (
+            401,
+            b"[auth_required] Unauthorized: Workstation link key or account token is required.",
+            "auth_required",
+        ),
+        (403, b"[invalid_key] Forbidden: Invalid or unrecognized workstation token.", "invalid_key"),
+        (
+            403,
+            b"[account_inactive] Forbidden: This Extra account is not active. Sign in at https://extra.yantraos.com/dashboard.",
+            "account_inactive",
+        ),
+        (
+            403,
+            b"[fleet_full] Forbidden: Fleet limit reached (1/1 machines paired). Unpair an unused workstation at https://extra.yantraos.com/dashboard.",
+            "fleet_full",
+        ),
+    ]
+
+    def test_each_code_prints_specific_message_and_reports_code(self):
+        from extra.relay.client import RELAY_REJECT_MESSAGES
+
+        for status_code, body, code in self.CASES:
+            with self.subTest(code=code):
+                states, printed = _run_loop_with_rejection(status_code, body)
+                reconnecting = [err for st, err in states if st == "reconnecting"]
+                self.assertEqual(len(reconnecting), 1)
+                self.assertEqual(reconnecting[0], f"{code}: {RELAY_REJECT_MESSAGES[code]}")
+                self.assertIn(RELAY_REJECT_MESSAGES[code], printed)
+                self.assertIn(f"HTTP {status_code}", printed)
+                self.assertNotIn("invalid key or fleet limit reached", printed)
+
+    def test_specific_next_steps(self):
+        from extra.relay.client import RELAY_REJECT_MESSAGES
+
+        self.assertIn("extra key", RELAY_REJECT_MESSAGES["invalid_key"])
+        self.assertIn("https://extra.yantraos.com/dashboard", RELAY_REJECT_MESSAGES["fleet_full"])
+        self.assertIn("https://extra.yantraos.com/dashboard", RELAY_REJECT_MESSAGES["account_inactive"])
+        self.assertIn("extra connect --key", RELAY_REJECT_MESSAGES["auth_required"])
+
+    def test_body_without_code_shows_raw_body(self):
+        states, printed = _run_loop_with_rejection(
+            403, b"Forbidden: Invalid or unrecognized workstation token."
+        )
+        reconnecting = [err for st, err in states if st == "reconnecting"]
+        self.assertEqual(reconnecting, ["Forbidden: Invalid or unrecognized workstation token."])
+        self.assertIn("Forbidden: Invalid or unrecognized workstation token.", printed)
+
+    def test_unknown_code_and_empty_body_fall_back(self):
+        from extra.relay.client import describe_relay_rejection
+
+        self.assertEqual(
+            describe_relay_rejection(403, b"[brand_new_code] Forbidden: something else"),
+            (None, "[brand_new_code] Forbidden: something else"),
+        )
+        self.assertEqual(describe_relay_rejection(502, b""), (None, "HTTP 502"))
+
+    def test_manager_exposes_last_error_code(self):
+        from extra.relay.client import RELAY_REJECT_MESSAGES
+
+        mgr = RelayManager()
+        self.assertIn("last_error_code", mgr.get_status())
+        self.assertIsNone(mgr.get_status()["last_error_code"])
+
+        # The relay loop passes the reason code as its own argument.
+        mgr._state_callback(
+            "reconnecting", f"fleet_full: {RELAY_REJECT_MESSAGES['fleet_full']}", "fleet_full"
+        )
+        st = mgr.get_status()
+        self.assertEqual(st["last_error_code"], "fleet_full")
+        self.assertEqual(st["last_error"], f"fleet_full: {RELAY_REJECT_MESSAGES['fleet_full']}")
+
+        # A plain connection error carries no code.
+        mgr._state_callback("reconnecting", "Forbidden: raw hub text")
+        self.assertIsNone(mgr.get_status()["last_error_code"])
+
+        # Error text that only looks like "<code>: ..." is never parsed into a code,
+        # and codes the client doesn't know are dropped.
+        mgr._state_callback("reconnecting", "invalid_key: raw hub text, not a reason code")
+        self.assertIsNone(mgr.get_status()["last_error_code"])
+        mgr._state_callback("reconnecting", "[brand_new_code] something else", "brand_new_code")
+        self.assertIsNone(mgr.get_status()["last_error_code"])
+
+        mgr._state_callback(
+            "reconnecting", f"invalid_key: {RELAY_REJECT_MESSAGES['invalid_key']}", "invalid_key"
+        )
+        self.assertEqual(mgr.get_status()["last_error_code"], "invalid_key")
+        mgr._state_callback("connected", None)
+        st = mgr.get_status()
+        self.assertIsNone(st["last_error_code"])
+        self.assertIsNone(st["last_error"])
+
+    def test_reject_code_kept_while_connecting_and_cleared_on_stop_disable_start(self):
+        """D10: the reject code survives 'connecting' retries; stopped, disabled, stop() and start() clear it."""
+        from extra.relay.client import RELAY_REJECT_MESSAGES
+
+        fleet_err = f"fleet_full: {RELAY_REJECT_MESSAGES['fleet_full']}"
+        mgr = RelayManager()
+
+        mgr._state_callback("reconnecting", fleet_err, "fleet_full")
+        mgr._state_callback("connecting", None)
+        self.assertEqual(mgr._status, "connecting")
+        st = mgr.get_status()
+        self.assertEqual(st["last_error_code"], "fleet_full")
+        self.assertEqual(st["last_error"], fleet_err)
+
+        mgr._state_callback("stopped", None)
+        st = mgr.get_status()
+        self.assertEqual(st["status"], "stopped")
+        self.assertIsNone(st["last_error_code"])
+        self.assertIsNone(st["last_error"])
+
+        mgr._state_callback("reconnecting", fleet_err, "fleet_full")
+        mgr._state_callback("disabled", None)
+        st = mgr.get_status()
+        self.assertEqual(st["status"], "disabled")
+        self.assertIsNone(st["last_error_code"])
+        self.assertIsNone(st["last_error"])
+
+        mgr._state_callback("reconnecting", fleet_err, "fleet_full")
+        self.assertTrue(mgr.stop())
+        st = mgr.get_status()
+        self.assertIsNone(st["last_error_code"])
+        self.assertIsNone(st["last_error"])
+
+        mgr._state_callback("reconnecting", fleet_err, "fleet_full")
+        with patch("threading.Thread") as mock_thread_cls:
+            mock_thread_cls.return_value = MagicMock()
+            self.assertTrue(mgr.start(token="extra_rel_d10_restart_token"))
+        self.assertEqual(mgr._status, "connecting")
+        st = mgr.get_status()
+        self.assertIsNone(st["last_error_code"])
+        self.assertIsNone(st["last_error"])
+        mgr.stop()
+
+    def test_long_ansi_body_is_bounded_and_clean(self):
+        """D9: a 10 KB reject body with terminal escapes is shown sanitized and capped."""
+        from extra.relay.client import RELAY_REJECT_TEXT_MAX_CHARS, describe_relay_rejection
+
+        unit = "\x1b[31mDenied\x1b[0m \x1b]0;spoofed title\x07line\r\nbreak\x00\x07\u202e "
+        noisy = (unit * 200).encode("utf-8")
+        self.assertGreater(len(noisy), 10_000)
+
+        code, text = describe_relay_rejection(403, noisy)
+        self.assertIsNone(code)
+        self.assertEqual(RELAY_REJECT_TEXT_MAX_CHARS, 300)
+        self.assertLessEqual(len(text), RELAY_REJECT_TEXT_MAX_CHARS)
+        self.assertTrue(text.startswith("Denied line break Denied line break"), text[:60])
+        self.assertTrue(text.endswith("..."))
+        self.assertTrue(all(ch.isprintable() for ch in text), repr(text))
+        self.assertNotIn("spoofed title", text)
+        self.assertNotIn("[31m", text)
+
+        states, printed = _run_loop_with_rejection(403, noisy)
+        reconnecting = [err for st, err in states if st == "reconnecting"]
+        self.assertEqual(reconnecting, [text])
+        for marker in ("\x1b", "\x07", "\x00", "\u202e", "spoofed title"):
+            self.assertNotIn(marker, printed)
+
+    def test_three_argument_callback_receives_reason_code(self):
+        """D9: the reason code reaches a (state, error, code) callback as its own value."""
+        from extra.relay.client import RELAY_REJECT_MESSAGES
+
+        states, _printed = _run_loop_with_rejection(
+            403, b"[fleet_full] Forbidden: Fleet limit reached (1/1 machines paired).", with_code=True
+        )
+        reconnecting = [(err, code) for st, err, code in states if st == "reconnecting"]
+        self.assertEqual(reconnecting, [(f"fleet_full: {RELAY_REJECT_MESSAGES['fleet_full']}", "fleet_full")])
+        self.assertIn("connecting", [st for st, _err, _code in states])
+        self.assertTrue(all(code is None for st, _err, code in states if st != "reconnecting"))
+
+        # A raw body that only looks like "<code>: ..." carries no code.
+        states, _printed = _run_loop_with_rejection(403, b"invalid_key: not a bracketed code", with_code=True)
+        reconnecting = [(err, code) for st, err, code in states if st == "reconnecting"]
+        self.assertEqual(reconnecting, [("invalid_key: not a bracketed code", None)])
+
+    def test_manager_worker_callback_receives_reason_code(self):
+        """D9: RelayManager's worker callback takes the code the relay loop passes."""
+        import asyncio
+        import threading
+
+        from extra.relay.client import RELAY_REJECT_MESSAGES, _adapt_state_callback
+
+        rejected = threading.Event()
+
+        async def _rejecting_loop(**kwargs):
+            # The real loop adapts on_state_change the same way before calling it.
+            emit = _adapt_state_callback(kwargs.get("on_state_change"))
+            emit("connecting", None)
+            emit("reconnecting", f"fleet_full: {RELAY_REJECT_MESSAGES['fleet_full']}", "fleet_full")
+            rejected.set()
+            stop_evt = kwargs.get("stop_event")
+            while not stop_evt.is_set():
+                await asyncio.sleep(0.02)
+
+        mgr = RelayManager()
+        with patch("extra.relay.manager.run_relay_loop", side_effect=_rejecting_loop):
+            self.assertTrue(mgr.start(token="extra_rel_d9_manager_token"))
+            self.assertTrue(rejected.wait(timeout=2.0))
+            st = mgr.get_status()
+            self.assertEqual(st["status"], "reconnecting")
+            self.assertEqual(st["last_error_code"], "fleet_full")
+            self.assertTrue(mgr.stop(timeout=2.0))
+        self.assertIsNone(mgr.get_status()["last_error_code"])
+
+
 @unittest.skipUnless(sys.platform == "win32", "Windows autostart tests require Windows")
 class TestWindowsAutostart(unittest.TestCase):
     def test_resolve_command(self):

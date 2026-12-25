@@ -120,7 +120,7 @@ def _auth_headers(token: Optional[str]) -> Dict[str, str]:
         )
     return {
         "Authorization": f"Bearer {token}",
-        "User-Agent": "extra-desktop-sync/0.4.6",
+        "User-Agent": "extra-desktop-sync/0.4.7",
     }
 
 

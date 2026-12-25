@@ -1,3 +1,81 @@
+# Extra Release Notes — v0.4.7
+**Release Date:** December 25, 2026  
+**Release Title:** Cloud Relay Reliability: Clear Reject Reasons, Live Device Status, and Safer Diagnostics  
+**Target Systems:** Windows 10/11 (x64 / ARM64), macOS 12.3+ (Apple Silicon / Intel), Linux (KDE Plasma, GNOME, wlroots, X11)
+
+---
+
+## 1. Executive Summary (v0.4.7)
+
+v0.4.7 fixes the Cloud Relay problems users reported to support@yantraos.com in December 2026. Computers that would not connect now say why. The dashboard shows whether each computer is online. The fake "devices" that filled Free accounts are gone and no longer get created. The release also adds `extra doctor --bundle` for support, so users can send diagnostics without leaking secrets. The 45 desktop MCP tools and the 10 Cloud Hub tools are unchanged.
+
+### Key Highlights
+
+1. **The hub says why a computer was rejected (`infra/lambda/handler.py`, `src/extra/relay/client.py`, `app/src/utils/relayReject.ts`):**
+   - **Reason codes:** `$connect` rejects now start with `[invalid_key]`, `[fleet_full]`, `[account_inactive]` or `[auth_required]`. The CLI and the app show a plain next step, for example "Device limit full: remove an unused computer at extra.yantraos.com/dashboard".
+   - **Rotated keys:** a ChatGPT connection set up with a relay key that was later rotated is told so (`relay_key_rotated`, with reconnect steps) instead of failing silently. The hub keeps hashes of the last 5 rotated keys.
+
+2. **No more phantom devices, and the fleet cap holds (`infra/lambda/handler.py`):**
+   - **Sign-in no longer pairs:** the desktop app stopped calling `pair-device` at sign-in, and `pair-device` without a `device_id` now writes nothing. In December this bug had created 129 placeholder devices and locked 100 Free accounts.
+   - **Self-heal:** a full fleet frees the slot of a record that never connected. Records from QR or explicit pairing are protected for 1 hour.
+   - **Concurrent connects:** two computers connecting at the same instant can no longer both get in on a 1-device plan. The emulated race test went from 36 of 100 rounds over the cap to 0 of 100. Under heavy contention the hub answers `[fleet_busy]` and the client retries.
+
+3. **Live device status on the dashboard (`extra.yantraos.com` dashboard, `/api/auth/me`):**
+   - Each computer shows **Online**, **Offline** (with "last seen") or **Never connected**, from a live API Gateway connection check. No table scans are involved.
+   - The ChatGPT connector status shows which Extra account is linked.
+
+4. **Elevated apps and remote desktop (`app/run_app.py`, `src/extra/core/platform/`):**
+   - **Elevation:** when Extra can't control an app running as Administrator, the app offers "Restart the engine as Administrator" and asks before doing it.
+   - **No desktop:** with no interactive desktop (for example a disconnected RDP session), screenshots return a clear `no_interactive_desktop` error instead of a raw BitBlt "access denied".
+
+5. **`extra doctor --bundle` and safer local trust (`src/extra/core/support_bundle.py`, `src/extra/core/engine_identity.py`):**
+   - **Support bundle:** writes a zip of diagnostics for support. Config values are allow-listed. Passwords, tokens, API keys (including AWS `AKIA…`), cookies, connection-string and URL credentials, and `--password VALUE` flags are redacted.
+   - **Engine identity check:** the CLI and the app send the local engine token only after the engine on 127.0.0.1:8000 proves its identity with a nonce challenge. A program impersonating the engine receives nothing.
+
+6. **Release and install integrity (`scripts/package_cockpit_dist.py`, `.github/workflows/*`):**
+   - **Cockpit UI zip:** byte-reproducible, with `extra-cockpit-dist.zip.sha256` published beside it. Installers verify it and fall back to the next source on a mismatch.
+   - **Hub deploys:** a `deploy-hub` CI job snapshots the live Lambda, deploys, runs a smoke check against `/api/health` (which now reports the build SHA), and rolls back automatically if that check fails.
+   - **CI:** no caches in release jobs, no git credentials left in checkouts, no template expansion inside `run:` scripts. zizmor reports 0 high and 0 medium findings.
+   - **Dependency:** `websockets>=14.0`.
+
+---
+
+## 2. Problems, Root Causes and Fixes
+
+| Problem | Root Cause | Fix |
+|---|---|---|
+| A computer stayed on "Reconnecting…" forever with no reason | The hub rejected `$connect` with a body the client ignored | Reason codes in the reject body, mapped to next steps in CLI and app |
+| Free accounts showed a device that was never set up and could not add a real one | App sign-in called `pair-device` without a device id, creating placeholder records | Sign-in no longer pairs; `pair-device` without an id writes nothing; full fleets self-heal over never-connected records |
+| Two computers sometimes both got in on a 1-device plan | Read-then-write fleet check; a just-admitted device could be "healed" away by the other connect | Admitted devices are marked; compare-and-swap with fail-closed retries |
+| Dashboard showed "connected" for computers that were off | Status came from the pairing record, not the live connection | Live connection check per device |
+| ChatGPT stopped working after a relay key rotation with no explanation | Rotated keys were deleted without a trace | Hashes of the last 5 rotated keys kept; ChatGPT gets "Relay Key Rotated" with reconnect steps |
+| Clicks did nothing in apps run as Administrator | Windows UIPI blocks input from a non-elevated process | Elevation detection plus an opt-in elevated engine restart |
+| Screenshots failed with "access denied" over RDP | No interactive desktop after the RDP session disconnects | Structured `no_interactive_desktop` error; `tscon` guidance in README |
+| Support needed logs but users could leak secrets | No redacted diagnostics command | `extra doctor --bundle` with allow-list and redaction |
+
+---
+
+## 3. Upgrade
+
+```powershell
+irm https://extra.yantraos.com/install.ps1 | iex      # Windows
+curl -sSL https://extra.yantraos.com/install.sh | bash # macOS / Linux
+extra update                                           # existing installs
+```
+
+No configuration changes are needed. Old desktop clients keep working with the new hub, and new clients work with the old hub. Both directions were tested with v0.3.9, v0.4.5 and v0.4.6.
+
+---
+
+## 4. Verification
+
+- Desktop: 795 pytest passed, 86 skipped (1 failure is a test-isolation issue that also fails on v0.4.6 and passes alone); app Vitest 30/30.
+- Hub: 91 pytest (moto DynamoDB). Site: 61 pytest, 13 unit Vitest, 31 Worker tests, 11 Playwright E2E, 37 deploy-workflow guards.
+- Emulated end-to-end (real hub code, real WebSocket, real clients v0.3.9 to v0.4.7): 44/44.
+- Wheel 0.4.7 installs cleanly; `extra doctor` reports 0 FAIL; the bundle secret scan passes.
+
+---
+
 # Extra Release Notes — v0.4.6
 
 **Release Date:** December 21, 2026  

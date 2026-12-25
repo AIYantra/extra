@@ -757,6 +757,100 @@ def restart_extra_server(wait_sec: float = 20.0) -> dict:
     return status
 
 
+ELEVATION_PROMPT_MESSAGE = (
+    "Extra is running as Administrator but its engine isn't. Restart the engine as Administrator?"
+)
+
+# The elevation helpers below read the OS from here, so tests can simulate another
+# platform without patching the process-wide sys.platform.
+_PLATFORM = sys.platform
+
+
+def decide_engine_elevation_prompt(
+    platform_name: str, app_elevated: bool, engine_elevated: Optional[bool]
+) -> dict:
+    """Decides whether to offer restarting the engine so it inherits the app's elevation.
+
+    Offers only on Windows, when this app process is elevated and the engine
+    explicitly reports it is not. Unknown engine state (None) never prompts.
+    """
+    supported = platform_name == "win32"
+    offer = bool(supported and app_elevated and engine_elevated is False)
+    return {
+        "supported": supported,
+        "app_elevated": bool(app_elevated),
+        "engine_elevated": engine_elevated,
+        "offer_restart": offer,
+        "message": ELEVATION_PROMPT_MESSAGE if offer else "",
+    }
+
+
+def _app_process_elevated() -> bool:
+    if _PLATFORM != "win32":
+        return False
+    try:
+        from extra.core.platform.windows.uipi import is_current_process_elevated
+
+        return bool(is_current_process_elevated())
+    except Exception:
+        return False
+
+
+def get_engine_elevation() -> Optional[bool]:
+    """Reads `is_elevated` from the engine's authenticated /api/telemetry route.
+
+    Sends this app's loopback token, the same credential the app gave the engine it
+    spawned (see is_extra_server_authorized). None when the engine is unreachable,
+    can't prove it holds the token (another listener or an older engine holds the port),
+    rejects the token or doesn't report the field. The token is sent only after that proof
+    (QA-111/112).
+    """
+    try:
+        from extra.core.engine_identity import verify_engine_identity
+
+        if not verify_engine_identity("http://127.0.0.1:8000", EXTRA_LOOPBACK_TOKEN, timeout=0.8):
+            return None
+        req = urllib.request.Request(
+            "http://127.0.0.1:8000/api/telemetry",
+            headers={"User-Agent": "ExtraApp", "Authorization": f"Bearer {EXTRA_LOOPBACK_TOKEN}"},
+        )
+        with urllib.request.urlopen(req, timeout=0.8) as resp:
+            data = json.loads(resp.read().decode("utf-8", errors="replace") or "{}")
+        value = data.get("is_elevated") if isinstance(data, dict) else None
+        return value if isinstance(value, bool) else None
+    except Exception:
+        return None
+
+
+def get_engine_elevation_status() -> dict:
+    return decide_engine_elevation_prompt(_PLATFORM, _app_process_elevated(), get_engine_elevation())
+
+
+def restart_engine_elevated(wait_sec: float = 20.0) -> dict:
+    """Restarts the engine from this (elevated) app so the new engine inherits its token.
+
+    Only called after the user confirms the prompt. Refuses when the app itself
+    isn't elevated, because the restart could not raise the engine's level.
+    """
+    if not (_PLATFORM == "win32" and _app_process_elevated()):
+        return {
+            "restarted": False,
+            "engine_elevated": get_engine_elevation(),
+            "message": "Extra isn't running as Administrator, so the engine can't be restarted elevated.",
+        }
+    status = restart_extra_server(wait_sec=wait_sec)
+    engine_elevated = get_engine_elevation()
+    status["engine_elevated"] = engine_elevated
+    if engine_elevated is True:
+        status["message"] = "Engine restarted as Administrator."
+    elif status.get("state") == "online":
+        status["message"] = (
+            "The engine restarted but still isn't elevated. Another Extra engine may be holding "
+            "port 8000: close it (for example a terminal running `extra`) and try again."
+        )
+    return status
+
+
 # =========================================================================
 # REAL DATA READERS (100% REAL FROM C:\Users\AdLoa\.extra)
 # =========================================================================
@@ -3256,6 +3350,8 @@ class SPAHandler(SimpleHTTPRequestHandler):
             return self._send_json(get_connectors_info())
         elif clean_path in ("/api/extra/engine/status", "/api/engine/status"):
             return self._send_json(get_engine_status())
+        elif clean_path in ("/api/extra/engine/elevation", "/api/engine/elevation"):
+            return self._send_json(get_engine_elevation_status())
         elif clean_path in ("/api/extra/credentials", "/api/credentials"):
             if not self._is_authorized_client():
                 return self._send_json(
@@ -3924,6 +4020,10 @@ class SPAHandler(SimpleHTTPRequestHandler):
             if not self._is_authorized_client():
                 return self._send_json({"error": "Unauthorized"}, 401)
             return self._send_json(restart_extra_server())
+        if clean_path in ("/api/extra/engine/restart-elevated", "/api/engine/restart-elevated"):
+            if not self._is_authorized_client():
+                return self._send_json({"error": "Unauthorized"}, 401)
+            return self._send_json(restart_engine_elevated())
 
         if clean_path in ("/api/extra/workflows", "/api/workflows"):
             if not self._is_authorized_client():
