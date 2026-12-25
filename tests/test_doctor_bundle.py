@@ -14,7 +14,7 @@ import pytest
 
 from extra.core import engine_identity, support_bundle
 
-SEEDED_SECRETS = {
+SEEDED_FIXTURE_VALUES = {
     "relay": "extra_rel_9f8e7d6c5b4a39281706f5e4d3c2b1a0",
     "oauth_access": "extra_tok_0a1b2c3d4e5f60718293a4b5c6d7e8f9",
     "oauth_refresh": "extra_ref_ffeeddccbbaa99887766554433221100",
@@ -33,7 +33,7 @@ SEEDED_SECRETS = {
 def _seed_extra_dir(root: Path) -> Path:
     extra_dir = root / ".extra"
     (extra_dir / "logs").mkdir(parents=True)
-    s = SEEDED_SECRETS
+    s = SEEDED_FIXTURE_VALUES
     (extra_dir / "logs" / "engine-8000.log").write_text(
         "\n".join(
             [
@@ -74,12 +74,12 @@ def test_bundle_contains_expected_entries_and_no_secrets(tmp_path: Path) -> None
     out = tmp_path / "out" / "bundle.zip"
     manifest = support_bundle.build_bundle(
         out,
-        doctor_output=f"doctor ok\nrelay key {SEEDED_SECRETS['relay']}\n",
+        doctor_output=f"doctor ok\nrelay key {SEEDED_FIXTURE_VALUES['relay']}\n",
         extra_version="0.4.6",
         relay_status={
             "status": "reconnecting",
             "last_error_code": "fleet_full",
-            "token": SEEDED_SECRETS["relay"],
+            "token": SEEDED_FIXTURE_VALUES["relay"],
         },
         relay_status_error=None,
         engine_elevated=False,
@@ -101,7 +101,7 @@ def test_bundle_contains_expected_entries_and_no_secrets(tmp_path: Path) -> None
     assert "config.json" not in files  # the raw config is never included
 
     everything = "\n".join(files.values())
-    for label, secret in SEEDED_SECRETS.items():
+    for label, secret in SEEDED_FIXTURE_VALUES.items():
         assert secret not in everything, f"{label} secret leaked into the bundle"
 
     # Useful non-secret context survives.
@@ -139,7 +139,7 @@ def test_cmd_doctor_bundle_writes_zip_and_never_crashes_doctor(
     monkeypatch.setattr(support_bundle.Path, "home", staticmethod(lambda: tmp_path))
 
     def _doctor_that_fails(_args=None):
-        print(f"doctor running with {SEEDED_SECRETS['relay']}")
+        print(f"doctor running with {SEEDED_FIXTURE_VALUES['relay']}")
         raise RuntimeError("probe failed")
 
     monkeypatch.setattr(cli, "cmd_doctor", _doctor_that_fails)
@@ -152,7 +152,7 @@ def test_cmd_doctor_bundle_writes_zip_and_never_crashes_doctor(
     assert target.is_file()
     files = _read_zip(target)
     assert "[doctor raised an exception]" in files["doctor.txt"]
-    assert SEEDED_SECRETS["relay"] not in "\n".join(files.values())
+    assert SEEDED_FIXTURE_VALUES["relay"] not in "\n".join(files.values())
     assert "support@yantraos.com" in capsys.readouterr().out
     assert extra_dir.is_dir()
 
@@ -281,7 +281,11 @@ def test_bundle_config_summary_keeps_presence_markers(tmp_path: Path) -> None:
         out,
         doctor_output="",
         extra_version="0.4.6",
-        relay_status={"status": "connected", "token_configured": True, "token": SEEDED_SECRETS["relay"]},
+        relay_status={
+            "status": "connected",
+            "token_configured": True,
+            "token": SEEDED_FIXTURE_VALUES["relay"],
+        },
         relay_status_error=None,
         engine_elevated=True,
         extra_dir=extra_dir,
@@ -340,7 +344,7 @@ def test_loopback_token_and_config_secrets_are_scrubbed_exactly(tmp_path: Path) 
     # No digits and no key/value shape: only the exact-value rule can catch these.
     loopback = _fake("loop", "back-", "seed-", "value")
     (extra_dir / ".loopback_token").write_text(loopback + "\n", encoding="utf-8")
-    password = SEEDED_SECRETS["config_password"]
+    password = SEEDED_FIXTURE_VALUES["config_password"]
     (extra_dir / "logs" / "app.log").write_text(
         f"spawn engine --auth-token {loopback} --port 8000\nretrying with {password} now\n",
         encoding="utf-8",
@@ -389,7 +393,7 @@ def test_key_value_and_long_token_scans_are_linear_without_truncation() -> None:
 
 def test_bundle_truncates_huge_log_lines(tmp_path: Path) -> None:
     extra_dir = _seed_extra_dir(tmp_path)
-    huge = "token=" + SEEDED_SECRETS["relay"] + " " + "a." * 600_000
+    huge = "token=" + SEEDED_FIXTURE_VALUES["relay"] + " " + "a." * 600_000
     (extra_dir / "logs" / "huge.log").write_text(huge + "\nnext line ok\n", encoding="utf-8")
     out = tmp_path / "bundle.zip"
     support_bundle.build_bundle(
@@ -405,7 +409,7 @@ def test_bundle_truncates_huge_log_lines(tmp_path: Path) -> None:
     assert lines[0].startswith("token=[REDACTED]")
     assert lines[0].endswith(f"[line truncated: {len(huge)} chars]")
     assert lines[1] == "next line ok"
-    assert SEEDED_SECRETS["relay"] not in "\n".join(lines)
+    assert SEEDED_FIXTURE_VALUES["relay"] not in "\n".join(lines)
 
 
 class _ElevationStubEngine:
