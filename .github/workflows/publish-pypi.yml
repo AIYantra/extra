@@ -23,17 +23,22 @@ jobs:
     steps:
       - name: Checkout Source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up uv
         uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
         with:
-          enable-cache: true
+          enable-cache: false
           python-version: "3.12"
 
       - name: Verify Manifest & Tag Version Parity
+        env:
+          GH_REF: ${{ github.ref }}
+          GH_REF_NAME: ${{ github.ref_name }}
         run: |
-          if [[ "${{ github.ref }}" == refs/tags/v* ]]; then
-            uv run --no-sync python scripts/verify_manifests.py --tag "${{ github.ref_name }}"
+          if [[ "$GH_REF" == refs/tags/v* ]]; then
+            uv run --no-sync python scripts/verify_manifests.py --tag "$GH_REF_NAME"
           else
             uv run --no-sync python scripts/verify_manifests.py
           fi
@@ -72,11 +77,13 @@ jobs:
     steps:
       - name: Checkout Source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up uv
         uses: astral-sh/setup-uv@2a39bcff78b189a5800d31cfcf0205c7a3e8381e # v10.4.1
         with:
-          enable-cache: true
+          enable-cache: false
           python-version: ${{ matrix.python-version }}
 
       - name: Download Build Artifacts
@@ -131,10 +138,13 @@ jobs:
     steps:
       - name: Checkout Source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up Node.js (includes npm 11.x for OIDC Trusted Publishing)
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
+          package-manager-cache: false
           node-version: "24"
           registry-url: "https://registry.npmjs.org"
 
@@ -161,6 +171,8 @@ jobs:
     steps:
       - name: Checkout Source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Wait for PyPI Package Index
         run: |
@@ -210,6 +222,8 @@ jobs:
     steps:
       - name: Checkout Source
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Download Build Artifacts
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -220,6 +234,7 @@ jobs:
       - name: Set up Node.js (Desktop Cockpit Asset Bundle)
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
+          package-manager-cache: false
           node-version: "22"
 
       - name: Build & Package Cockpit Frontend Archive
