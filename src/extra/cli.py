@@ -23,7 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 try:
     from extra import __version__
 except Exception:
-    __version__ = "0.4.6"
+    __version__ = "0.4.7"
 
 from extra.core.capture import capture_screen
 from extra.core.focus import (
@@ -1804,6 +1804,34 @@ def sync_ai_rules_and_skills(repo_dir: Path) -> bool:
     return True
 
 
+def _cockpit_zip_matches_published_sha256(zip_url: str, zip_path: Path) -> bool:
+    """Check a downloaded cockpit zip against the `<zip_url>.sha256` file published beside it.
+
+    Returns False on a mismatch or an unreadable checksum file, so the caller tries the next source.
+    A source that publishes no checksum file (HTTP 404, older releases) is accepted as before.
+    """
+    import hashlib
+    import urllib.error
+    import urllib.request
+
+    try:
+        req = urllib.request.Request(zip_url + ".sha256", headers={"User-Agent": f"Extra-CLI/{__version__}"})
+        with urllib.request.urlopen(req, timeout=10.0) as resp:
+            text = resp.read(4096).decode("utf-8", "replace")
+    except urllib.error.HTTPError as http_err:
+        return http_err.code == 404
+    except Exception:
+        return False
+    expected = (text.split() or [""])[0].strip().lower()
+    if len(expected) != 64 or any(c not in "0123456789abcdef" for c in expected):
+        return False
+    actual = hashlib.sha256(zip_path.read_bytes()).hexdigest()
+    if actual != expected:
+        print(f"  [WARN] Cockpit archive from {zip_url} failed its SHA-256 check; trying the next source.")
+        return False
+    return True
+
+
 def ensure_cockpit_dist(repo_dir: Path, force_refresh: bool = False) -> bool:
     """Ensure the built Desktop Companion frontend exists at <repo_dir>/app/dist/index.html."""
     import tempfile
@@ -1838,6 +1866,9 @@ def ensure_cockpit_dist(repo_dir: Path, force_refresh: bool = False) -> bool:
                     if getattr(resp, "status", 200) != 200:
                         continue
                     zip_path.write_bytes(resp.read())
+
+                if not _cockpit_zip_matches_published_sha256(url, zip_path):
+                    continue
 
                 with zipfile.ZipFile(zip_path, "r") as zf:
                     for member in zf.infolist():

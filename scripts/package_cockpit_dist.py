@@ -7,11 +7,23 @@ dist/extra-cockpit-dist.zip for GitHub Releases and extra.yantraos.com/download/
 from __future__ import annotations
 
 import argparse
+import hashlib
 import shutil
 import subprocess
 import sys
 import zipfile
 from pathlib import Path
+
+ZIP_FIXED_DATE_TIME = (1980, 1, 1, 0, 0, 0)
+
+
+def write_sha256_sidecar(archive_path: Path) -> Path:
+    """Write `<archive>.sha256` in sha256sum format ("<hex>  <name>") and return its path."""
+    digest = hashlib.sha256(archive_path.read_bytes()).hexdigest()
+    sha_path = archive_path.with_name(archive_path.name + ".sha256")
+    sha_path.write_text(f"{digest}  {archive_path.name}\n", encoding="utf-8", newline="\n")
+    print(f"[OK] SHA-256 {digest} -> {sha_path}")
+    return sha_path
 
 
 def package_cockpit_dist(
@@ -39,11 +51,22 @@ def package_cockpit_dist(
     out_dir.mkdir(parents=True, exist_ok=True)
     archive_path = out_dir / "extra-cockpit-dist.zip"
 
-    files = sorted(p for p in cockpit_dist.rglob("*") if p.is_file())
+    files = sorted(
+        (p for p in cockpit_dist.rglob("*") if p.is_file()),
+        key=lambda p: p.relative_to(cockpit_dist).as_posix(),
+    )
+    # Reproducible archive: same inputs give the same bytes on any machine (QA-012), so the copy
+    # on the website and the GitHub release asset can be compared by SHA-256.
     with zipfile.ZipFile(archive_path, "w", compression=zipfile.ZIP_DEFLATED) as zf:
         for file_path in files:
-            arcname = file_path.relative_to(cockpit_dist).as_posix()
-            zf.write(file_path, arcname)
+            info = zipfile.ZipInfo(
+                file_path.relative_to(cockpit_dist).as_posix(), date_time=ZIP_FIXED_DATE_TIME
+            )
+            info.compress_type = zipfile.ZIP_DEFLATED
+            info.create_system = 3
+            info.external_attr = 0o100644 << 16
+            zf.writestr(info, file_path.read_bytes(), compresslevel=9)
+    sha_path = write_sha256_sidecar(archive_path)
 
     print(
         f"[OK] Packaged {len(files)} cockpit assets -> {archive_path} ({archive_path.stat().st_size:,} bytes)"
@@ -55,7 +78,8 @@ def package_cockpit_dist(
             web_download_dir.mkdir(parents=True, exist_ok=True)
             web_dest = web_download_dir / "extra-cockpit-dist.zip"
             shutil.copy2(archive_path, web_dest)
-            print(f"[OK] Synced to website distribution: {web_dest}")
+            shutil.copy2(sha_path, web_download_dir / sha_path.name)
+            print(f"[OK] Synced to website distribution: {web_dest} (+ {sha_path.name})")
 
     return archive_path
 
