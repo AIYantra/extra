@@ -37,15 +37,30 @@ _PRESENCE_MARKERS = frozenset({SET_MARKER, UNSET_MARKER})
 _SECRET_KEY_SUBSTRING_RE = re.compile(
     r"token|key|secret|password|passwd|passphrase|passcode|passkey|credential|cookie|session_id"
     r"|authorization|license|licence|signature|bearer|jwt"
+    r"|pwd|cred|dsn|connection_?string|conn_?str"
 )
 # Short secret words count only as a whole word, so "ping", "author" or "footprint" don't match.
-_SECRET_KEY_WORD_RE = re.compile(r"(?:^|[^a-z0-9])(?:auth|otp|totp|hotp|pin)s?(?:$|[^a-z0-9])")
+_SECRET_KEY_WORD_RE = re.compile(r"(?:^|[^a-z0-9])(?:auth|otp|totp|hotp|pin|pass|sid)s?(?:$|[^a-z0-9])")
 # Keys whose numeric values are themselves secret (PINs, one-time codes).
 _NUMERIC_SECRET_KEY_RE = re.compile(r"passcode|(?:^|[^a-z0-9])(?:otp|totp|hotp|pin)s?(?:$|[^a-z0-9])")
 _CAMEL_BOUNDARY_RE = re.compile(r"(?<=[a-z0-9])(?=[A-Z])|(?<=[A-Z])(?=[A-Z][a-z])")
 
 # Token formats removed wherever they appear (applied before the key/value pass).
 _TOKEN_RULES: List[tuple] = [
+    # Credentials inside any scheme://user:pass@host URL (host may have no dot). The whole password
+    # span is replaced here, before email masking could keep its first character.
+    (re.compile(r"(\b[A-Za-z][A-Za-z0-9+.\-]*://[^\s/@:]*:)[^\s/]+(?=@)"), r"\1" + REDACTED),
+    # Command-line flags: --password VALUE, --token=VALUE, -p style long flags for common secret names.
+    (
+        re.compile(
+            r"(?i)(?<![\w])(--?(?:password|passwd|pass|pwd|passphrase|token|auth-?token|access-?token"
+            r"|api-?key|secret|client-?secret|credentials?|creds)(?:=|[ \t]+))"
+            r"(?![ \t]*-)(\"[^\"]*\"|'[^']*'|[^\s\"']+)"
+        ),
+        r"\1" + REDACTED,
+    ),
+    # AWS access key ids (long-term AKIA and temporary ASIA).
+    (re.compile(r"\b(?:AKIA|ASIA)[0-9A-Z]{16}\b"), REDACTED),
     (re.compile(r"(?i)\b(bearer)\s+[A-Za-z0-9._~+/=\-]{8,}"), r"\1 " + REDACTED),
     # Extra relay / auth / refresh / user tokens and engine API keys: keep the prefix only.
     (re.compile(r"\b(extra_(?:rel|tok|ref|usr)_)[A-Za-z0-9_\-]+"), r"\1" + REDACTED),
@@ -65,6 +80,7 @@ _JSON_SCALAR_END_RE = re.compile(r"[,}\]\s]")
 _URL_QUERY_VALUE_END_RE = re.compile(r"[&#\s]")
 # JSON and Python-repr literals: never secret material, kept for context.
 _SCALAR_LITERALS = frozenset({"true", "false", "null", "True", "False", "None"})
+_LEADING_LITERAL_RE = re.compile(r"(?:true|false|null|True|False|None)(?=[\s,;)\]}]|$)")
 # Characters str.splitlines() treats as line boundaries.
 _LINE_BREAK_CHARS = "\r\n\v\f\x1c\x1d\x1e\x85\u2028\u2029"
 
@@ -115,6 +131,13 @@ def _redact_assignments(line: str) -> str:
             end = end_match.start() if end_match else len(line)
             out.append(REDACTED)
             pos = end
+            continue
+        literal = _LEADING_LITERAL_RE.match(line, value_start)
+        if literal:
+            # Status text such as "token_configured=True connected=True": a boolean is not a secret,
+            # so keep it and carry on scanning the rest of the line.
+            out.append(literal.group(0))
+            pos = literal.end()
             continue
         # Free text such as "password: my secret phrase" or "Cookie: a=1; b=2": redact to the end of line.
         out.append(REDACTED)
