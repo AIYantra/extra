@@ -239,6 +239,9 @@ def test_workflow_dir_and_load_reject_path_traversal(tmp_path: Path) -> None:
             load_workflow_definition(unsafe, skills_dir=skills_root)
 
 
+@pytest.mark.skipif(
+    sys.platform != "linux", reason="Linux path-containment semantics (POSIX paths, approved bin dirs)"
+)
 def test_linux_direct_executable_path_containment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Linux direct path resolution must reject traversal and unapproved directories."""
     from extra.core.platform.linux import shell as linux_shell
