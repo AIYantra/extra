@@ -82,11 +82,28 @@ def list_windows(visible_only: bool = True) -> List[WindowInfo]:
     return results
 
 
+def _pump_runloop(seconds: float = 0.005) -> None:
+    """Lets CoreFoundation process pending events so NSWorkspace reports the current frontmost app.
+
+    Headless callers (MCP stdio servers) have no running run loop, so the cached value can go stale.
+    """
+    try:
+        from CoreFoundation import CFRunLoopRunInMode, kCFRunLoopDefaultMode
+
+        CFRunLoopRunInMode(kCFRunLoopDefaultMode, seconds, False)
+    except Exception:
+        pass
+
+
 def get_foreground_window() -> Optional[WindowInfo]:
-    """Returns the frontmost application window on macOS."""
+    """Returns the frontmost application window on macOS.
+
+    NSWorkspace's frontmost app can be stale without a run loop, so it is cross-checked
+    against the WindowServer z-order (the top normal window is the ground truth).
+    """
     if NSWorkspace is None:
         return None
-
+    _pump_runloop()
     try:
         active_app = NSWorkspace.sharedWorkspace().frontmostApplication()
         if not active_app:
@@ -94,12 +111,13 @@ def get_foreground_window() -> Optional[WindowInfo]:
         pid = int(active_app.processIdentifier())
     except Exception:
         return None
-
     windows = list_windows(visible_only=True)
+    if windows and windows[0].process_id != pid and windows[0].process_id > 0:
+        # NSWorkspace is stale; trust WindowServer.
+        return windows[0]
     for win in windows:
         if win.process_id == pid:
             return win
-
     # If no window on layer 0 is visible yet, return basic window info
     app_name = str(active_app.localizedName() or "Unknown")
     return WindowInfo(
@@ -209,17 +227,25 @@ def force_activate_window(hwnd: int) -> bool:
     if success and _is_front():
         return True
 
-    # 4. Fallback: AppleScript tell application to activate
-    if win.process_name:
+    # 4. Fallback: AppleScript activation, preferring the bundle identifier (unambiguous) over the name.
+    script = ""
+    try:
+        app = (
+            NSRunningApplication.runningApplicationWithProcessIdentifier_(win.process_id)
+            if NSRunningApplication
+            else None
+        )
+        bundle_id = str(app.bundleIdentifier() or "").strip() if app else ""
+    except Exception:
+        bundle_id = ""
+    if bundle_id:
+        script = f'tell application id "{bundle_id}" to activate'
+    elif win.process_name:
+        safe_name = win.process_name.replace("\\", "\\\\").replace('"', '\\"')
+        script = f'tell application "{safe_name}" to activate'
+    if script:
         try:
-            safe_name = win.process_name.replace("\\", "\\\\").replace('"', '\\"')
-            script = f'tell application "{safe_name}" to activate'
-            subprocess.run(
-                ["osascript", "-e", script],
-                capture_output=True,
-                text=True,
-                timeout=1.5,
-            )
+            subprocess.run(["osascript", "-e", script], capture_output=True, text=True, timeout=1.5)
         except Exception:
             pass
     return _is_front()

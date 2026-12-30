@@ -305,12 +305,13 @@ class IndicatorController(AbstractIndicatorController):
             self._overlay_initialized = True
             self.overlay.setup()
 
-    def task_start(self, task_name: str = "", monitor_index: int = 0) -> None:
+    def task_start(self, task_name: str = "", monitor_index: int = 0, play_chime: bool = True) -> None:
         if not self.enabled:
             return
         self._ensure_overlay()
         self.overlay.show_active()
-        self.audio.play("start")
+        if play_chime:
+            self.audio.play("start")
 
     def task_action(self, action_type: str = "move", x: int = 0, y: int = 0, monitor_index: int = 0) -> None:
         pass
@@ -333,7 +334,7 @@ class IndicatorController(AbstractIndicatorController):
     def task_indicate_status(self, status: str, message: str = "", play_sound: bool = False) -> None:
         clean = status.lower().strip()
         if clean in ("active", "running"):
-            self.task_start(task_name=message)
+            self.task_start(task_name=message, play_chime=play_sound)
         elif clean in ("complete", "done", "success"):
             self.task_complete(summary=message, success=True, play_chime=play_sound)
         elif clean in ("error", "failed"):

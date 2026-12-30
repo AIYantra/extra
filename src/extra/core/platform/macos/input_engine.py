@@ -138,6 +138,9 @@ MAC_KEY_MAP: Dict[str, int] = {
 # so one code point per key-down/key-up pair is the only portable choice.
 MAX_UNICODE_CHUNK = 1
 
+# Characters typed as real keys: kVK_Return, kVK_Return (CR), kVK_Tab.
+_SPECIAL_KEYCODES = {"\n": 36, "\r": 36, "\t": 48}
+
 # Key-name aliases that mean "the platform command key" on macOS.
 _MODIFIER_ALIASES = {"win": "cmd", "windows": "cmd", "meta": "cmd", "super": "cmd"}
 
@@ -196,14 +199,22 @@ def instant_type(text: str, press_enter: bool = False) -> None:
         return
 
     # One code point per event; length is passed in UTF-16 code units so that
-    # non-BMP characters (emoji) are not truncated or over-read.
+    # non-BMP characters (emoji) are not truncated or over-read. Newline and tab are sent
+    # as real Return/Tab keys (a Unicode "\n" is ignored by many AppKit text views), and
+    # flags are cleared so a held or stuck modifier cannot turn typed text into shortcuts.
     if text:
         for i in range(0, len(text), MAX_UNICODE_CHUNK):
             chunk = text[i : i + MAX_UNICODE_CHUNK]
+            special = _SPECIAL_KEYCODES.get(chunk)
             units = utf16_length(chunk)
             for key_down in (True, False):
-                event = CG.CGEventCreateKeyboardEvent(None, 0, key_down)
-                CG.CGEventKeyboardSetUnicodeString(event, units, chunk)
+                if special is not None:
+                    event = CG.CGEventCreateKeyboardEvent(None, special, key_down)
+                    CG.CGEventSetFlags(event, 0)
+                else:
+                    event = CG.CGEventCreateKeyboardEvent(None, 0, key_down)
+                    CG.CGEventSetFlags(event, 0)
+                    CG.CGEventKeyboardSetUnicodeString(event, units, chunk)
                 CG.CGEventPost(CG.kCGHIDEventTap, event)
     if press_enter:
         # Keycode 36 = kVK_Return
