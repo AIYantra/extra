@@ -26,6 +26,7 @@ logger = logging.getLogger("extra.relay")
 DEFAULT_RELAY_URL = "wss://rf4v1b6vul.execute-api.ap-south-1.amazonaws.com/prod"
 ACTION_DEDUP_TTL_SEC = 86400.0
 WS_KEEPALIVE_INTERVAL_SEC = 45.0
+WS_PING_TIMEOUT_SEC = 30.0
 STATUS_HEARTBEAT_INTERVAL_SEC = 180.0
 RELAY_SCREENSHOT_MAX_EDGE = 1920
 RELAY_SCREENSHOT_JPEG_QUALITY = 70
@@ -990,7 +991,13 @@ async def _run_relay_loop_inner(
                 except Exception:
                     pass
 
-            async with websockets.connect(encoded_url) as ws:
+            # One keepalive owner: the websockets library pings and closes the socket on a missed pong,
+            # which surfaces as ConnectionClosed and triggers the reconnect path below.
+            async with websockets.connect(
+                encoded_url,
+                ping_interval=WS_KEEPALIVE_INTERVAL_SEC,
+                ping_timeout=WS_PING_TIMEOUT_SEC,
+            ) as ws:
                 active_ws["ws"] = ws
                 ws_loop = asyncio.get_running_loop()
 
@@ -1034,14 +1041,6 @@ async def _run_relay_loop_inner(
                 last_status_ping_time = last_ping_time
                 while not (stop_event and stop_event.is_set()):
                     now = time.time()
-                    if now - last_ping_time >= WS_KEEPALIVE_INTERVAL_SEC:
-                        try:
-                            pong_waiter = await ws.ping()
-                            await asyncio.wait_for(pong_waiter, timeout=8.0)
-                            last_ping_time = now
-                        except Exception:
-                            logger.warning("Heartbeat ping timed out, reconnecting...")
-                            break
                     if now - last_status_ping_time >= STATUS_HEARTBEAT_INTERVAL_SEC:
                         try:
                             await ws.send(json.dumps({"action": "ping", "device_id": device_id}))

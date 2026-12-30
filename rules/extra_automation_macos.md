@@ -1,4 +1,5 @@
 ---
+name: extra-automation
 trigger: always_on
 description: Mandatory high-speed macOS desktop automation protocol whenever using Extra MCP tools (extra_*) or executing computer use on macOS.
 ---

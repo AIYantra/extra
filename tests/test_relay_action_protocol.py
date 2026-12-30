@@ -64,7 +64,7 @@ def test_a08_desktop_duplicate_frames_delayed_ack_reconnect_and_restart(tmp_path
         async def fast_wait_for(awaitable, timeout=2.0):
             return await orig_wait_for(awaitable, timeout=0.05)
 
-        def fake_connect(url):
+        def fake_connect(url, **kwargs):
             return ws1
 
         # Stop shortly after first result is sent
@@ -119,7 +119,9 @@ def test_a08_desktop_duplicate_frames_delayed_ack_reconnect_and_restart(tmp_path
                 await asyncio.sleep(0.01)
             stop_evt2.set()
 
-        fake_ws_mod = SimpleNamespace(connect=lambda url: ws2, ConnectionClosed=ConnectionResetError)
+        fake_ws_mod = SimpleNamespace(
+            connect=lambda url, **kwargs: ws2, ConnectionClosed=ConnectionResetError
+        )
         with (
             patch.object(Path, "home", return_value=tmp_path),
             patch.dict(sys.modules, {"websockets": fake_ws_mod}),
@@ -199,7 +201,7 @@ def test_a08_desktop_cancellation_before_and_during_execution(tmp_path: Path) ->
             )
         )
 
-        fake_ws_mod = SimpleNamespace(connect=lambda url: ws, ConnectionClosed=ConnectionResetError)
+        fake_ws_mod = SimpleNamespace(connect=lambda url, **kwargs: ws, ConnectionClosed=ConnectionResetError)
         with (
             patch.object(Path, "home", return_value=tmp_path),
             patch.dict(sys.modules, {"websockets": fake_ws_mod}),

@@ -143,6 +143,16 @@ class TestLicenseVerificationAndWatchdog(unittest.TestCase):
         self.assertGreaterEqual(STATUS_HEARTBEAT_INTERVAL_SEC, 180.0)
         self.assertGreater(STATUS_HEARTBEAT_INTERVAL_SEC, WS_KEEPALIVE_INTERVAL_SEC)
 
+    def test_single_keepalive_owner_is_the_websockets_library(self):
+        import inspect
+
+        from extra.relay import client
+
+        src = inspect.getsource(client)
+        self.assertIn("ping_interval=WS_KEEPALIVE_INTERVAL_SEC", src)
+        self.assertNotIn("await ws.ping()", src)
+        self.assertLess(client.WS_PING_TIMEOUT_SEC, client.WS_KEEPALIVE_INTERVAL_SEC)
+
 
 if __name__ == "__main__":
     unittest.main()

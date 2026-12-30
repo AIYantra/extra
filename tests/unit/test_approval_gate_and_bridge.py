@@ -616,7 +616,7 @@ def test_relay_ws_loop_bridge_frames_dedup_and_30kb_cap(monkeypatch, tmp_path: P
             fut.set_result(None)
             return fut
 
-    fake_ws_mod = SimpleNamespace(ConnectionClosed=RuntimeError, connect=lambda url: _FakeWs())
+    fake_ws_mod = SimpleNamespace(ConnectionClosed=RuntimeError, connect=lambda url, **kwargs: _FakeWs())
     monkeypatch.setitem(__import__("sys").modules, "websockets", fake_ws_mod)
 
     asyncio.run(
@@ -803,7 +803,7 @@ def test_w4_batch_delete_denial_and_execute_dedup_vs_in_flight(monkeypatch, tmp_
         monkeypatch.setitem(
             __import__("sys").modules,
             "websockets",
-            SimpleNamespace(ConnectionClosed=RuntimeError, connect=lambda url: _SeqWs()),
+            SimpleNamespace(ConnectionClosed=RuntimeError, connect=lambda url, **kwargs: _SeqWs()),
         )
         await relay_client._run_relay_loop_inner(
             hub_url="wss://example.invalid",
@@ -882,7 +882,7 @@ def test_w4_batch_delete_denial_and_execute_dedup_vs_in_flight(monkeypatch, tmp_
         monkeypatch.setitem(
             __import__("sys").modules,
             "websockets",
-            SimpleNamespace(ConnectionClosed=RuntimeError, connect=lambda url: _InFlightWs()),
+            SimpleNamespace(ConnectionClosed=RuntimeError, connect=lambda url, **kwargs: _InFlightWs()),
         )
         await relay_client._run_relay_loop_inner(
             hub_url="wss://example.invalid",

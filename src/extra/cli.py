@@ -1703,7 +1703,9 @@ def sync_ai_rules_and_skills(repo_dir: Path) -> bool:
     # 2. Always-On Protocol: ~/.gemini/GEMINI.md
     gemini_md = user_home / ".gemini" / "GEMINI.md"
     gemini_md.parent.mkdir(parents=True, exist_ok=True)
-    gemini_md.write_text(rule_content, encoding="utf-8")
+    from extra.core.rule_block import upsert_file
+
+    upsert_file(gemini_md, rule_content)
     print(f"  [OK] Synchronized always-on protocol in {gemini_md}")
 
     # 3. Antigravity MCP Instructions & Tool Schemas
