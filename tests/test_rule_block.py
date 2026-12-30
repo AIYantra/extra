@@ -30,6 +30,32 @@ class RuleBlock(unittest.TestCase):
         self.assertNotIn("trigger: always_on", out)
         self.assertEqual(rb.remove_block(legacy), "# Mine\nhello\n")
 
+    def test_legacy_migration_keeps_user_sections_after_extra(self):
+        legacy = "# Mine\nhello\n\n" + RULE + "\n## My Notes\nstay\n"
+        out = rb.upsert_block(legacy, RULE)
+        self.assertIn("## My Notes\nstay", out)
+        self.assertEqual(out.count("## Extra Protocol"), 1)
+        removed = rb.remove_block(legacy)
+        self.assertIn("## My Notes\nstay", removed)
+        self.assertNotIn("Extra Protocol", removed)
+
+    def test_no_block_means_no_change_even_without_trailing_newline(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "GEMINI.md"
+            p.write_text("keep me", encoding="utf-8")
+            self.assertFalse(rb.remove_from_file(p))
+            self.assertEqual(p.read_text(encoding="utf-8"), "keep me")
+            ws = Path(d) / "ws.md"
+            ws.write_text("\n\n", encoding="utf-8")
+            self.assertFalse(rb.remove_from_file(ws))
+            self.assertTrue(ws.exists())
+
+    def test_atomic_write_leaves_no_temp_files(self):
+        with tempfile.TemporaryDirectory() as d:
+            p = Path(d) / "GEMINI.md"
+            rb.upsert_file(p, RULE)
+            self.assertEqual([f.name for f in Path(d).iterdir()], ["GEMINI.md"])
+
     def test_file_deleted_when_only_extra_content(self):
         with tempfile.TemporaryDirectory() as d:
             p = Path(d) / "GEMINI.md"

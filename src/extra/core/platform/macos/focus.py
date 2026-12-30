@@ -7,6 +7,7 @@ forces foreground activation using NSRunningApplication, AXUIElement, and AppleS
 from __future__ import annotations
 
 import os
+import re
 import subprocess
 import time
 from typing import Any, Dict, List, Optional, Tuple, Union
@@ -112,8 +113,10 @@ def get_foreground_window() -> Optional[WindowInfo]:
     except Exception:
         return None
     windows = list_windows(visible_only=True)
-    if windows and windows[0].process_id != pid and windows[0].process_id > 0:
-        # NSWorkspace is stale; trust WindowServer.
+    owns_window = any(w.process_id == pid for w in windows)
+    if owns_window and windows[0].process_id != pid and windows[0].process_id > 0:
+        # The reported app has windows but another app's window is on top: NSWorkspace is stale.
+        # (An app with no windows, e.g. Finder showing only the desktop, is never overridden.)
         return windows[0]
     for win in windows:
         if win.process_id == pid:
@@ -204,11 +207,11 @@ def force_activate_window(hwnd: int) -> bool:
             app_elem = AX.AXUIElementCreateApplication(win.process_id)
             err, windows = AX.AXUIElementCopyAttributeValue(app_elem, "AXWindows", None)
             if err == 0 and windows:
-                for w in windows:
+                w = _match_ax_window(windows, win)
+                if w is not None:
                     AX.AXUIElementPerformAction(w, "AXRaise")
                     AX.AXUIElementSetAttributeValue(w, "AXMain", True)
                     success = True
-                    break
         except Exception:
             pass
 
@@ -238,7 +241,8 @@ def force_activate_window(hwnd: int) -> bool:
         bundle_id = str(app.bundleIdentifier() or "").strip() if app else ""
     except Exception:
         bundle_id = ""
-    if bundle_id:
+    if bundle_id and re.fullmatch(r"[A-Za-z0-9._-]+", bundle_id):
+        # Bundle ids come from the target app's Info.plist, so only a strict charset is interpolated.
         script = f'tell application id "{bundle_id}" to activate'
     elif win.process_name:
         safe_name = win.process_name.replace("\\", "\\\\").replace('"', '\\"')
@@ -301,6 +305,39 @@ def compute_snap_rect(position: str, area: Tuple[int, int, int, int]) -> Optiona
     return table.get(pos)
 
 
+def _ax_rect(ax_win: Any) -> Optional[Tuple[float, float, float, float]]:
+    """Returns (x, y, w, h) in points for an AX window element, or None."""
+    try:
+        e1, pos = AX.AXUIElementCopyAttributeValue(ax_win, "AXPosition", None)
+        e2, size = AX.AXUIElementCopyAttributeValue(ax_win, "AXSize", None)
+        if e1 != 0 or e2 != 0:
+            return None
+        ok_p, pt = AX.AXValueGetValue(pos, AX.kAXValueCGPointType, None)
+        ok_s, sz = AX.AXValueGetValue(size, AX.kAXValueCGSizeType, None)
+        if ok_p and ok_s:
+            return float(pt.x), float(pt.y), float(sz.width), float(sz.height)
+    except Exception:
+        pass
+    return None
+
+
+def _match_ax_window(ax_windows: Any, win: WindowInfo) -> Optional[Any]:
+    """Picks the AX window that corresponds to `win`: by title, then by frame, else only if unambiguous."""
+    candidates = list(ax_windows)
+    if win.title:
+        for cand in candidates:
+            e, title = AX.AXUIElementCopyAttributeValue(cand, "AXTitle", None)
+            if e == 0 and str(title or "") == win.title:
+                return cand
+    left, top, right, bottom = win.rect
+    for cand in candidates:
+        rect = _ax_rect(cand)
+        if rect and abs(rect[0] - left) <= 3 and abs(rect[1] - top) <= 3:
+            if abs(rect[2] - (right - left)) <= 3 and abs(rect[3] - (bottom - top)) <= 3:
+                return cand
+    return candidates[0] if len(candidates) == 1 else None
+
+
 def _ax_set_frame(win: WindowInfo, rect: Tuple[int, int, int, int]) -> bool:
     """Moves and resizes the AX window matching `win` using AXPosition / AXSize."""
     if AX is None or CG is None or win.process_id <= 0:
@@ -310,12 +347,9 @@ def _ax_set_frame(win: WindowInfo, rect: Tuple[int, int, int, int]) -> bool:
     err, ax_windows = AX.AXUIElementCopyAttributeValue(app_elem, "AXWindows", None)
     if err != 0 or not ax_windows:
         return False
-    target = ax_windows[0]
-    for cand in ax_windows:
-        e, title = AX.AXUIElementCopyAttributeValue(cand, "AXTitle", None)
-        if e == 0 and win.title and str(title or "") == win.title:
-            target = cand
-            break
+    target = _match_ax_window(ax_windows, win)
+    if target is None:
+        return False
     pos_val = AX.AXValueCreate(AX.kAXValueCGPointType, CG.CGPoint(x, y))
     size_val = AX.AXValueCreate(AX.kAXValueCGSizeType, CG.CGSize(w, h))
     # Size, position, size again: some apps clamp size against the old origin.

@@ -19,6 +19,9 @@ from typing import List, Optional
 
 logger = logging.getLogger("extra.uninstall")
 
+# System-wide launcher symlinks Extra's installer may have created (patched in tests).
+_SYSTEM_BIN_LINKS = (Path("/opt/homebrew/bin/extra"), Path("/usr/local/bin/extra"))
+
 DISCLAIMER_TEXT = (
     "EXTRA UNINSTALLATION DISCLAIMER\n\n"
     "WARNING: This will permanently and completely remove Extra from your computer.\n\n"
@@ -141,7 +144,9 @@ def cleanup_claude_desktop(config_path: Optional[Path] = None) -> bool:
         data = json.loads(config_path.read_text(encoding="utf-8"))
         if "mcpServers" in data and "extra" in data["mcpServers"]:
             del data["mcpServers"]["extra"]
-            config_path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+            from extra.core.rule_block import atomic_write_text
+
+            atomic_write_text(config_path, json.dumps(data, indent=2))
             logger.info("Removed Extra from Claude Desktop config at %s", config_path)
             return True
     except Exception as ex:
@@ -150,7 +155,11 @@ def cleanup_claude_desktop(config_path: Optional[Path] = None) -> bool:
 
 
 def _strip_legacy_heading_block(gemini_md: Path) -> bool:
-    """Removes a pre-marker, frontmatter-less protocol section ("## Extra <OS> Desktop Automation Protocol")."""
+    """Removes a pre-marker, frontmatter-less protocol section ("## Extra <OS> Desktop Automation Protocol").
+
+    The section ends at the next top-level or second-level heading that is not Extra's own, so user
+    sections placed after it survive. A `.bak` copy is written first.
+    """
     if not gemini_md.exists():
         return False
     content = gemini_md.read_text(encoding="utf-8")
@@ -166,11 +175,16 @@ def _strip_legacy_heading_block(gemini_md: Path) -> bool:
     for line in content.splitlines():
         if any(m in line for m in markers):
             skipping = True
-        elif skipping and line.startswith("# ") and not line.startswith("## Extra"):
+        elif (
+            skipping and (line.startswith("# ") or line.startswith("## ")) and not line.startswith("## Extra")
+        ):
             skipping = False
         if not skipping:
             kept_lines.append(line)
-    gemini_md.write_text("\n".join(kept_lines), encoding="utf-8")
+    from extra.core.rule_block import atomic_write_text
+
+    atomic_write_text(gemini_md.with_name(gemini_md.name + ".bak"), content)
+    atomic_write_text(gemini_md, "\n".join(kept_lines).rstrip("\n") + "\n")
     return True
 
 
@@ -252,7 +266,9 @@ def _remove_mcp_entry(cfg_path: Path, label: str) -> Optional[str]:
         servers = data.get("mcpServers") if isinstance(data, dict) else None
         if isinstance(servers, dict) and "extra" in servers:
             del servers["extra"]
-            cfg_path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+            from extra.core.rule_block import atomic_write_text
+
+            atomic_write_text(cfg_path, json.dumps(data, indent=2))
             return f"Cleaned Extra from {label} MCP config"
     except Exception:
         pass
@@ -263,17 +279,15 @@ def cleanup_ide_configs() -> List[str]:
     """Cleans Extra from Windsurf, Cursor, Roo Code / Cline and Claude Code MCP configurations."""
     cleaned: List[str] = []
     home = Path.home()
-    mac = platform.system() == "Darwin"
-    code_storage = (
-        home / "Library" / "Application Support" / "Code" / "User" / "globalStorage"
-        if mac
-        else home / ".config" / "Code" / "User" / "globalStorage"
-    )
-    cursor_storage = (
-        home / "Library" / "Application Support" / "Cursor" / "User" / "globalStorage"
-        if mac
-        else home / ".config" / "Cursor" / "User" / "globalStorage"
-    )
+    system = platform.system()
+    if system == "Darwin":
+        app_data_root = home / "Library" / "Application Support"
+    elif system == "Windows":
+        app_data_root = Path(os.environ.get("APPDATA") or (home / "AppData" / "Roaming"))
+    else:
+        app_data_root = home / ".config"
+    code_storage = app_data_root / "Code" / "User" / "globalStorage"
+    cursor_storage = app_data_root / "Cursor" / "User" / "globalStorage"
     targets = [
         ("Windsurf", home / ".codeium" / "windsurf" / "mcp_config.json"),
         ("Cursor", home / ".cursor" / "mcp.json"),
@@ -419,11 +433,13 @@ def remove_from_user_path() -> bool:
                             if ".extra/bin" in line:
                                 continue
                             new_lines.append(line)
-                        sh_rc.write_text("\n".join(new_lines) + "\n", encoding="utf-8")
+                        from extra.core.rule_block import atomic_write_text
+
+                        atomic_write_text(sh_rc, "\n".join(new_lines) + "\n")
                         modified = True
                 except Exception:
                     pass
-        for sys_bin in (Path("/opt/homebrew/bin/extra"), Path("/usr/local/bin/extra")):
+        for sys_bin in _SYSTEM_BIN_LINKS:
             try:
                 if sys_bin.is_symlink():
                     target_str = str(sys_bin.resolve())

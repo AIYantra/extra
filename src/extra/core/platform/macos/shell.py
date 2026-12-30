@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import time
@@ -288,6 +289,18 @@ def resolve_executable(name: str, auto_register: bool = True) -> Optional[str]:
     return name
 
 
+_CHROMIUM_TOKENS = {"chrome", "chromium", "brave", "edge", "vivaldi", "opera", "arc"}
+
+
+def is_chromium_target(app_spec: str) -> bool:
+    """True when `app_spec` (an app name or .app path) is a Chromium-family browser.
+
+    Matches whole words only, so "Search" or "Arcade" never count as "arc".
+    """
+    words = set(re.findall(r"[a-z0-9]+", str(app_spec).lower()))
+    return bool(words & _CHROMIUM_TOKENS)
+
+
 def launch_app(
     app_name: str,
     args: Optional[List[str]] = None,
@@ -335,9 +348,13 @@ def launch_app(
                     file_args.append(a)
                 else:
                     flag_args.append(a)
-        if profile and reg_entry and reg_entry.get("type") == "browser":
-            # Chromium-family browsers select a user profile via --profile-directory.
+        if profile and is_chromium_target(app_spec):
+            # Chromium-family browsers select a user profile via --profile-directory. `open -n`
+            # starts a new instance so the flag is honoured even when the browser is already running
+            # (the instance hands off to the running process with that profile).
             flag_args.append(f"--profile-directory={profile}")
+            if "-n" not in cmd:
+                cmd.insert(1, "-n")
         if file_args:
             cmd.extend(file_args)
         if flag_args:

@@ -1,5 +1,6 @@
 """Misc macOS QA fixes verified without a Mac: snap geometry, capture guard, pruning, fail-safe, fs delete."""
 
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -65,13 +66,47 @@ class ServerHelpers(unittest.TestCase):
             self.assertLessEqual(len(left), 2)
             self.assertIn("screenshot_5.png", left)
 
-    def test_cursor_in_corner_cancels(self):
+    def _failsafe(self, server, samples):
+        """Runs the fail-safe over (time, cursor_pos) samples; returns the trip result per sample."""
+        server._failsafe_state.update(last_poll=0.0, corner_since=None, tripped=False)
+        out = []
+        for ts, pos in samples:
+            with (
+                patch.object(server.time, "monotonic", return_value=ts),
+                patch("extra.core.geometry.get_cursor_position", return_value=pos),
+                patch.dict(os.environ, {"EXTRA_DISABLE_CORNER_FAILSAFE": ""}),
+            ):
+                out.append(server._corner_failsafe_tripped())
+        return out
+
+    def test_corner_must_be_held_before_cancelling(self):
         from extra.mcp import server
 
-        with patch("extra.core.geometry.get_cursor_position", return_value=(0, 0)):
-            self.assertTrue(server._engine_cancel_requested())
-        with patch("extra.core.geometry.get_cursor_position", return_value=(10, 10)):
-            self.assertFalse(server._engine_cancel_requested())
+        # A pass through (0,0) (e.g. an engine drag) does not trip; holding it for 300 ms does.
+        self.assertEqual(self._failsafe(server, [(10.0, (0, 0)), (10.15, (50, 50))]), [False, False])
+        self.assertEqual(
+            self._failsafe(server, [(20.0, (0, 0)), (20.15, (0, 0)), (20.4, (0, 0))]), [False, False, True]
+        )
+
+    def test_poll_is_rate_limited(self):
+        from extra.mcp import server
+
+        calls = []
+        server._failsafe_state.update(last_poll=0.0, corner_since=None, tripped=False)
+        with (
+            patch.object(server.time, "monotonic", side_effect=[5.0, 5.01, 5.02]),
+            patch("extra.core.geometry.get_cursor_position", side_effect=lambda: calls.append(1) or (3, 3)),
+        ):
+            for _ in range(3):
+                server._corner_failsafe_tripped()
+        self.assertEqual(len(calls), 1)
+
+    def test_failsafe_can_be_disabled(self):
+        from extra.mcp import server
+
+        server._failsafe_state.update(last_poll=0.0, corner_since=None, tripped=True)
+        with patch.dict(os.environ, {"EXTRA_DISABLE_CORNER_FAILSAFE": "1"}):
+            self.assertFalse(server._corner_failsafe_tripped())
 
 
 class FsDeleteHonesty(unittest.TestCase):
@@ -80,6 +115,7 @@ class FsDeleteHonesty(unittest.TestCase):
 
         with tempfile.TemporaryDirectory() as d:
             res = fs.execute_fs_batch(operation="delete", base_dir=d, deletes=["missing.txt"])
+        self.assertFalse(res["success"])
         self.assertEqual(res["deleted_count"], 0)
         self.assertEqual(res["failed_count"], 1)
 

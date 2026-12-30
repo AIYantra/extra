@@ -23,8 +23,17 @@ class FakeHome(unittest.TestCase):
         self._sys.start()
         self._run = patch.object(un.subprocess, "run", side_effect=FileNotFoundError)
         self._run.start()
+        # Never touch the real temp dir or real system launcher links.
+        self._tmpdir = tempfile.TemporaryDirectory()
+        self._gettemp = patch.object(un.tempfile, "gettempdir", return_value=self._tmpdir.name)
+        self._gettemp.start()
+        self._links = patch.object(un, "_SYSTEM_BIN_LINKS", (self.home / "sysbin" / "extra",))
+        self._links.start()
 
     def tearDown(self):
+        self._links.stop()
+        self._gettemp.stop()
+        self._tmpdir.cleanup()
         self._run.stop()
         self._sys.stop()
         self._env.stop()
@@ -83,6 +92,39 @@ class FakeHome(unittest.TestCase):
         un.cleanup_ide_configs()
         for c in cfgs:
             self.assertEqual(list(json.loads(c.read_text(encoding="utf-8"))["mcpServers"]), ["other"])
+
+    def test_legacy_heading_section_keeps_user_sections_and_writes_backup(self):
+        gem = self.home / ".gemini" / "GEMINI.md"
+        gem.parent.mkdir(parents=True)
+        gem.write_text(
+            "# Mine\nkeep\n\n## Extra macOS Desktop Automation Protocol\nbody\n\n## My Notes\nstay\n",
+            encoding="utf-8",
+        )
+        self.assertTrue(un._strip_legacy_heading_block(gem))
+        text = gem.read_text(encoding="utf-8")
+        self.assertIn("## My Notes\nstay", text)
+        self.assertNotIn("Extra macOS Desktop", text)
+        self.assertTrue(gem.with_name("GEMINI.md.bak").exists())
+
+    def test_windows_ide_paths_use_appdata(self):
+        appdata = self.home / "AppData" / "Roaming"
+        cfg = (
+            appdata
+            / "Code"
+            / "User"
+            / "globalStorage"
+            / "saoudrizwan.claude-dev"
+            / "settings"
+            / "cline_mcp_settings.json"
+        )
+        cfg.parent.mkdir(parents=True)
+        cfg.write_text(json.dumps({"mcpServers": {"extra": {}}}), encoding="utf-8")
+        with (
+            patch.object(un.platform, "system", return_value="Windows"),
+            patch.dict(os.environ, {"APPDATA": str(appdata)}),
+        ):
+            un.cleanup_ide_configs()
+        self.assertEqual(json.loads(cfg.read_text(encoding="utf-8"))["mcpServers"], {})
 
     def test_disclaimer_has_no_stale_wording(self):
         self.assertNotIn("KùzuDB", un.DISCLAIMER_TEXT)

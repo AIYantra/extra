@@ -44,7 +44,7 @@ class Traverse(unittest.TestCase):
         plane._cached_elements = {}
         return plane
 
-    def test_button_with_opaque_geometry_is_found_and_menubar_skipped(self):
+    def test_opaque_geometry_found_menubar_items_kept_but_menus_not_walked(self):
         button = {
             "AXRole": "AXButton",
             "AXTitle": "OK",
@@ -52,7 +52,10 @@ class Traverse(unittest.TestCase):
             "AXSize": OpaqueValue(80, 30),
             "AXChildren": [],
         }
-        menubar = {"AXRole": "AXMenuBar", "AXChildren": [dict(button, AXTitle="Hidden")]}
+        file_item = dict(
+            button, AXRole="AXMenuBarItem", AXTitle="File", AXChildren=[dict(button, AXTitle="Hidden")]
+        )
+        menubar = {"AXRole": "AXMenuBar", "AXChildren": [file_item]}
         root = {"AXRole": "AXWindow", "AXChildren": [menubar, button]}
 
         def copy_attr(elem, name, _none):
@@ -67,8 +70,8 @@ class Traverse(unittest.TestCase):
             patch.object(ax, "points_to_pixels", lambda a, b: (int(a), int(b))),
         ):
             self._plane()._traverse(root, results, 20, True)
-        self.assertEqual([r.name for r in results], ["OK"])
-        self.assertEqual(results[0].bounding_box, (10, 20, 90, 50))
+        self.assertEqual([r.name for r in results], ["File", "OK"])
+        self.assertEqual(results[-1].bounding_box, (10, 20, 90, 50))
 
     def test_depth_is_bounded(self):
         node = {"AXRole": "AXGroup", "AXChildren": []}

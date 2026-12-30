@@ -198,6 +198,7 @@ def instant_type(text: str, press_enter: bool = False) -> None:
         logger.warning("CoreGraphics unavailable; instant_type skipped.")
         return
 
+    text = text.replace("\r\n", "\n")
     # One code point per event; length is passed in UTF-16 code units so that
     # non-BMP characters (emoji) are not truncated or over-read. Newline and tab are sent
     # as real Return/Tab keys (a Unicode "\n" is ignored by many AppKit text views), and
@@ -574,19 +575,25 @@ def send_hotkey(keys: List[str]) -> None:
     Modifier keys are pressed first and their CGEventFlags are stamped on every
     following event, because posting a bare modifier keycode does not make the
     system treat later key events as modified (Cmd+V would type a literal 'v').
+    Unknown key names abort the whole combo (a partial combo such as a bare Cmd press
+    is worse than doing nothing), and modifiers are always released, even on error.
     """
     if not keys or CG is None:
         return
     mod_masks = _modifier_flag_masks()
     modifiers: List[int] = []
     others: List[int] = []
+    unknown: List[str] = []
     for k in keys:
         clean = _MODIFIER_ALIASES.get(k.lower().strip(), k.lower().strip())
-        if clean in MAC_KEY_MAP:
-            vk = MAC_KEY_MAP[clean]
-        else:
+        if clean not in MAC_KEY_MAP:
+            unknown.append(k)
             continue
+        vk = MAC_KEY_MAP[clean]
         (modifiers if vk in mod_masks else others).append(vk)
+    if unknown:
+        logger.warning("send_hotkey: unknown key name(s) %s; hotkey %s not sent", unknown, list(keys))
+        return
     mask = 0
     for vk in modifiers:
         mask |= mod_masks[vk]
@@ -597,16 +604,20 @@ def send_hotkey(keys: List[str]) -> None:
         CG.CGEventPost(CG.kCGHIDEventTap, event)
 
     running = 0
-    for vk in modifiers:
-        running |= mod_masks[vk]
-        _post(vk, True, running)
-    for vk in others:
-        _post(vk, True, mask)
-        _post(vk, False, mask)
-    time.sleep(0.02)
-    for vk in reversed(modifiers):
-        running &= ~mod_masks[vk]
-        _post(vk, False, running)
+    pressed: List[int] = []
+    try:
+        for vk in modifiers:
+            running |= mod_masks[vk]
+            _post(vk, True, running)
+            pressed.append(vk)
+        for vk in others:
+            _post(vk, True, mask)
+            _post(vk, False, mask)
+        time.sleep(0.02)
+    finally:
+        for vk in reversed(pressed):
+            running &= ~mod_masks[vk]
+            _post(vk, False, running)
     _notify_indicator("hotkey")
 
 

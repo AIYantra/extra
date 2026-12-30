@@ -66,7 +66,8 @@ except ImportError:
 # Traversal bounds: keep inspection fast and avoid walking huge subtrees.
 MAX_TRAVERSAL_DEPTH = 14
 MAX_VISITED_NODES = 1500
-SKIPPED_ROLES: Set[str] = {"AXMenuBar", "AXMenuBarItem"}
+# Menu bar items stay inspectable/invokable, but their (large) menu subtrees are not walked.
+NO_RECURSE_ROLES: Set[str] = {"AXMenuBarItem"}
 
 
 def _ax_unpack(value: Any, ax_type: int, fields: Tuple[str, str]) -> Optional[Tuple[float, float]]:
@@ -223,8 +224,6 @@ class MacAccessibilityPlane(AbstractAccessibilityPlane):
 
         err, role = AXUIElementCopyAttributeValue(elem, kAXRoleAttribute, None)
         role_str = str(role or "Unknown")
-        if role_str in SKIPPED_ROLES:
-            return
 
         is_password = role_str == "AXSecureTextField"
         is_candidate = (not interactive_only) or (role_str in INTERACTIVE_ROLES) or is_password
@@ -265,6 +264,8 @@ class MacAccessibilityPlane(AbstractAccessibilityPlane):
                     )
                     results.append(ui_el)
 
+        if role_str in NO_RECURSE_ROLES:
+            return
         # Recurse through children
         err, children = AXUIElementCopyAttributeValue(elem, kAXChildrenAttribute, None)
         if err == 0 and children:

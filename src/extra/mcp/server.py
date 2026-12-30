@@ -144,7 +144,7 @@ logger = logging.getLogger("extra.mcp")
 try:
     from extra import __version__ as _EXTRA_VERSION
 except ImportError:
-    _EXTRA_VERSION = "0.4.7"
+    _EXTRA_VERSION = "0.4.8"
 
 
 # Initialize Server
@@ -5280,18 +5280,47 @@ def _prune_screenshot_dir(directory: Any, keep: Optional[int] = None) -> None:
         pass
 
 
-def _engine_cancel_requested() -> bool:
-    """Cancel predicate for action batches: engine paused, stall-breaker paused, or the
-    human fail-safe (cursor slammed into the top-left screen corner (0, 0))."""
-    if _is_engine_paused or _stall_breaker.is_paused:
-        return True
+_FAILSAFE_POLL_INTERVAL_SEC = 0.1
+_FAILSAFE_DWELL_SEC = 0.3
+_failsafe_state: Dict[str, Any] = {"last_poll": 0.0, "corner_since": None, "tripped": False}
+
+
+def _corner_failsafe_tripped() -> bool:
+    """Human fail-safe: the cursor held in the top-left screen corner (0, 0) cancels automation.
+
+    The position is polled at most every 100 ms (the query can be a syscall) and the cursor must
+    stay in the corner for 300 ms, so an engine-driven drag or stroke that merely passes through
+    (0, 0) does not cancel itself. Set EXTRA_DISABLE_CORNER_FAILSAFE=1 to turn it off.
+    """
+    if os.environ.get("EXTRA_DISABLE_CORNER_FAILSAFE", "").strip().lower() in ("1", "true", "yes"):
+        return False
+    now = time.monotonic()
+    state = _failsafe_state
+    if now - state["last_poll"] < _FAILSAFE_POLL_INTERVAL_SEC:
+        return bool(state["tripped"])
+    state["last_poll"] = now
     try:
         from extra.core.geometry import get_cursor_position
 
         pos = get_cursor_position()
-        return bool(pos) and tuple(pos)[:2] == (0, 0)
+        at_corner = bool(pos) and tuple(pos)[:2] == (0, 0)
     except Exception:
-        return False
+        at_corner = False
+    if not at_corner:
+        state["corner_since"] = None
+        state["tripped"] = False
+    else:
+        if state["corner_since"] is None:
+            state["corner_since"] = now
+        state["tripped"] = (now - state["corner_since"]) >= _FAILSAFE_DWELL_SEC
+    return bool(state["tripped"])
+
+
+def _engine_cancel_requested() -> bool:
+    """Cancel predicate for action batches: engine paused, stall-breaker paused, or the corner fail-safe."""
+    if _is_engine_paused or _stall_breaker.is_paused:
+        return True
+    return _corner_failsafe_tripped()
 
 
 _last_dispatched_action: Dict[str, Any] = {
