@@ -9,16 +9,15 @@ from __future__ import annotations
 import logging
 import threading
 import time
-from typing import List, Optional, Tuple
+from typing import Any, List, Optional, Tuple
 
 from PIL import Image
 
 from extra.core.platform.base import (
     AbstractCaptureEngine,
     CaptureResult,
-    image_to_base64,
+    NoInteractiveDesktopError,
 )
-from extra.core.platform.macos.geometry import clamp_coordinates
 
 logger = logging.getLogger("extra.capture.macos")
 
@@ -31,6 +30,22 @@ try:
     import ScreenCaptureKit as SCK
 except ImportError:
     SCK = None
+
+
+def _session_locked_or_display_asleep() -> bool:
+    """True when the login session is locked or the main display is asleep (capture would stall)."""
+    if CG is None:
+        return False
+    try:
+        session = CG.CGSessionCopyCurrentDictionary()
+        if session and bool(session.get("CGSSessionScreenIsLocked", False)):
+            return True
+    except Exception:
+        pass
+    try:
+        return bool(CG.CGDisplayIsAsleep(CG.CGMainDisplayID()))
+    except Exception:
+        return False
 
 
 class ScreenCaptureEngine(AbstractCaptureEngine):
@@ -185,6 +200,8 @@ class ScreenCaptureEngine(AbstractCaptureEngine):
                 "Quartz.CoreGraphics is unavailable. Ensure pyobjc-framework-Quartz is installed."
             )
 
+        if _session_locked_or_display_asleep():
+            raise NoInteractiveDesktopError("macos_locked_or_asleep")
         if monitor_index == 0:
             cg_display_id = CG.CGMainDisplayID()
         else:
@@ -235,8 +252,6 @@ def capture_screen(
     return get_capture_engine().capture(monitor_index=monitor_index, crop_box=crop_box)
 
 
-def capture_roi(
-    left: int, top: int, right: int, bottom: int, monitor_index: int = 0
-) -> CaptureResult:
+def capture_roi(left: int, top: int, right: int, bottom: int, monitor_index: int = 0) -> CaptureResult:
     """Convenience function to capture a specific region of interest."""
     return capture_screen(monitor_index=monitor_index, crop_box=(left, top, right, bottom))
