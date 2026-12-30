@@ -3,7 +3,7 @@ class Extra < Formula
 
   desc "Flashless Linux, Windows & macOS Computer-Use Engine & MCP Server"
   homepage "https://extra.yantraos.com"
-  url "https://github.com/AIYantra/extra/archive/refs/tags/v0.4.7.tar.gz"
+  url "https://github.com/AIYantra/extra/archive/refs/tags/v0.4.8.tar.gz"
   sha256 "8ef750f62ad4d4819cca9cf4e5b1619341d9f77095196d1d6c46f970f304a497"
   license "MIT"
 
@@ -20,6 +20,6 @@ class Extra < Formula
   end
 
   test do
-    assert_match "extra 0.4.7", shell_output("#{bin}/extra --version")
+    assert_match "extra 0.4.8", shell_output("#{bin}/extra --version")
   end
 end
