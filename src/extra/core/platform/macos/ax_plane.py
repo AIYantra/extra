@@ -25,6 +25,7 @@ try:
         AXUIElementCreateApplication,
         AXUIElementCreateSystemWide,
         AXUIElementPerformAction,
+        AXValueGetValue,
         kAXChildrenAttribute,
         kAXDescriptionAttribute,
         kAXFocusedApplicationAttribute,
@@ -37,8 +38,13 @@ try:
         kAXSizeAttribute,
         kAXTitleAttribute,
         kAXValueAttribute,
+        kAXValueCGPointType,
+        kAXValueCGSizeType,
     )
 except ImportError:
+    AXValueGetValue = None
+    kAXValueCGPointType = 1
+    kAXValueCGSizeType = 2
     AXUIElementCreateSystemWide = None
     AXUIElementCreateApplication = None
     AXUIElementCopyAttributeValue = None
@@ -56,6 +62,33 @@ except ImportError:
     kAXSizeAttribute = "AXSize"
     kAXPressAction = "AXPress"
     kAXShowMenuAction = "AXShowMenu"
+
+# Traversal bounds: keep inspection fast and avoid walking huge subtrees.
+MAX_TRAVERSAL_DEPTH = 14
+MAX_VISITED_NODES = 1500
+SKIPPED_ROLES: Set[str] = {"AXMenuBar", "AXMenuBarItem"}
+
+
+def _ax_unpack(value: Any, ax_type: int, fields: Tuple[str, str]) -> Optional[Tuple[float, float]]:
+    """Unpacks an opaque AXValueRef (CGPoint / CGSize) into two floats.
+
+    PyObjC returns AXValueRef as an opaque object, so `getattr(v, "x")` yields
+    nothing. AXValueGetValue is required. Plain structs (already unpacked) are
+    accepted as a fallback.
+    """
+    if value is None:
+        return None
+    if AXValueGetValue is not None:
+        try:
+            ok, struct = AXValueGetValue(value, ax_type, None)
+            if ok and struct is not None:
+                return float(getattr(struct, fields[0])), float(getattr(struct, fields[1]))
+        except Exception:
+            pass
+    if hasattr(value, fields[0]) and hasattr(value, fields[1]):
+        return float(getattr(value, fields[0])), float(getattr(value, fields[1]))
+    return None
+
 
 # Actionable interactive roles
 INTERACTIVE_ROLES: Set[str] = {
@@ -179,12 +212,19 @@ class MacAccessibilityPlane(AbstractAccessibilityPlane):
         results: List[UIElement],
         max_elements: int,
         interactive_only: bool,
+        depth: int = 0,
+        visited: Optional[List[int]] = None,
     ) -> None:
-        if len(results) >= max_elements:
+        if visited is None:
+            visited = [0]
+        visited[0] += 1
+        if len(results) >= max_elements or depth > MAX_TRAVERSAL_DEPTH or visited[0] > MAX_VISITED_NODES:
             return
 
         err, role = AXUIElementCopyAttributeValue(elem, kAXRoleAttribute, None)
         role_str = str(role or "Unknown")
+        if role_str in SKIPPED_ROLES:
+            return
 
         is_password = role_str == "AXSecureTextField"
         is_candidate = (not interactive_only) or (role_str in INTERACTIVE_ROLES) or is_password
@@ -194,11 +234,11 @@ class MacAccessibilityPlane(AbstractAccessibilityPlane):
             _, pos = AXUIElementCopyAttributeValue(elem, kAXPositionAttribute, None)
             _, size = AXUIElementCopyAttributeValue(elem, kAXSizeAttribute, None)
 
-            if pos and size:
-                pt_x = float(getattr(pos, "x", 0.0))
-                pt_y = float(getattr(pos, "y", 0.0))
-                pt_w = float(getattr(size, "width", 0.0))
-                pt_h = float(getattr(size, "height", 0.0))
+            xy = _ax_unpack(pos, kAXValueCGPointType, ("x", "y"))
+            wh = _ax_unpack(size, kAXValueCGSizeType, ("width", "height"))
+            if xy and wh:
+                pt_x, pt_y = xy
+                pt_w, pt_h = wh
 
                 if pt_w > 2 and pt_h > 2:
                     # Convert logical points to physical Retina pixels for screenshot alignment
@@ -231,7 +271,7 @@ class MacAccessibilityPlane(AbstractAccessibilityPlane):
             for child in children:
                 if len(results) >= max_elements:
                     break
-                self._traverse(child, results, max_elements, interactive_only)
+                self._traverse(child, results, max_elements, interactive_only, depth + 1, visited)
 
     def find_element(
         self, query: str, exact: bool = False, interactive_only: bool = True

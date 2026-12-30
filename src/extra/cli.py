@@ -646,7 +646,12 @@ def cmd_doctor(args: Optional[argparse.Namespace] = None) -> int:
         elems = plane.inspect_active_window(max_elements=20)
         t_ax = (time.perf_counter() - t0) * 1000.0
         print(f"  UI Status:     Active & Operational ({len(elems)} elements inspected in {t_ax:.1f}ms)")
-        print("  [OK] Accessibility plane functional.")
+        if elems:
+            print("  [OK] Accessibility plane functional.")
+        else:
+            print(
+                "  [WARN] Accessibility returned 0 elements. Check Accessibility permission for this app/terminal and that a window is focused."
+            )
     except Exception as e:
         print(f"  [WARN] UI Inspection notice: {e}")
 

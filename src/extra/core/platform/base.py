@@ -536,7 +536,7 @@ class AbstractIndicatorController(ABC):
         pass
 
     @abstractmethod
-    def task_indicate_status(self, status: str, message: str = "") -> None:
+    def task_indicate_status(self, status: str, message: str = "", play_sound: bool = False) -> None:
         """Updates ambient status indicators."""
         pass
 
