@@ -172,6 +172,10 @@ def run_cli_qr_pairing(
     print("  1. Scan this QR code with your phone camera (or open link below):\n", flush=True)
     try:
         print(render_terminal_qr(verify_complete), end="", flush=True)
+    except ImportError:
+        print(
+            "  (QR rendering unavailable: run `pip install segno`. Open the link below instead.)", flush=True
+        )
     except UnicodeEncodeError:
         import segno
 

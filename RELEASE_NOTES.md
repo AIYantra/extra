@@ -1,3 +1,57 @@
+# Extra Release Notes — v0.4.8
+**Release Date:** December 31, 2026  
+**Release Title:** macOS Patch: App Launch, Accessibility, Keyboard and Focus Fixes  
+**Target Systems:** macOS 12.3+ (Apple Silicon / Intel). Windows and Linux receive the shared fixes marked below.
+
+---
+
+## 1. Executive Summary (v0.4.8)
+
+v0.4.8 fixes the macOS defects found in a full QA pass of v0.4.6/v0.4.7. `Extra.app` now opens, `extra_launch`, `extra_snap_layout`, `extra_indicate_status` and `extra_inspect_ui` work, `cmd` shortcuts and clipboard paste work, and Calculator no longer drops digits. It also fixes `extra connect --qr` on fresh installs and makes `extra update` and `extra uninstall` safe for your own files.
+
+## 2. Fixes
+
+### macOS app and drivers
+- **`Extra.app` did not open:** importing Extra created `/.extra` on the read-only root volume. The workspace folder is now under your home directory and is created only when used.
+- **`extra_launch` always failed** with an unexpected `profile` argument. It now accepts `profile` and passes `--profile-directory` to Chromium browsers only (Chrome, Edge, Brave, Arc, Vivaldi, Opera).
+- **`extra_inspect_ui` returned 0 elements** because window positions were read from an opaque AX value. Positions and sizes are now unpacked correctly, traversal is depth-limited, and menu-bar items stay available without walking their menus. `extra doctor` warns when 0 elements are found.
+- **`cmd` shortcuts typed letters.** Modifier flags are now set on every key event. Unknown key names no longer send a partial shortcut, and modifiers are always released, even on error.
+- **Typing:** Calculator no longer drops digits, emoji no longer crash, newline and tab are sent as Return and Tab, and `\r\n` types one Return.
+- **`extra_snap_layout`** is implemented on macOS (halves, thirds, grid, center, maximize) and reports windows it could not find.
+- **`extra_focus_window`** reports success only when the app is actually frontmost, falls back to AppleScript by bundle id, and `get_foreground_window()` no longer returns a stale app.
+- **`extra_indicate_status`** accepts `play_sound` (macOS, Linux, abstract base). Sounds are off unless requested.
+- **Screenshots** fail fast with a clear message when the display is asleep or the screen is locked, and old auto-saved screenshots are pruned (newest 200, `EXTRA_SCREENSHOT_MAX`).
+
+### Cloud connect
+- **`extra connect --qr`** failed with `No module named 'segno'`. `segno` and `wakepy` are now in `requirements.txt`, and a test keeps that file in step with `pyproject.toml`. If QR rendering is unavailable the pairing link is printed.
+- **Relay disconnects** (`1011 keepalive ping timeout`): one keepalive owner (the WebSocket library, 45 s ping, 30 s timeout) replaces two overlapping ones.
+
+### Install, update and uninstall
+- **`extra update` no longer overwrites `~/.gemini/GEMINI.md`.** Extra manages only the block between `<!-- EXTRA:START -->` and `<!-- EXTRA:END -->`. Older installs are migrated without touching sections you added.
+- **Fresh installs no longer report the skill as corrupted** (`name:` added to the macOS and Linux rule files).
+- **`extra uninstall`:** `--dry-run` no longer prompts. It removes the `~/.local/bin/extra` launcher, the temp model cache, an empty `~/.agents`, and Extra's entries in Cursor, Cline, Roo Code and Claude Code. It no longer removes `~/.local/bin` from your shell profile. Config files are rewritten atomically.
+- **Installer:** Claude Desktop and Cursor are configured only when installed. The FastEmbed model cache moved to `~/.extra/models`.
+
+### Shared (all platforms)
+- **`extra_click`** with off-screen coordinates no longer crashes.
+- **`extra_browser`** returns a structured error instead of an exception.
+- **`extra_fs_batch` delete** returns `success: false` with `failed_count` and `blocked` when nothing could be deleted.
+- **Emergency stop:** holding the cursor in the top-left corner for 0.3 s cancels running action batches. Disable with `EXTRA_DISABLE_CORNER_FAILSAFE=1`.
+
+## 3. Behavior changes
+- `extra_fs_batch` delete reports `success: false` when no item was deleted (it was `true`).
+- `extra_indicate_status` is silent unless `play_sound=true` (Linux and macOS; Windows already worked this way).
+
+## 4. Upgrade
+`extra update`, or re-run the installer. Restart any running MCP client (for example `agy`) so it loads the new modules.
+
+## 5. Known limitations
+- The macOS changes were verified with mocked tests and a separate live macOS report on the v0.4.7 patch. Run the QA checklist on your Mac after upgrading.
+- Window snapping on apps with fixed-size windows (Calculator) moves the window but cannot resize it.
+- ScreenCaptureKit display handles are not cached yet, so screenshots on macOS are still slower than on Windows.
+- **Security:** a relay key shown in a shared log should be rotated at extra.yantraos.com/dashboard.
+
+---
 # Extra Release Notes — v0.4.7
 **Release Date:** December 25, 2026  
 **Release Title:** Cloud Relay Reliability: Clear Reject Reasons, Live Device Status, and Safer Diagnostics  

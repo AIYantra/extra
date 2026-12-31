@@ -9,14 +9,13 @@ from __future__ import annotations
 import io
 import logging
 import math
-import os
 import shutil
 import struct
 import subprocess
 import threading
 import time
-from typing import Any, Dict, List, Optional
 import wave
+from typing import Dict, List, Optional
 
 from extra.core.platform.base import AbstractIndicatorController
 
@@ -56,12 +55,16 @@ class AudioIndicator:
                     t = i / sample_rate
                     # Note 1: E6 crystal strike at 0.0s
                     env1 = min(1.0, t / 0.005) * math.exp(-5.5 * t)
-                    v1 = 0.42 * math.sin(2 * math.pi * 1318.51 * t) + 0.12 * math.sin(4 * math.pi * 1318.51 * t)
+                    v1 = 0.42 * math.sin(2 * math.pi * 1318.51 * t) + 0.12 * math.sin(
+                        4 * math.pi * 1318.51 * t
+                    )
 
                     # Note 2: G#6 major third overtone at 0.05s
                     t2 = max(0.0, t - 0.05)
                     env2 = (min(1.0, t2 / 0.005) * math.exp(-5.0 * t2)) if t >= 0.05 else 0.0
-                    v2 = 0.35 * math.sin(2 * math.pi * 1661.22 * t2) + 0.10 * math.sin(4 * math.pi * 1661.22 * t2)
+                    v2 = 0.35 * math.sin(2 * math.pi * 1661.22 * t2) + 0.10 * math.sin(
+                        4 * math.pi * 1661.22 * t2
+                    )
 
                     # Note 3: B6 sparkling crowning resonance at 0.11s
                     t3 = max(0.0, t - 0.11)
@@ -323,13 +326,14 @@ class LinuxIndicatorController(AbstractIndicatorController):
             self._overlay_initialized = True
             self.overlay.setup()
 
-    def task_start(self, task_name: str = "", monitor_index: int = 0) -> None:
+    def task_start(self, task_name: str = "", monitor_index: int = 0, play_chime: bool = True) -> None:
         """Activates ambient edge glow and cursor indicators."""
         if not self.enabled:
             return
         self._ensure_overlay()
         self.overlay.show_active()
-        self.audio.play("start")
+        if play_chime:
+            self.audio.play("start")
         if task_name:
             self.notifier.notify(
                 summary="Project Extra — Task Started",
@@ -339,15 +343,11 @@ class LinuxIndicatorController(AbstractIndicatorController):
                 expire_timeout_ms=2500,
             )
 
-    def task_action(
-        self, action_type: str = "move", x: int = 0, y: int = 0, monitor_index: int = 0
-    ) -> None:
+    def task_action(self, action_type: str = "move", x: int = 0, y: int = 0, monitor_index: int = 0) -> None:
         """Triggers dynamic cursor reticle or click ripple."""
         pass
 
-    def task_complete(
-        self, summary: str = "", success: bool = True, play_chime: bool = True
-    ) -> None:
+    def task_complete(self, summary: str = "", success: bool = True, play_chime: bool = True) -> None:
         """Fires completion visual bloom and plays chime."""
         if not self.enabled:
             return
@@ -376,15 +376,15 @@ class LinuxIndicatorController(AbstractIndicatorController):
 
         threading.Thread(target=_delayed_hide, daemon=True).start()
 
-    def task_indicate_status(self, status: str, message: str = "") -> None:
+    def task_indicate_status(self, status: str, message: str = "", play_sound: bool = False) -> None:
         """Updates ambient status indicators."""
         clean = status.lower().strip()
         if clean in ("active", "running"):
-            self.task_start(task_name=message)
+            self.task_start(task_name=message, play_chime=play_sound)
         elif clean in ("complete", "done", "success"):
-            self.task_complete(summary=message, success=True, play_chime=True)
+            self.task_complete(summary=message, success=True, play_chime=play_sound)
         elif clean in ("error", "failed", "alert"):
-            self.task_complete(summary=message, success=False, play_chime=True)
+            self.task_complete(summary=message, success=False, play_chime=play_sound)
         elif clean in ("idle", "stop"):
             self.stop()
 

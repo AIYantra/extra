@@ -19,12 +19,15 @@ from typing import List, Optional
 
 logger = logging.getLogger("extra.uninstall")
 
+# System-wide launcher symlinks Extra's installer may have created (patched in tests).
+_SYSTEM_BIN_LINKS = (Path("/opt/homebrew/bin/extra"), Path("/usr/local/bin/extra"))
+
 DISCLAIMER_TEXT = (
     "EXTRA UNINSTALLATION DISCLAIMER\n\n"
     "WARNING: This will permanently and completely remove Extra from your computer.\n\n"
     "The following components will be deleted:\n"
-    " • Extra Runtime, CLI & Virtual Environment (%USERPROFILE%\\.extra)\n"
-    " • Episodic Memory Graph & Learned Quirks (KùzuDB)\n"
+    " • Extra Runtime, CLI & Virtual Environment (~/.extra in your user folder)\n"
+    " • Episodic Memory & Learned Quirks (local SQLite database)\n"
     " • All Task Blueprints, Checkpoints & Workspace Files\n"
     " • AI Agent Skills & Global Rules\n"
     " • MCP Server Registrations (Claude Desktop, Antigravity, Cursor, Windsurf)\n\n"
@@ -141,12 +144,48 @@ def cleanup_claude_desktop(config_path: Optional[Path] = None) -> bool:
         data = json.loads(config_path.read_text(encoding="utf-8"))
         if "mcpServers" in data and "extra" in data["mcpServers"]:
             del data["mcpServers"]["extra"]
-            config_path.write_text(json.dumps(data, indent=2), encoding="utf-8")
+            from extra.core.rule_block import atomic_write_text
+
+            atomic_write_text(config_path, json.dumps(data, indent=2))
             logger.info("Removed Extra from Claude Desktop config at %s", config_path)
             return True
     except Exception as ex:
         logger.warning("Failed to clean Claude Desktop config: %s", ex)
     return False
+
+
+def _strip_legacy_heading_block(gemini_md: Path) -> bool:
+    """Removes a pre-marker, frontmatter-less protocol section ("## Extra <OS> Desktop Automation Protocol").
+
+    The section ends at the next top-level or second-level heading that is not Extra's own, so user
+    sections placed after it survive. A `.bak` copy is written first.
+    """
+    if not gemini_md.exists():
+        return False
+    content = gemini_md.read_text(encoding="utf-8")
+    markers = (
+        "## Extra Windows Desktop Automation Protocol",
+        "## Extra macOS Desktop Automation Protocol",
+        "## Extra Linux Desktop Automation Protocol",
+    )
+    if not any(m in content for m in markers):
+        return False
+    kept_lines = []
+    skipping = False
+    for line in content.splitlines():
+        if any(m in line for m in markers):
+            skipping = True
+        elif (
+            skipping and (line.startswith("# ") or line.startswith("## ")) and not line.startswith("## Extra")
+        ):
+            skipping = False
+        if not skipping:
+            kept_lines.append(line)
+    from extra.core.rule_block import atomic_write_text
+
+    atomic_write_text(gemini_md.with_name(gemini_md.name + ".bak"), content)
+    atomic_write_text(gemini_md, "\n".join(kept_lines).rstrip("\n") + "\n")
+    return True
 
 
 def cleanup_antigravity() -> List[str]:
@@ -181,32 +220,15 @@ def cleanup_antigravity() -> List[str]:
         except Exception:
             pass
 
-    # 4. Clean GEMINI.md protocol entry
+    # 4. Clean GEMINI.md: remove only Extra's marked block (legacy unmarked installs included)
     gemini_md = user_home / ".gemini" / "GEMINI.md"
-    if gemini_md.exists():
-        try:
-            content = gemini_md.read_text(encoding="utf-8")
-            markers = (
-                "## Extra Windows Desktop Automation Protocol",
-                "## Extra macOS Desktop Automation Protocol",
-                "## Extra Linux Desktop Automation Protocol",
-            )
-            if any(m in content for m in markers):
-                # Remove from marker to next major heading or end
-                lines = content.splitlines()
-                kept_lines = []
-                skipping = False
-                for line in lines:
-                    if any(m in line for m in markers):
-                        skipping = True
-                    elif skipping and line.startswith("# ") and not line.startswith("## Extra"):
-                        skipping = False
-                    if not skipping:
-                        kept_lines.append(line)
-                gemini_md.write_text("\n".join(kept_lines), encoding="utf-8")
-                removed_items.append("Cleaned Extra protocol from ~/.gemini/GEMINI.md")
-        except Exception:
-            pass
+    try:
+        from extra.core.rule_block import remove_from_file
+
+        if remove_from_file(gemini_md) or _strip_legacy_heading_block(gemini_md):
+            removed_items.append("Cleaned Extra protocol from ~/.gemini/GEMINI.md")
+    except Exception:
+        pass
 
     # 5. User workspace rule: ~/.agents/rules/extra_automation.md
     user_rule = user_home / ".agents" / "rules" / "extra_automation.md"
@@ -217,26 +239,92 @@ def cleanup_antigravity() -> List[str]:
         except Exception:
             pass
 
-    return removed_items
-
-
-def cleanup_ide_configs() -> List[str]:
-    """Cleans up Cursor and Windsurf MCP configuration files."""
-    cleaned = []
-    user_home = Path.home()
-
-    # Windsurf
-    windsurf_cfg = user_home / ".codeium" / "windsurf" / "mcp_config.json"
-    if windsurf_cfg.exists():
+    # 6. Remove ~/.agents/rules and ~/.agents when Extra left them empty
+    for empty_dir in (user_home / ".agents" / "rules", user_home / ".agents"):
         try:
-            data = json.loads(windsurf_cfg.read_text(encoding="utf-8"))
-            if "mcpServers" in data and "extra" in data["mcpServers"]:
-                del data["mcpServers"]["extra"]
-                windsurf_cfg.write_text(json.dumps(data, indent=2), encoding="utf-8")
-                cleaned.append("Cleaned Extra from Windsurf MCP config")
+            if empty_dir.is_dir() and not any(empty_dir.iterdir()):
+                empty_dir.rmdir()
+                removed_items.append(f"Removed empty directory {empty_dir}")
         except Exception:
             pass
 
+    # 7. IDE-side copy of the MCP instructions
+    ide_extra_dir = user_home / ".gemini" / "antigravity-ide" / "mcp" / "extra"
+    if ide_extra_dir.exists():
+        shutil.rmtree(ide_extra_dir, ignore_errors=True)
+        removed_items.append(f"Removed MCP instructions {ide_extra_dir}")
+
+    return removed_items
+
+
+def _remove_mcp_entry(cfg_path: Path, label: str) -> Optional[str]:
+    """Deletes mcpServers.extra from a JSON MCP config. Returns a status line when changed."""
+    if not cfg_path.exists():
+        return None
+    try:
+        data = json.loads(cfg_path.read_text(encoding="utf-8"))
+        servers = data.get("mcpServers") if isinstance(data, dict) else None
+        if isinstance(servers, dict) and "extra" in servers:
+            del servers["extra"]
+            from extra.core.rule_block import atomic_write_text
+
+            atomic_write_text(cfg_path, json.dumps(data, indent=2))
+            return f"Cleaned Extra from {label} MCP config"
+    except Exception:
+        pass
+    return None
+
+
+def cleanup_ide_configs() -> List[str]:
+    """Cleans Extra from Windsurf, Cursor, Roo Code / Cline and Claude Code MCP configurations."""
+    cleaned: List[str] = []
+    home = Path.home()
+    system = platform.system()
+    if system == "Darwin":
+        app_data_root = home / "Library" / "Application Support"
+    elif system == "Windows":
+        app_data_root = Path(os.environ.get("APPDATA") or (home / "AppData" / "Roaming"))
+    else:
+        app_data_root = home / ".config"
+    code_storage = app_data_root / "Code" / "User" / "globalStorage"
+    cursor_storage = app_data_root / "Cursor" / "User" / "globalStorage"
+    targets = [
+        ("Windsurf", home / ".codeium" / "windsurf" / "mcp_config.json"),
+        ("Cursor", home / ".cursor" / "mcp.json"),
+        ("Cursor", cursor_storage / "cursor.mcp" / "mcp.json"),
+        ("Roo Code", code_storage / "rooveterinaryinc.roo-cline" / "settings" / "cline_mcp_settings.json"),
+        ("Cline", code_storage / "saoudrizwan.claude-dev" / "settings" / "cline_mcp_settings.json"),
+    ]
+    for label, path in targets:
+        msg = _remove_mcp_entry(path, label)
+        if msg:
+            cleaned.append(msg)
+
+    # Claude Code CLI registration
+    try:
+        res = subprocess.run(["claude", "mcp", "remove", "extra"], capture_output=True, text=True, timeout=15)
+        if res.returncode == 0:
+            cleaned.append("Claude Code MCP server 'extra' deregistered")
+    except Exception:
+        pass
+    return cleaned
+
+
+def cleanup_cli_wrapper_and_caches() -> List[str]:
+    """Removes the ~/.local/bin/extra launcher and the temp FastEmbed model cache (POSIX)."""
+    cleaned: List[str] = []
+    if platform.system() in ("Darwin", "Linux"):
+        wrapper = Path.home() / ".local" / "bin" / "extra"
+        try:
+            if wrapper.is_symlink() or wrapper.is_file():
+                wrapper.unlink()
+                cleaned.append(f"Removed CLI launcher {wrapper}")
+        except Exception:
+            pass
+    legacy_cache = Path(tempfile.gettempdir()) / "fastembed_cache"
+    if legacy_cache.exists():
+        shutil.rmtree(legacy_cache, ignore_errors=True)
+        cleaned.append(f"Removed model cache {legacy_cache}")
     return cleaned
 
 
@@ -337,23 +425,21 @@ def remove_from_user_path() -> bool:
                     content = sh_rc.read_text(encoding="utf-8")
                     if ".extra/bin" in content or "# Extra CLI Path" in content:
                         new_lines = []
-                        skip_next_local_bin = False
                         for line in content.splitlines():
+                            # Drop only Extra's own marker comment and ~/.extra/bin entries.
+                            # ~/.local/bin is shared with other tools and must stay on PATH.
                             if line.strip() == "# Extra CLI Path":
-                                skip_next_local_bin = True
                                 continue
-                            if skip_next_local_bin and ".local/bin" in line:
-                                skip_next_local_bin = False
-                                continue
-                            skip_next_local_bin = False
                             if ".extra/bin" in line:
                                 continue
                             new_lines.append(line)
-                        sh_rc.write_text("\n".join(new_lines) + "\n", encoding="utf-8")
+                        from extra.core.rule_block import atomic_write_text
+
+                        atomic_write_text(sh_rc, "\n".join(new_lines) + "\n")
                         modified = True
                 except Exception:
                     pass
-        for sys_bin in (Path("/opt/homebrew/bin/extra"), Path("/usr/local/bin/extra")):
+        for sys_bin in _SYSTEM_BIN_LINKS:
             try:
                 if sys_bin.is_symlink():
                     target_str = str(sys_bin.resolve())
@@ -449,7 +535,21 @@ def perform_uninstall(
     print(" EXTRA COMPLETE SYSTEM UNINSTALLATION")
     print("=" * 70)
 
-    # 1. Confirmation Modal
+    # 1. Dry run never prompts
+    if dry_run:
+        target_dir = extra_dir or (Path.home() / ".extra")
+        print("\n[DRY RUN] The following actions would be performed:")
+        print(f"  • Purge directory: {target_dir}")
+        print(
+            "  • Deregister from Claude Desktop, Claude Code, Antigravity, Cursor, Windsurf, Roo Code and Cline"
+        )
+        print("  • Remove Extra's block from ~/.gemini/GEMINI.md (your own content is kept)")
+        print("  • Remove the ~/.local/bin/extra launcher and the temp model cache")
+        print("  • Remove all learned skills, memory, and blueprints")
+        print("\n[DRY RUN COMPLETE] No files were deleted.\n")
+        return 0
+
+    # 2. Confirmation Modal
     if not force:
         confirmed = prompt_gui_confirmation()
         if not confirmed:
@@ -459,15 +559,6 @@ def perform_uninstall(
         print("\n[--yes / force] Confirmation bypassed via command line flag.")
 
     target_dir = extra_dir or (Path.home() / ".extra")
-
-    if dry_run:
-        print("\n[DRY RUN] The following actions would be performed:")
-        print(f"  • Purge directory: {target_dir}")
-        print("  • Deregister from Claude Desktop, Antigravity, Cursor, and Windsurf")
-        print("  • Remove ~/.extra/bin from user PATH")
-        print("  • Remove all learned skills, memory graph, and blueprints")
-        print("\n[DRY RUN COMPLETE] No files were deleted.\n")
-        return 0
 
     print("\nStarting uninstallation process...")
 
@@ -494,6 +585,10 @@ def perform_uninstall(
     # 5b. Remove Desktop & Start Menu shortcuts
     shortcuts_cleaned = cleanup_shortcuts()
     for item in shortcuts_cleaned:
+        print(f"  [OK] {item}")
+
+    # 5c. Remove CLI launcher and temp caches
+    for item in cleanup_cli_wrapper_and_caches():
         print(f"  [OK] {item}")
 
     # 6. Purge files & directory

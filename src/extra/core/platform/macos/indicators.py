@@ -14,34 +14,33 @@ from __future__ import annotations
 import io
 import math
 import os
-import queue
 import struct
 import subprocess
 import tempfile
 import threading
 import time
-from typing import Dict, List, Optional, Tuple
 import wave
+from typing import Dict, List, Optional
 
 from extra.core.platform.base import AbstractIndicatorController
 
 try:
+    import objc
     from AppKit import (
         NSApplication,
         NSBezierPath,
         NSColor,
         NSData,
+        NSPanel,
         NSRect,
         NSScreen,
         NSSound,
+        NSStatusWindowLevel,
         NSView,
-        NSPanel,
         NSWindowSharingNone,
         NSWindowStyleMaskBorderless,
         NSWindowStyleMaskNonactivatingPanel,
-        NSStatusWindowLevel,
     )
-    import objc
 except ImportError:
     NSApplication = None
     NSBezierPath = None
@@ -89,11 +88,15 @@ class AudioIndicator:
                 for i in range(n_samples):
                     t = i / sample_rate
                     env1 = min(1.0, t / 0.005) * math.exp(-5.5 * t)
-                    v1 = 0.42 * math.sin(2 * math.pi * 1318.51 * t) + 0.12 * math.sin(4 * math.pi * 1318.51 * t)
+                    v1 = 0.42 * math.sin(2 * math.pi * 1318.51 * t) + 0.12 * math.sin(
+                        4 * math.pi * 1318.51 * t
+                    )
 
                     t2 = max(0.0, t - 0.05)
                     env2 = (min(1.0, t2 / 0.005) * math.exp(-5.0 * t2)) if t >= 0.05 else 0.0
-                    v2 = 0.35 * math.sin(2 * math.pi * 1661.22 * t2) + 0.10 * math.sin(4 * math.pi * 1661.22 * t2)
+                    v2 = 0.35 * math.sin(2 * math.pi * 1661.22 * t2) + 0.10 * math.sin(
+                        4 * math.pi * 1661.22 * t2
+                    )
 
                     t3 = max(0.0, t - 0.11)
                     env3 = (min(1.0, t3 / 0.005) * math.exp(-4.2 * t3)) if t >= 0.11 else 0.0
@@ -120,7 +123,9 @@ class AudioIndicator:
                     v1 = 0.38 * math.sin(2 * math.pi * 523.25 * t) + 0.10 * math.sin(4 * math.pi * 523.25 * t)
                     t2 = max(0.0, t - 0.06)
                     env2 = (min(1.0, t2 / 0.006) * math.exp(-9.0 * t2)) if t >= 0.06 else 0.0
-                    v2 = 0.48 * math.sin(2 * math.pi * 783.99 * t2) + 0.12 * math.sin(4 * math.pi * 783.99 * t2)
+                    v2 = 0.48 * math.sin(2 * math.pi * 783.99 * t2) + 0.12 * math.sin(
+                        4 * math.pi * 783.99 * t2
+                    )
 
                     mix = (v1 * env1 + v2 * env2) * 0.72
                     sample = int(mix * 28000)
@@ -175,7 +180,9 @@ class AudioIndicator:
                 with tempfile.NamedTemporaryFile(suffix=".wav", delete=False) as f:
                     f.write(wav_data)
                     tmp_path = f.name
-                subprocess.run(["afplay", tmp_path], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                subprocess.run(
+                    ["afplay", tmp_path], check=False, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL
+                )
                 try:
                     os.unlink(tmp_path)
                 except Exception:
@@ -224,7 +231,7 @@ class MacIndicatorOverlay:
                 self.panel.setBackgroundColor_(NSColor.clearColor())
             self.panel.setIgnoresMouseEvents_(True)
             self.panel.setLevel_(NSStatusWindowLevel)
-            
+
             # CRITICAL: NSWindowSharingNone (0) excludes this window from ScreenCaptureKit and Quartz!
             if hasattr(self.panel, "setSharingType_"):
                 self.panel.setSharingType_(NSWindowSharingNone)
@@ -268,9 +275,7 @@ class MacIndicatorOverlay:
                 if threading.current_thread() is threading.main_thread():
                     self.panel.orderOut_(None)
                 elif hasattr(self.panel, "performSelectorOnMainThread_withObject_waitUntilDone_"):
-                    self.panel.performSelectorOnMainThread_withObject_waitUntilDone_(
-                        "orderOut:", None, False
-                    )
+                    self.panel.performSelectorOnMainThread_withObject_waitUntilDone_("orderOut:", None, False)
                 self.is_visible = False
             except Exception:
                 pass
@@ -300,21 +305,18 @@ class IndicatorController(AbstractIndicatorController):
             self._overlay_initialized = True
             self.overlay.setup()
 
-    def task_start(self, task_name: str = "", monitor_index: int = 0) -> None:
+    def task_start(self, task_name: str = "", monitor_index: int = 0, play_chime: bool = True) -> None:
         if not self.enabled:
             return
         self._ensure_overlay()
         self.overlay.show_active()
-        self.audio.play("start")
+        if play_chime:
+            self.audio.play("start")
 
-    def task_action(
-        self, action_type: str = "move", x: int = 0, y: int = 0, monitor_index: int = 0
-    ) -> None:
+    def task_action(self, action_type: str = "move", x: int = 0, y: int = 0, monitor_index: int = 0) -> None:
         pass
 
-    def task_complete(
-        self, summary: str = "", success: bool = True, play_chime: bool = True
-    ) -> None:
+    def task_complete(self, summary: str = "", success: bool = True, play_chime: bool = True) -> None:
         if not self.enabled:
             return
         self._ensure_overlay()
@@ -329,14 +331,14 @@ class IndicatorController(AbstractIndicatorController):
 
         threading.Thread(target=_delayed_hide, daemon=True).start()
 
-    def task_indicate_status(self, status: str, message: str = "") -> None:
+    def task_indicate_status(self, status: str, message: str = "", play_sound: bool = False) -> None:
         clean = status.lower().strip()
         if clean in ("active", "running"):
-            self.task_start(task_name=message)
+            self.task_start(task_name=message, play_chime=play_sound)
         elif clean in ("complete", "done", "success"):
-            self.task_complete(summary=message, success=True, play_chime=True)
+            self.task_complete(summary=message, success=True, play_chime=play_sound)
         elif clean in ("error", "failed"):
-            self.task_complete(summary=message, success=False, play_chime=True)
+            self.task_complete(summary=message, success=False, play_chime=play_sound)
         elif clean in ("idle", "stop"):
             self.stop()
 

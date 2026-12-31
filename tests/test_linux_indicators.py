@@ -9,8 +9,8 @@ from __future__ import annotations
 import io
 import time
 import unittest
-from unittest.mock import MagicMock, patch
 import wave
+from unittest.mock import MagicMock, patch
 
 from extra.core.platform.base import AbstractIndicatorController
 from extra.core.platform.linux.indicators import (
@@ -97,7 +97,7 @@ class TestLinuxIndicators(unittest.TestCase):
 
     def test_notification_notifier_dbus(self):
         try:
-            import jeepney
+            import jeepney  # noqa: F401
         except ImportError:
             self.skipTest("jeepney is not installed on this system")
         notifier = LinuxNotificationNotifier()
@@ -122,7 +122,9 @@ class TestLinuxIndicators(unittest.TestCase):
         notifier = LinuxNotificationNotifier()
         # Mock jeepney failure to test notify-send fallback
         with patch.dict("sys.modules", {"jeepney": None}):
-            with patch("extra.core.platform.linux.indicators.shutil.which", return_value="/usr/bin/notify-send"):
+            with patch(
+                "extra.core.platform.linux.indicators.shutil.which", return_value="/usr/bin/notify-send"
+            ):
                 with patch("extra.core.platform.linux.indicators.subprocess.Popen") as mock_popen:
                     nid = notifier.notify("Fallback Summary", "Fallback Body")
                     self.assertEqual(nid, 1)
@@ -185,12 +187,12 @@ class TestLinuxIndicators(unittest.TestCase):
             with patch.object(controller, "task_complete") as mock_complete:
                 with patch.object(controller, "stop") as mock_stop:
                     controller.task_indicate_status("active", "Running step")
-                    mock_start.assert_called_with(task_name="Running step")
+                    mock_start.assert_called_with(task_name="Running step", play_chime=False)
 
                     controller.task_indicate_status("complete", "Done step")
-                    mock_complete.assert_called_with(summary="Done step", success=True, play_chime=True)
+                    mock_complete.assert_called_with(summary="Done step", success=True, play_chime=False)
 
-                    controller.task_indicate_status("error", "Error step")
+                    controller.task_indicate_status("error", "Error step", play_sound=True)
                     mock_complete.assert_called_with(summary="Error step", success=False, play_chime=True)
 
                     controller.task_indicate_status("idle")

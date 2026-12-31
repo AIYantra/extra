@@ -30,7 +30,7 @@ class TestUninstallerSubsystem(unittest.TestCase):
         self.assertIn("WARNING", DISCLAIMER_TEXT)
         self.assertIn("permanently and completely remove Extra", DISCLAIMER_TEXT)
         self.assertIn("Virtual Environment", DISCLAIMER_TEXT)
-        self.assertIn("Episodic Memory Graph", DISCLAIMER_TEXT)
+        self.assertIn("Episodic Memory", DISCLAIMER_TEXT)
         self.assertIn("Task Blueprints", DISCLAIMER_TEXT)
         self.assertIn("MCP Server Registrations", DISCLAIMER_TEXT)
 
@@ -151,7 +151,8 @@ class TestUninstallerSubsystem(unittest.TestCase):
             self.assertTrue(modified)
             updated = zshrc.read_text(encoding="utf-8")
             self.assertNotIn("# Extra CLI Path", updated)
-            self.assertNotIn("$HOME/.local/bin:$PATH", updated)
+            # ~/.local/bin is shared with other tools, so only Extra's marker comment is dropped.
+            self.assertIn("$HOME/.local/bin:$PATH", updated)
             self.assertIn('export PATH="$HOME/bin:$PATH"', updated)
             self.assertIn("export FOO=1", updated)
 

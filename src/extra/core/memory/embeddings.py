@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import math
+from pathlib import Path
 from typing import List
 
 logger = logging.getLogger("Extra-Memory-Embeddings")
@@ -24,7 +25,10 @@ def get_embedding_model():
         try:
             from fastembed import TextEmbedding
 
-            _EMBED_MODEL = TextEmbedding(model_name="BAAI/bge-small-en-v1.5")
+            # Persist models under ~/.extra (the library default is a volatile temp dir).
+            cache_dir = Path.home() / ".extra" / "models" / "fastembed"
+            cache_dir.mkdir(parents=True, exist_ok=True)
+            _EMBED_MODEL = TextEmbedding(model_name="BAAI/bge-small-en-v1.5", cache_dir=str(cache_dir))
             logger.info("Initialized FastEmbed ONNX model (BAAI/bge-small-en-v1.5)")
         except Exception as ex:
             logger.debug("FastEmbed model not available, using deterministic fallback: %s", ex)

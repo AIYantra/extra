@@ -174,6 +174,10 @@ def get_bbox_center(bbox: Tuple[int, int, int, int]) -> Tuple[int, int]:
 NO_INTERACTIVE_DESKTOP = "no_interactive_desktop"
 
 NO_INTERACTIVE_DESKTOP_MESSAGES: Dict[str, str] = {
+    "macos_locked_or_asleep": (
+        "macOS cannot capture the screen right now: the display is asleep or the screen is locked. "
+        "Wake and unlock the Mac, then retry."
+    ),
     "session_disconnected": (
         "Windows has no active desktop to capture or control: this Remote Desktop session is "
         "disconnected. Reconnect to the session, or before disconnecting, redirect it to the "
@@ -536,7 +540,7 @@ class AbstractIndicatorController(ABC):
         pass
 
     @abstractmethod
-    def task_indicate_status(self, status: str, message: str = "") -> None:
+    def task_indicate_status(self, status: str, message: str = "", play_sound: bool = False) -> None:
         """Updates ambient status indicators."""
         pass
 

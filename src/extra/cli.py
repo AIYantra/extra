@@ -23,7 +23,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 try:
     from extra import __version__
 except Exception:
-    __version__ = "0.4.7"
+    __version__ = "0.4.8"
 
 from extra.core.capture import capture_screen
 from extra.core.focus import (
@@ -646,7 +646,12 @@ def cmd_doctor(args: Optional[argparse.Namespace] = None) -> int:
         elems = plane.inspect_active_window(max_elements=20)
         t_ax = (time.perf_counter() - t0) * 1000.0
         print(f"  UI Status:     Active & Operational ({len(elems)} elements inspected in {t_ax:.1f}ms)")
-        print("  [OK] Accessibility plane functional.")
+        if elems:
+            print("  [OK] Accessibility plane functional.")
+        else:
+            print(
+                "  [WARN] Accessibility returned 0 elements. Check Accessibility permission for this app/terminal and that a window is focused."
+            )
     except Exception as e:
         print(f"  [WARN] UI Inspection notice: {e}")
 
@@ -1698,7 +1703,9 @@ def sync_ai_rules_and_skills(repo_dir: Path) -> bool:
     # 2. Always-On Protocol: ~/.gemini/GEMINI.md
     gemini_md = user_home / ".gemini" / "GEMINI.md"
     gemini_md.parent.mkdir(parents=True, exist_ok=True)
-    gemini_md.write_text(rule_content, encoding="utf-8")
+    from extra.core.rule_block import upsert_file
+
+    upsert_file(gemini_md, rule_content)
     print(f"  [OK] Synchronized always-on protocol in {gemini_md}")
 
     # 3. Antigravity MCP Instructions & Tool Schemas

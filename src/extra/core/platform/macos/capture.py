@@ -9,16 +9,15 @@ from __future__ import annotations
 import logging
 import threading
 import time
-from typing import List, Optional, Tuple
+from typing import Any, List, Optional, Tuple
 
 from PIL import Image
 
 from extra.core.platform.base import (
     AbstractCaptureEngine,
     CaptureResult,
-    image_to_base64,
+    NoInteractiveDesktopError,
 )
-from extra.core.platform.macos.geometry import clamp_coordinates
 
 logger = logging.getLogger("extra.capture.macos")
 
@@ -31,6 +30,27 @@ try:
     import ScreenCaptureKit as SCK
 except ImportError:
     SCK = None
+
+
+def _is_true(value: object) -> bool:
+    """Strict truthiness for Quartz results: only a real True/1 counts (unknown means 'not locked')."""
+    return value is True or (isinstance(value, int) and not isinstance(value, bool) and value == 1)
+
+
+def _session_locked_or_display_asleep() -> bool:
+    """True only when Quartz positively reports a locked session or a sleeping main display."""
+    if CG is None:
+        return False
+    try:
+        session = CG.CGSessionCopyCurrentDictionary()
+        if session is not None and _is_true(session.get("CGSSessionScreenIsLocked", False)):
+            return True
+    except Exception:
+        pass
+    try:
+        return _is_true(CG.CGDisplayIsAsleep(CG.CGMainDisplayID()))
+    except Exception:
+        return False
 
 
 class ScreenCaptureEngine(AbstractCaptureEngine):
@@ -185,6 +205,10 @@ class ScreenCaptureEngine(AbstractCaptureEngine):
                 "Quartz.CoreGraphics is unavailable. Ensure pyobjc-framework-Quartz is installed."
             )
 
+        # A locked session or sleeping display makes ScreenCaptureKit wait out its timeout (~5 s per
+        # call). Skip it in that state, but still try Quartz: headless and virtual displays can report
+        # "asleep" while capture works. Only a failed Quartz capture becomes a structured error.
+        unavailable = _session_locked_or_display_asleep()
         if monitor_index == 0:
             cg_display_id = CG.CGMainDisplayID()
         else:
@@ -193,12 +217,15 @@ class ScreenCaptureEngine(AbstractCaptureEngine):
 
         # Try primary ScreenCaptureKit first, fallback to Quartz
         img = None
-        if self.prefer_sck:
+        if self.prefer_sck and not unavailable:
             img = self._capture_screencapturekit(cg_display_id, crop_box)
-
         if img is None:
-            img = self._capture_quartz(cg_display_id, crop_box)
-
+            try:
+                img = self._capture_quartz(cg_display_id, crop_box)
+            except RuntimeError:
+                if unavailable:
+                    raise NoInteractiveDesktopError("macos_locked_or_asleep") from None
+                raise
         duration_ms = (time.perf_counter() - t_start) * 1000.0
 
         return CaptureResult(
@@ -235,8 +262,6 @@ def capture_screen(
     return get_capture_engine().capture(monitor_index=monitor_index, crop_box=crop_box)
 
 
-def capture_roi(
-    left: int, top: int, right: int, bottom: int, monitor_index: int = 0
-) -> CaptureResult:
+def capture_roi(left: int, top: int, right: int, bottom: int, monitor_index: int = 0) -> CaptureResult:
     """Convenience function to capture a specific region of interest."""
     return capture_screen(monitor_index=monitor_index, crop_box=(left, top, right, bottom))

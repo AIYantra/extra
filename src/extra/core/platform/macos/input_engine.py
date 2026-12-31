@@ -133,8 +133,39 @@ MAC_KEY_MAP: Dict[str, int] = {
     "period": 47,
 }
 
-# Maximum characters allowed per CGEventKeyboardSetUnicodeString call
-MAX_UNICODE_CHUNK = 20
+# Characters (code points) delivered per CGEventKeyboardSetUnicodeString call.
+# Many AppKit targets read only the first character of a multi-character event,
+# so one code point per key-down/key-up pair is the only portable choice.
+MAX_UNICODE_CHUNK = 1
+
+# Characters typed as real keys: kVK_Return, kVK_Return (CR), kVK_Tab.
+_SPECIAL_KEYCODES = {"\n": 36, "\r": 36, "\t": 48}
+
+# Key-name aliases that mean "the platform command key" on macOS.
+_MODIFIER_ALIASES = {"win": "cmd", "windows": "cmd", "meta": "cmd", "super": "cmd"}
+
+
+def utf16_length(text: str) -> int:
+    """Number of UTF-16 code units in `text` (what CGEventKeyboardSetUnicodeString expects)."""
+    return len(text.encode("utf-16-le")) // 2
+
+
+def _modifier_flag_masks() -> Dict[int, int]:
+    """Maps modifier virtual keycodes to their CGEventFlags mask."""
+    if CG is None:
+        return {}
+    cmd, shift = CG.kCGEventFlagMaskCommand, CG.kCGEventFlagMaskShift
+    alt, ctrl = CG.kCGEventFlagMaskAlternate, CG.kCGEventFlagMaskControl
+    return {
+        55: cmd,
+        54: cmd,
+        56: shift,
+        60: shift,
+        58: alt,
+        61: alt,
+        59: ctrl,
+        62: ctrl,
+    }
 
 
 def _notify_indicator(
@@ -167,14 +198,25 @@ def instant_type(text: str, press_enter: bool = False) -> None:
         logger.warning("CoreGraphics unavailable; instant_type skipped.")
         return
 
-    # Ingest text in safe UTF-16 chunks
+    text = text.replace("\r\n", "\n")
+    # One code point per event; length is passed in UTF-16 code units so that
+    # non-BMP characters (emoji) are not truncated or over-read. Newline and tab are sent
+    # as real Return/Tab keys (a Unicode "\n" is ignored by many AppKit text views), and
+    # flags are cleared so a held or stuck modifier cannot turn typed text into shortcuts.
     if text:
         for i in range(0, len(text), MAX_UNICODE_CHUNK):
             chunk = text[i : i + MAX_UNICODE_CHUNK]
-            event = CG.CGEventCreateKeyboardEvent(None, 0, True)
-            CG.CGEventKeyboardSetUnicodeString(event, len(chunk), chunk)
-            CG.CGEventPost(CG.kCGHIDEventTap, event)
-
+            special = _SPECIAL_KEYCODES.get(chunk)
+            units = utf16_length(chunk)
+            for key_down in (True, False):
+                if special is not None:
+                    event = CG.CGEventCreateKeyboardEvent(None, special, key_down)
+                    CG.CGEventSetFlags(event, 0)
+                else:
+                    event = CG.CGEventCreateKeyboardEvent(None, 0, key_down)
+                    CG.CGEventSetFlags(event, 0)
+                    CG.CGEventKeyboardSetUnicodeString(event, units, chunk)
+                CG.CGEventPost(CG.kCGHIDEventTap, event)
     if press_enter:
         # Keycode 36 = kVK_Return
         kd = CG.CGEventCreateKeyboardEvent(None, 36, True)
@@ -185,13 +227,13 @@ def instant_type(text: str, press_enter: bool = False) -> None:
     _notify_indicator("type")
 
 
-def atomic_clipboard_paste(text: str, html: Optional[str] = None, restore_delay: float = 0.02) -> None:
+def atomic_clipboard_paste(text: str, html: Optional[str] = None, restore_delay: float = 0.15) -> None:
     """
     Safely injects massive text blocks or multi-line code snippets via NSPasteboard:
     1. Saves existing pasteboard items & types.
     2. Writes target text with NSPasteboardTypeString.
     3. Triggers hardware Command+V.
-    4. Restores original pasteboard contents within 20ms.
+    4. Restores original pasteboard contents after the target app has read the paste.
     """
     if NSPasteboard is None:
         instant_type(text)
@@ -530,30 +572,52 @@ def mouse_scroll(delta: int, horizontal: bool = False) -> None:
 def send_hotkey(keys: List[str]) -> None:
     """
     Dispatches a synchronized hotkey sequence using macOS virtual keycodes.
-    Presses all keys sequentially, then releases them in reverse order.
+    Modifier keys are pressed first and their CGEventFlags are stamped on every
+    following event, because posting a bare modifier keycode does not make the
+    system treat later key events as modified (Cmd+V would type a literal 'v').
+    Unknown key names abort the whole combo (a partial combo such as a bare Cmd press
+    is worse than doing nothing), and modifiers are always released, even on error.
     """
     if not keys or CG is None:
         return
-
-    vk_codes: List[int] = []
+    mod_masks = _modifier_flag_masks()
+    modifiers: List[int] = []
+    others: List[int] = []
+    unknown: List[str] = []
     for k in keys:
-        clean = k.lower().strip()
-        if clean in MAC_KEY_MAP:
-            vk_codes.append(MAC_KEY_MAP[clean])
-        elif len(clean) == 1 and clean.isalpha():
-            vk_codes.append(MAC_KEY_MAP.get(clean, 0))
+        clean = _MODIFIER_ALIASES.get(k.lower().strip(), k.lower().strip())
+        if clean not in MAC_KEY_MAP:
+            unknown.append(k)
+            continue
+        vk = MAC_KEY_MAP[clean]
+        (modifiers if vk in mod_masks else others).append(vk)
+    if unknown:
+        logger.warning("send_hotkey: unknown key name(s) %s; hotkey %s not sent", unknown, list(keys))
+        return
+    mask = 0
+    for vk in modifiers:
+        mask |= mod_masks[vk]
 
-    # Press down in order
-    for vk in vk_codes:
-        event = CG.CGEventCreateKeyboardEvent(None, vk, True)
+    def _post(vk: int, down: bool, flags: int) -> None:
+        event = CG.CGEventCreateKeyboardEvent(None, vk, down)
+        CG.CGEventSetFlags(event, flags)
         CG.CGEventPost(CG.kCGHIDEventTap, event)
-    time.sleep(0.02)
 
-    # Release up in reverse order
-    for vk in reversed(vk_codes):
-        event = CG.CGEventCreateKeyboardEvent(None, vk, False)
-        CG.CGEventPost(CG.kCGHIDEventTap, event)
-
+    running = 0
+    pressed: List[int] = []
+    try:
+        for vk in modifiers:
+            running |= mod_masks[vk]
+            _post(vk, True, running)
+            pressed.append(vk)
+        for vk in others:
+            _post(vk, True, mask)
+            _post(vk, False, mask)
+        time.sleep(0.02)
+    finally:
+        for vk in reversed(pressed):
+            running &= ~mod_masks[vk]
+            _post(vk, False, running)
     _notify_indicator("hotkey")
 
 

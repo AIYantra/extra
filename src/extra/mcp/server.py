@@ -144,7 +144,7 @@ logger = logging.getLogger("extra.mcp")
 try:
     from extra import __version__ as _EXTRA_VERSION
 except ImportError:
-    _EXTRA_VERSION = "0.4.7"
+    _EXTRA_VERSION = "0.4.8"
 
 
 # Initialize Server
@@ -423,6 +423,7 @@ def extra_screenshot(
 
             workspace_dir.mkdir(parents=True, exist_ok=True)
 
+            _prune_screenshot_dir(workspace_dir)
             filename = f"screenshot_{int(time.time() * 1000)}.png"
 
             target_path = workspace_dir / filename
@@ -826,13 +827,15 @@ def extra_click(
 
     local_x, local_y = _monitor_local_point(phys_x, phys_y, monitor_index)
 
+    # Clamp the centre into the capture so an off-screen target cannot yield an inverted crop box.
+    _roi_cx = min(max(local_x, 0), max(cap_before.width - 1, 0))
+    _roi_cy = min(max(local_y, 0), max(cap_before.height - 1, 0))
     roi_box = (
-        max(0, local_x - 100),
-        max(0, local_y - 100),
-        min(cap_before.width, max(1, local_x + 100)),
-        min(cap_before.height, max(1, local_y + 100)),
+        max(0, _roi_cx - 100),
+        max(0, _roi_cy - 100),
+        min(cap_before.width, _roi_cx + 100),
+        min(cap_before.height, _roi_cy + 100),
     )
-
     roi_before = cap_before.image.crop(roi_box)
 
     _click_profile = str(profile or "normal").strip().lower()
@@ -1567,7 +1570,7 @@ def extra_subtask_run(
         unwanted_elements=unwanted_elements,
         timeout_sec=timeout_sec,
         mode=mode,
-        cancel_check=lambda: bool(_is_engine_paused or _stall_breaker.is_paused),
+        cancel_check=_engine_cancel_requested,
     )
 
     res_dict = res.to_dict()
@@ -1927,7 +1930,7 @@ def extra_browser(
 ) -> Dict[str, Any]:
     """
 
-    Executes web automation via Microsoft Edge / Playwright without vision overhead.
+    Executes web automation via a Chromium browser (Playwright) without vision overhead.
 
     Supports autonomous Web-to-API network sniffing and fast-path client synthesis.
 
@@ -2008,6 +2011,9 @@ def extra_browser(
         )
     except ValueError as err:
         return {"success": False, "error": str(err)}
+    except Exception as err:  # Playwright Error / TimeoutError, dead ports, missing selectors
+        logger.debug("extra_browser '%s' failed: %s", action, err)
+        return {"success": False, "error": f"{type(err).__name__}: {err}", "error_type": type(err).__name__}
 
 
 @server.tool()
@@ -2496,7 +2502,7 @@ def extra_stroke(
         duration=duration,
         smooth=smooth,
         monitor_index=monitor_index,
-        cancel_check=lambda: bool(_is_engine_paused or _stall_breaker.is_paused),
+        cancel_check=_engine_cancel_requested,
     )
 
     duration_ms = (time.perf_counter() - t0) * 1000.0
@@ -2848,7 +2854,7 @@ def extra_batch_actions(
         actions,
         auto_settle=effective_settle,
         auto_distill=auto_distill,
-        cancel_check=lambda: bool(_is_engine_paused or _stall_breaker.is_paused),
+        cancel_check=_engine_cancel_requested,
     )
 
     _stall_breaker.reset()
@@ -5259,6 +5265,64 @@ def _engine_process_elevated() -> bool:
 
 
 _is_engine_paused: bool = False
+
+
+def _prune_screenshot_dir(directory: Any, keep: Optional[int] = None) -> None:
+    """Keeps the newest `keep` auto-saved screenshots (EXTRA_SCREENSHOT_MAX, default 200)."""
+    try:
+        limit = keep if keep is not None else int(os.environ.get("EXTRA_SCREENSHOT_MAX", "200"))
+        if limit <= 0:
+            return
+        files = sorted(directory.glob("screenshot_*.png"), key=lambda p: p.stat().st_mtime)
+        for old in files[: max(0, len(files) - (limit - 1))]:
+            old.unlink(missing_ok=True)
+    except Exception:
+        pass
+
+
+_FAILSAFE_POLL_INTERVAL_SEC = 0.1
+_FAILSAFE_DWELL_SEC = 0.3
+_failsafe_state: Dict[str, Any] = {"last_poll": 0.0, "corner_since": None, "tripped": False}
+
+
+def _corner_failsafe_tripped() -> bool:
+    """Human fail-safe: the cursor held in the top-left screen corner (0, 0) cancels automation.
+
+    The position is polled at most every 100 ms (the query can be a syscall) and the cursor must
+    stay in the corner for 300 ms, so an engine-driven drag or stroke that merely passes through
+    (0, 0) does not cancel itself. Set EXTRA_DISABLE_CORNER_FAILSAFE=1 to turn it off.
+    """
+    if os.environ.get("EXTRA_DISABLE_CORNER_FAILSAFE", "").strip().lower() in ("1", "true", "yes"):
+        return False
+    now = time.monotonic()
+    state = _failsafe_state
+    if now - state["last_poll"] < _FAILSAFE_POLL_INTERVAL_SEC:
+        return bool(state["tripped"])
+    state["last_poll"] = now
+    try:
+        from extra.core.geometry import get_cursor_position
+
+        pos = get_cursor_position()
+        at_corner = bool(pos) and tuple(pos)[:2] == (0, 0)
+    except Exception:
+        at_corner = False
+    if not at_corner:
+        state["corner_since"] = None
+        state["tripped"] = False
+    else:
+        if state["corner_since"] is None:
+            state["corner_since"] = now
+        state["tripped"] = (now - state["corner_since"]) >= _FAILSAFE_DWELL_SEC
+    return bool(state["tripped"])
+
+
+def _engine_cancel_requested() -> bool:
+    """Cancel predicate for action batches: engine paused, stall-breaker paused, or the corner fail-safe."""
+    if _is_engine_paused or _stall_breaker.is_paused:
+        return True
+    return _corner_failsafe_tripped()
+
+
 _last_dispatched_action: Dict[str, Any] = {
     "intent": "",
     "timestamp": 0,

@@ -272,7 +272,9 @@ class TestAccelerationSuite(unittest.TestCase):
             base_dir=self.temp_dir,
             deletes=[sys_dir],
         )
-        self.assertTrue(del_sys_res["success"])
+        # A delete that removed nothing is reported as a failure, not success.
+        self.assertFalse(del_sys_res["success"])
+        self.assertTrue(del_sys_res["blocked"])
         self.assertEqual(del_sys_res["deleted_count"], 0)
         self.assertIn("Protected system path blocked", del_sys_res["items"][0]["error"])
 

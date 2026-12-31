@@ -1,4 +1,5 @@
 ---
+name: extra-automation
 trigger: always_on
 description: Mandatory high-speed macOS desktop automation protocol whenever using Extra MCP tools (extra_*) or executing computer use on macOS.
 ---
@@ -29,6 +30,7 @@ Whenever automating macOS desktop applications or executing computer use:
     Signals task completion: flashes emerald green border, plays acoustic chime, and dissolves indicators.
   - `extra_indicate_status`: `call_mcp_tool(ServerName="extra", ToolName="extra_indicate_status", Arguments={"status": "active"|"complete"|"idle", "message": "..."})`
 - **Execute Immediately:** On Turn 1, jump directly to calling `call_mcp_tool(ServerName="extra", ...)` without calling `list_dir` or `view_file` on `mcp/extra/`.
+- **Hidden tools:** The default core profile exposes only a subset of tools. If a call reports an unknown tool, run `extra_tool_search` for it and invoke it through `extra_call_tool`.
 
 ### 1. The Live Computer Use Mandate (NO Headless/Silent Execution)
 - **Computer use MUST happen LIVE on the macOS desktop.**

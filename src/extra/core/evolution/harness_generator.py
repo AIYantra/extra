@@ -164,11 +164,9 @@ class HarnessSynthesizer:
     }
 
     def __init__(self, work_dir: Optional[Path] = None):
-        self.work_dir = (
-            work_dir
-            or Path(os.environ.get("USERPROFILE", os.getcwd())) / ".extra" / "workspace" / "harness_synthesis"
-        )
-        self.work_dir.mkdir(parents=True, exist_ok=True)
+        self.work_dir = work_dir or Path.home() / ".extra" / "workspace" / "harness_synthesis"
+        # Directories are created on demand by the code that writes into them, so
+        # importing this module never touches the filesystem.
 
     def resolve_source(self, software_path_or_repo: str) -> Tuple[Path, str]:
         """
@@ -621,7 +619,7 @@ class SessionManager:
     """Manages active CLI session state with transactional JSON locking."""
 
     def __init__(self, session_dir: Optional[Path] = None):
-        home = Path(os.environ.get("USERPROFILE", os.environ.get("HOME", ".")))
+        home = Path(os.environ.get("USERPROFILE") or os.environ.get("HOME") or Path.home())
         self.session_dir = session_dir or (home / ".extra" / "sessions")
         self.session_dir.mkdir(parents=True, exist_ok=True)
         self.session_file = self.session_dir / "active_session.json"
@@ -1221,9 +1219,12 @@ call_mcp_tool(
         }
 
 
-# Singleton instance
-_harness_synthesizer = HarnessSynthesizer()
+# Lazily created singleton (no filesystem access at import time)
+_harness_synthesizer: Optional[HarnessSynthesizer] = None
 
 
 def get_harness_synthesizer() -> HarnessSynthesizer:
+    global _harness_synthesizer
+    if _harness_synthesizer is None:
+        _harness_synthesizer = HarnessSynthesizer()
     return _harness_synthesizer

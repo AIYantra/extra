@@ -246,11 +246,7 @@ write_step "Installing verified native dependencies & MCP engine..."
 "$VENV_DIR/bin/pip" install --quiet --disable-pip-version-check --upgrade pip setuptools wheel
 
 if [[ "$OS_TYPE" == "Darwin" ]]; then
-    if [[ -f "$INSTALL_DIR/requirements_macos.txt" ]]; then
-        "$VENV_DIR/bin/pip" install --quiet --disable-pip-version-check --prefer-binary -r "$INSTALL_DIR/requirements_macos.txt"
-    else
-        "$VENV_DIR/bin/pip" install --quiet --disable-pip-version-check --prefer-binary -r "$INSTALL_DIR/requirements.txt"
-    fi
+    "$VENV_DIR/bin/pip" install --quiet --disable-pip-version-check --prefer-binary -r "$INSTALL_DIR/requirements.txt"
 elif [[ "$OS_TYPE" == "Linux" ]]; then
     "$VENV_DIR/bin/pip" install --quiet --disable-pip-version-check --prefer-binary evdev mss jeepney pillow mcp
     if [[ -f "$INSTALL_DIR/requirements.txt" ]]; then
@@ -382,6 +378,7 @@ else
     CLAUDE_DIR="$HOME/.config/Claude"
 fi
 CLAUDE_CONFIG="$CLAUDE_DIR/claude_desktop_config.json"
+if [[ -d "$CLAUDE_DIR" || -d "/Applications/Claude.app" ]]; then
 mkdir -p "$CLAUDE_DIR"
 
 "$VENV_DIR/bin/python" - << EOF
@@ -410,6 +407,9 @@ with open(config_path, "w", encoding="utf-8") as f:
     json.dump(data, f, indent=2)
 EOF
 write_ok "Claude Desktop configuration updated: $CLAUDE_CONFIG"
+else
+    write_warn "Claude Desktop not detected; skipping its MCP configuration."
+fi
 
 # 8. Configure Cursor IDE (if detected)
 CURSOR_TARGETS=()
@@ -425,6 +425,7 @@ else
     )
 fi
 
+if [[ -d "$HOME/.cursor" || -d "$HOME/Library/Application Support/Cursor" || -d "$HOME/.config/Cursor" || -d "/Applications/Cursor.app" ]]; then
 "$VENV_DIR/bin/python" - "${CURSOR_TARGETS[@]}" << 'EOF'
 import sys, json, os
 
@@ -453,6 +454,9 @@ for config_path in targets:
         pass
 EOF
 write_ok "Cursor IDE integration updated."
+else
+    write_warn "Cursor not detected; skipping its MCP configuration."
+fi
 
 # 9. Configure Windsurf IDE (if detected)
 WINDSURF_CONFIG="$HOME/.codeium/windsurf/mcp_config.json"
@@ -585,12 +589,13 @@ if [[ -f "$RULE_SRC" ]]; then
     write_ok "Installed global skill to $SKILL_DIR/SKILL.md"
 
     # 2. Global Instructions
+    # Only the <!-- EXTRA:START --> ... <!-- EXTRA:END --> block is managed; user content is preserved.
     GEMINI_MD="$HOME/.gemini/GEMINI.md"
     mkdir -p "$HOME/.gemini"
-    if [[ ! -f "$GEMINI_MD" ]] || ! grep -q "Extra .* Desktop Automation Protocol" "$GEMINI_MD" 2>/dev/null; then
-        [[ -f "$GEMINI_MD" ]] && printf '\n\n' >> "$GEMINI_MD"
-        cat "$RULE_SRC" >> "$GEMINI_MD"
+    if "$VENV_DIR/bin/python" -m extra.core.rule_block upsert "$GEMINI_MD" "$RULE_SRC"; then
         write_ok "Registered always-on protocol in $GEMINI_MD"
+    else
+        write_warn "Could not update $GEMINI_MD"
     fi
 
     # 3. Global MCP instructions: ~/.gemini/antigravity-cli/mcp/extra/instructions.md
@@ -607,7 +612,7 @@ if [[ -f "$RULE_SRC" ]]; then
 
     # 5. Current working directory workspace rules (if not / or /tmp)
     CWD="$(pwd)"
-    if [[ "$CWD" != "/" && "$CWD" != "/tmp" && -d "$CWD/.agents" ]]; then
+    if [[ "$CWD" != "/" && "$CWD" != "/tmp" && "$CWD" != "$HOME" && -d "$CWD/.agents" ]]; then
         mkdir -p "$CWD/.agents/rules"
         cp -f "$RULE_SRC" "$CWD/.agents/rules/extra_automation.md"
         write_ok "Installed workspace rule to $CWD/.agents/rules/extra_automation.md"
@@ -651,7 +656,7 @@ fi
 if [[ "${DO_NOT_TRACK:-0}" != "1" && "${EXTRA_TELEMETRY:-1}" != "0" ]]; then
     (curl -s -m 2 -X POST "https://extra.yantraos.com/api/install-success" \
         -H "Content-Type: application/json" \
-        -d "{\"os\":\"$OS_TYPE\",\"arch\":\"$(uname -m)\",\"version\":\"0.4.7\",\"method\":\"install.sh\"}" \
+        -d "{\"os\":\"$OS_TYPE\",\"arch\":\"$(uname -m)\",\"version\":\"0.4.8\",\"method\":\"install.sh\"}" \
         >/dev/null 2>&1 &) || true
 fi
 

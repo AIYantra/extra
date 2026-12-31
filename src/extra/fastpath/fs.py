@@ -462,19 +462,29 @@ def execute_fs_batch(
                 deleted.append({"path": str(p), "deleted": True})
             elif p.is_dir():
                 shutil.rmtree(str(p), ignore_errors=True)
-                deleted.append({"path": str(p), "deleted": True})
+                if p.exists():
+                    deleted.append(
+                        {"path": str(p), "deleted": False, "error": "Directory could not be fully removed"}
+                    )
+                else:
+                    deleted.append({"path": str(p), "deleted": True})
             else:
                 deleted.append({"path": str(p), "deleted": False, "error": "Not found"})
 
         dur_ms = (time.perf_counter() - t0) * 1000.0
-        return {
-            "success": True,
+        failed = [d for d in deleted if not d.get("deleted")]
+        out = {
+            "success": not failed,
             "operation": "delete",
             "snapshot_id": pre_snapshot_id,
-            "deleted_count": len([d for d in deleted if d.get("deleted")]),
+            "deleted_count": len(deleted) - len(failed),
             "items": deleted,
             "duration_ms": round(dur_ms, 2),
         }
+        if failed:
+            out["failed_count"] = len(failed)
+            out["blocked"] = any("blocked" in str(d.get("error", "")) for d in failed)
+        return out
 
     else:
         return {

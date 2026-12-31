@@ -8,10 +8,11 @@ from __future__ import annotations
 
 import json
 import os
-from pathlib import Path
+import re
 import shutil
 import subprocess
 import time
+from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple
 
 from extra.core.platform.base import AbstractShellLauncher, LaunchResult
@@ -21,32 +22,122 @@ from extra.core.platform.macos.focus import (
 )
 
 BUILTIN_MAC_APP_REGISTRY: Dict[str, Dict[str, str]] = {
-    "calc": {"target": "Calculator", "bundle": "/System/Applications/Calculator.app", "proc": "Calculator", "type": "app"},
-    "calculator": {"target": "Calculator", "bundle": "/System/Applications/Calculator.app", "proc": "Calculator", "type": "app"},
-    "notepad": {"target": "TextEdit", "bundle": "/System/Applications/TextEdit.app", "proc": "TextEdit", "type": "app"},
-    "textedit": {"target": "TextEdit", "bundle": "/System/Applications/TextEdit.app", "proc": "TextEdit", "type": "app"},
-    "explorer": {"target": "Finder", "bundle": "/System/Library/CoreServices/Finder.app", "proc": "Finder", "type": "app"},
-    "finder": {"target": "Finder", "bundle": "/System/Library/CoreServices/Finder.app", "proc": "Finder", "type": "app"},
-    "settings": {"target": "System Settings", "bundle": "/System/Applications/System Settings.app", "proc": "System Settings", "type": "app"},
-    "terminal": {"target": "Terminal", "bundle": "/System/Applications/Utilities/Terminal.app", "proc": "Terminal", "type": "app"},
+    "calc": {
+        "target": "Calculator",
+        "bundle": "/System/Applications/Calculator.app",
+        "proc": "Calculator",
+        "type": "app",
+    },
+    "calculator": {
+        "target": "Calculator",
+        "bundle": "/System/Applications/Calculator.app",
+        "proc": "Calculator",
+        "type": "app",
+    },
+    "notepad": {
+        "target": "TextEdit",
+        "bundle": "/System/Applications/TextEdit.app",
+        "proc": "TextEdit",
+        "type": "app",
+    },
+    "textedit": {
+        "target": "TextEdit",
+        "bundle": "/System/Applications/TextEdit.app",
+        "proc": "TextEdit",
+        "type": "app",
+    },
+    "explorer": {
+        "target": "Finder",
+        "bundle": "/System/Library/CoreServices/Finder.app",
+        "proc": "Finder",
+        "type": "app",
+    },
+    "finder": {
+        "target": "Finder",
+        "bundle": "/System/Library/CoreServices/Finder.app",
+        "proc": "Finder",
+        "type": "app",
+    },
+    "settings": {
+        "target": "System Settings",
+        "bundle": "/System/Applications/System Settings.app",
+        "proc": "System Settings",
+        "type": "app",
+    },
+    "terminal": {
+        "target": "Terminal",
+        "bundle": "/System/Applications/Utilities/Terminal.app",
+        "proc": "Terminal",
+        "type": "app",
+    },
     "iterm": {"target": "iTerm2", "bundle": "/Applications/iTerm.app", "proc": "iTerm2", "type": "app"},
     "iterm2": {"target": "iTerm2", "bundle": "/Applications/iTerm.app", "proc": "iTerm2", "type": "app"},
     "safari": {"target": "Safari", "bundle": "/Applications/Safari.app", "proc": "Safari", "type": "browser"},
-    "chrome": {"target": "Google Chrome", "bundle": "/Applications/Google Chrome.app", "proc": "Google Chrome", "type": "browser"},
-    "edge": {"target": "Microsoft Edge", "bundle": "/Applications/Microsoft Edge.app", "proc": "Microsoft Edge", "type": "browser"},
-    "brave": {"target": "Brave Browser", "bundle": "/Applications/Brave Browser.app", "proc": "Brave Browser", "type": "browser"},
-    "firefox": {"target": "Firefox", "bundle": "/Applications/Firefox.app", "proc": "firefox", "type": "browser"},
-    "paint": {"target": "Preview", "bundle": "/System/Applications/Preview.app", "proc": "Preview", "type": "app"},
-    "preview": {"target": "Preview", "bundle": "/System/Applications/Preview.app", "proc": "Preview", "type": "app"},
-    "photos": {"target": "Photos", "bundle": "/System/Applications/Photos.app", "proc": "Photos", "type": "app"},
-    "code": {"target": "Visual Studio Code", "bundle": "/Applications/Visual Studio Code.app", "proc": "Code", "type": "app"},
-    "vscode": {"target": "Visual Studio Code", "bundle": "/Applications/Visual Studio Code.app", "proc": "Code", "type": "app"},
+    "chrome": {
+        "target": "Google Chrome",
+        "bundle": "/Applications/Google Chrome.app",
+        "proc": "Google Chrome",
+        "type": "browser",
+    },
+    "edge": {
+        "target": "Microsoft Edge",
+        "bundle": "/Applications/Microsoft Edge.app",
+        "proc": "Microsoft Edge",
+        "type": "browser",
+    },
+    "brave": {
+        "target": "Brave Browser",
+        "bundle": "/Applications/Brave Browser.app",
+        "proc": "Brave Browser",
+        "type": "browser",
+    },
+    "firefox": {
+        "target": "Firefox",
+        "bundle": "/Applications/Firefox.app",
+        "proc": "firefox",
+        "type": "browser",
+    },
+    "paint": {
+        "target": "Preview",
+        "bundle": "/System/Applications/Preview.app",
+        "proc": "Preview",
+        "type": "app",
+    },
+    "preview": {
+        "target": "Preview",
+        "bundle": "/System/Applications/Preview.app",
+        "proc": "Preview",
+        "type": "app",
+    },
+    "photos": {
+        "target": "Photos",
+        "bundle": "/System/Applications/Photos.app",
+        "proc": "Photos",
+        "type": "app",
+    },
+    "code": {
+        "target": "Visual Studio Code",
+        "bundle": "/Applications/Visual Studio Code.app",
+        "proc": "Code",
+        "type": "app",
+    },
+    "vscode": {
+        "target": "Visual Studio Code",
+        "bundle": "/Applications/Visual Studio Code.app",
+        "proc": "Code",
+        "type": "app",
+    },
     "vlc": {"target": "VLC", "bundle": "/Applications/VLC.app", "proc": "VLC", "type": "app"},
     "blender": {"target": "Blender", "bundle": "/Applications/Blender.app", "proc": "Blender", "type": "app"},
     "canva": {"target": "Canva", "bundle": "/Applications/Canva.app", "proc": "Canva", "type": "app"},
     "clock": {"target": "Clock", "bundle": "/System/Applications/Clock.app", "proc": "Clock", "type": "app"},
     "timer": {"target": "Clock", "bundle": "/System/Applications/Clock.app", "proc": "Clock", "type": "app"},
-    "calendar": {"target": "Calendar", "bundle": "/System/Applications/Calendar.app", "proc": "Calendar", "type": "app"},
+    "calendar": {
+        "target": "Calendar",
+        "bundle": "/System/Applications/Calendar.app",
+        "proc": "Calendar",
+        "type": "app",
+    },
     "mail": {"target": "Mail", "bundle": "/System/Applications/Mail.app", "proc": "Mail", "type": "app"},
 }
 
@@ -198,12 +289,25 @@ def resolve_executable(name: str, auto_register: bool = True) -> Optional[str]:
     return name
 
 
+_CHROMIUM_TOKENS = {"chrome", "chromium", "brave", "edge", "vivaldi", "opera", "arc"}
+
+
+def is_chromium_target(app_spec: str) -> bool:
+    """True when `app_spec` (an app name or .app path) is a Chromium-family browser.
+
+    Matches whole words only, so "Search" or "Arcade" never count as "arc".
+    """
+    words = set(re.findall(r"[a-z0-9]+", str(app_spec).lower()))
+    return bool(words & _CHROMIUM_TOKENS)
+
+
 def launch_app(
     app_name: str,
     args: Optional[List[str]] = None,
     wait_for_window: bool = True,
     timeout: float = 3.0,
     maximize: bool = False,
+    profile: Optional[str] = None,
 ) -> LaunchResult:
     """
     Launches an application or URI on macOS deterministically using `/usr/bin/open`.
@@ -234,7 +338,7 @@ def launch_app(
     if target.endswith(".app") or (reg_entry and reg_entry.get("type") in ("app", "browser")):
         app_spec = reg_entry["target"] if reg_entry else target
         cmd.extend(["-a", app_spec])
-        
+
         # In macOS, files to open with an app precede --args
         file_args: List[str] = []
         flag_args: List[str] = []
@@ -244,7 +348,13 @@ def launch_app(
                     file_args.append(a)
                 else:
                     flag_args.append(a)
-        
+        if profile and is_chromium_target(app_spec):
+            # Chromium-family browsers select a user profile via --profile-directory. `open -n`
+            # starts a new instance so the flag is honoured even when the browser is already running
+            # (the instance hands off to the running process with that profile).
+            flag_args.append(f"--profile-directory={profile}")
+            if "-n" not in cmd:
+                cmd.insert(1, "-n")
         if file_args:
             cmd.extend(file_args)
         if flag_args:
@@ -297,7 +407,9 @@ def launch_app(
                     matched_pid = win.process_id
                     break
                 # Target title match
-                if target.lower() in win.title.lower() or (reg_entry and reg_entry["target"].lower() in win.title.lower()):
+                if target.lower() in win.title.lower() or (
+                    reg_entry and reg_entry["target"].lower() in win.title.lower()
+                ):
                     matched_hwnd = win.hwnd
                     matched_title = win.title
                     matched_pid = win.process_id
@@ -308,6 +420,7 @@ def launch_app(
                 if maximize:
                     try:
                         from extra.core.platform.macos.focus import snap_window
+
                         snap_window(matched_hwnd, "maximize")
                     except Exception:
                         pass
@@ -346,6 +459,7 @@ class MacShellLauncher(AbstractShellLauncher):
         wait_for_window: bool = True,
         timeout: float = 5.0,
         maximize: bool = False,
+        profile: Optional[str] = None,
     ) -> LaunchResult:
         return launch_app(
             app_name=app_name,
@@ -353,6 +467,7 @@ class MacShellLauncher(AbstractShellLauncher):
             wait_for_window=wait_for_window,
             timeout=timeout,
             maximize=maximize,
+            profile=profile,
         )
 
     def open_uri(self, uri: str) -> bool:
@@ -377,11 +492,12 @@ class MacShellLauncher(AbstractShellLauncher):
         app_type: str = "app",
         persist: bool = True,
     ) -> bool:
-        return register_app(name=name, target=target, bundle=bundle, proc=proc, app_type=app_type, persist=persist)
+        return register_app(
+            name=name, target=target, bundle=bundle, proc=proc, app_type=app_type, persist=persist
+        )
 
     def get_registered_apps(self) -> Dict[str, Dict[str, str]]:
         return get_registered_apps()
 
     def load_user_registry(self, custom_path: Optional[Path] = None) -> Dict[str, Dict[str, str]]:
         return load_user_registry(custom_path=custom_path)
-
