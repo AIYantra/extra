@@ -4,7 +4,7 @@ class Extra < Formula
   desc "Flashless Linux, Windows & macOS Computer-Use Engine & MCP Server"
   homepage "https://extra.yantraos.com"
   url "https://github.com/AIYantra/extra/archive/refs/tags/v0.4.8.tar.gz"
-  sha256 "8ef750f62ad4d4819cca9cf4e5b1619341d9f77095196d1d6c46f970f304a497"
+  sha256 "0c5698b4e156c4a8324941362ad1550dc052237d51ae59d38ba6a3b4a0b1d4c4"
   license "MIT"
 
   depends_on "python@3.12"
