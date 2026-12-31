@@ -7,7 +7,7 @@ app alias resolution, and launch command formatting without requiring real macOS
 from __future__ import annotations
 
 import unittest
-from unittest.mock import MagicMock, call, patch
+from unittest.mock import MagicMock, patch
 
 from extra.core.platform.base import AbstractFocusManager, AbstractShellLauncher, WindowInfo
 from extra.core.platform.macos.focus import (
@@ -15,12 +15,9 @@ from extra.core.platform.macos.focus import (
     find_window_by_title,
     find_windows_by_process,
     force_activate_window,
-    get_foreground_window,
-    get_window_info,
     list_windows,
 )
 from extra.core.platform.macos.shell import (
-    MAC_APP_REGISTRY,
     MacShellLauncher,
     launch_app,
     open_uri,
@@ -121,9 +118,11 @@ class TestMacOSFocusManager(unittest.TestCase):
         # Test exact match not matching partial
         self.assertIsNone(find_window_by_title("calc", exact=True))
 
+    @patch("extra.core.platform.macos.focus._pump_runloop")
+    @patch("extra.core.platform.macos.focus.get_foreground_window")
     @patch("extra.core.platform.macos.focus.get_window_info")
     @patch("extra.core.platform.macos.focus.NSRunningApplication")
-    def test_force_activate_window_nsrunningapp(self, mock_nsapp, mock_get_info):
+    def test_force_activate_window_nsrunningapp(self, mock_nsapp, mock_get_info, mock_fg, _pump):
         mock_get_info.return_value = WindowInfo(
             hwnd=301,
             title="Calculator",
@@ -138,17 +137,20 @@ class TestMacOSFocusManager(unittest.TestCase):
         mock_app_instance = MagicMock()
         mock_app_instance.activateWithOptions_.return_value = True
         mock_nsapp.runningApplicationWithProcessIdentifier_.return_value = mock_app_instance
-
+        # Success is judged by the real frontmost app, not activateWithOptions_'s return value.
+        mock_fg.return_value = mock_get_info.return_value
         success = force_activate_window(301)
         self.assertTrue(success)
         mock_nsapp.runningApplicationWithProcessIdentifier_.assert_called_once_with(5000)
         mock_app_instance.activateWithOptions_.assert_called_once()
 
+    @patch("extra.core.platform.macos.focus._pump_runloop")
+    @patch("extra.core.platform.macos.focus.get_foreground_window")
     @patch("extra.core.platform.macos.focus.subprocess.run")
     @patch("extra.core.platform.macos.focus.get_window_info")
     @patch("extra.core.platform.macos.focus.NSRunningApplication")
     def test_force_activate_window_applescript_fallback(
-        self, mock_nsapp, mock_get_info, mock_subproc
+        self, mock_nsapp, mock_get_info, mock_subproc, mock_fg, _pump
     ):
         mock_get_info.return_value = WindowInfo(
             hwnd=302,
@@ -165,16 +167,61 @@ class TestMacOSFocusManager(unittest.TestCase):
         mock_app_instance = MagicMock()
         mock_app_instance.activateWithOptions_.return_value = False
         mock_nsapp.runningApplicationWithProcessIdentifier_.return_value = mock_app_instance
-
-        # AppleScript succeeds
+        mock_app_instance.bundleIdentifier.return_value = "com.apple.Preview"
+        target = mock_get_info.return_value
+        other = WindowInfo(
+            hwnd=1,
+            title="Terminal",
+            class_name="NSWindow",
+            process_id=1,
+            process_name="Terminal",
+            rect=(0, 0, 10, 10),
+            is_visible=True,
+            is_minimized=False,
+        )
+        # Preview only becomes frontmost after the AppleScript fallback runs.
+        mock_fg.side_effect = lambda: target if mock_subproc.called else other
         mock_subproc.return_value = MagicMock(returncode=0)
-
         success = force_activate_window(302)
         self.assertTrue(success)
         mock_subproc.assert_called_once()
         args = mock_subproc.call_args[0][0]
         self.assertIn("osascript", args[0])
-        self.assertIn('tell application "Preview" to activate', args[2])
+        self.assertIn('tell application id "com.apple.Preview"', args[2])
+
+    @patch("extra.core.platform.macos.focus._pump_runloop")
+    @patch("extra.core.platform.macos.focus.get_foreground_window")
+    @patch("extra.core.platform.macos.focus.subprocess.run")
+    @patch("extra.core.platform.macos.focus.get_window_info")
+    @patch("extra.core.platform.macos.focus.NSRunningApplication")
+    def test_force_activate_window_reports_failure_when_app_stays_behind(
+        self, mock_nsapp, mock_get_info, mock_subproc, mock_fg, _pump
+    ):
+        mock_get_info.return_value = WindowInfo(
+            hwnd=303,
+            title="Notes",
+            class_name="NSWindow",
+            process_id=5002,
+            process_name="Notes",
+            rect=(0, 0, 800, 600),
+            is_visible=True,
+            is_minimized=False,
+        )
+        mock_app_instance = MagicMock()
+        mock_app_instance.activateWithOptions_.return_value = True  # macOS 15 says yes, does nothing
+        mock_nsapp.runningApplicationWithProcessIdentifier_.return_value = mock_app_instance
+        mock_fg.return_value = WindowInfo(
+            hwnd=1,
+            title="Terminal",
+            class_name="NSWindow",
+            process_id=1,
+            process_name="Terminal",
+            rect=(0, 0, 10, 10),
+            is_visible=True,
+            is_minimized=False,
+        )
+        mock_subproc.return_value = MagicMock(returncode=0)
+        self.assertFalse(force_activate_window(303))
 
 
 class TestMacOSShellLauncher(unittest.TestCase):
@@ -208,9 +255,7 @@ class TestMacOSShellLauncher(unittest.TestCase):
 
         res = launch_app("notepad", args=["/tmp/note.txt", "-g"], wait_for_window=False)
         self.assertTrue(res.success)
-        mock_popen.assert_called_once_with(
-            ["open", "-a", "TextEdit", "/tmp/note.txt", "--args", "-g"]
-        )
+        mock_popen.assert_called_once_with(["open", "-a", "TextEdit", "/tmp/note.txt", "--args", "-g"])
 
     @patch("extra.core.platform.macos.shell.subprocess.Popen")
     def test_open_uri(self, mock_popen):

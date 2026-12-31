@@ -83,15 +83,26 @@ def list_windows(visible_only: bool = True) -> List[WindowInfo]:
     return results
 
 
-def _pump_runloop(seconds: float = 0.005) -> None:
-    """Lets CoreFoundation process pending events so NSWorkspace reports the current frontmost app.
+_RUNLOOP_PUMP_MIN_INTERVAL_SEC = 0.25
+_last_runloop_pump = 0.0
+
+
+def _pump_runloop(force: bool = False) -> None:
+    """Lets CoreFoundation deliver pending events so NSWorkspace reports the current frontmost app.
 
     Headless callers (MCP stdio servers) have no running run loop, so the cached value can go stale.
+    The pump is non-blocking (0 s timeout, return after one source) and rate-limited, so hot paths
+    such as batch evaluation do not pay for it on every call.
     """
+    global _last_runloop_pump
+    now = time.monotonic()
+    if not force and now - _last_runloop_pump < _RUNLOOP_PUMP_MIN_INTERVAL_SEC:
+        return
+    _last_runloop_pump = now
     try:
         from CoreFoundation import CFRunLoopRunInMode, kCFRunLoopDefaultMode
 
-        CFRunLoopRunInMode(kCFRunLoopDefaultMode, seconds, False)
+        CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.0, True)
     except Exception:
         pass
 
@@ -220,6 +231,7 @@ def force_activate_window(hwnd: int) -> bool:
     def _is_front() -> bool:
         deadline = time.perf_counter() + 0.4
         while True:
+            _pump_runloop(force=True)
             fg = get_foreground_window()
             if fg is not None and fg.process_id == win.process_id:
                 return True

@@ -10,10 +10,9 @@ Validates Phase 2 deliverables:
 
 from __future__ import annotations
 
-from pathlib import Path
 import sys
-import time
 import unittest
+from pathlib import Path
 
 # Ensure project root is on sys.path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent.parent))
@@ -23,15 +22,7 @@ from extra.core.platform.macos.input_engine import (
     MAC_KEY_MAP,
     MAX_UNICODE_CHUNK,
     MacInputEngine,
-    atomic_clipboard_paste,
     instant_type,
-    mouse_click,
-    mouse_double_click,
-    mouse_down,
-    mouse_drag,
-    mouse_move,
-    mouse_scroll,
-    mouse_up,
     send_hotkey,
 )
 
@@ -73,14 +64,17 @@ class TestMacOSInputEngine(unittest.TestCase):
         self.assertEqual(MAC_KEY_MAP["up"], 126)
 
     def test_unicode_chunking_and_emojis(self) -> None:
-        """Asserts Unicode text chunking and UTF-16 surrogate pair preservation."""
-        self.assertEqual(MAX_UNICODE_CHUNK, 20)
+        """Asserts Unicode text chunking and UTF-16 surrogate pair preservation.
+
+        One code point per key event: many AppKit views (e.g. Calculator) read only the
+        first character of a multi-character event, which dropped digits.
+        """
+        self.assertEqual(MAX_UNICODE_CHUNK, 1)
 
         # Long text with symbols and emojis
         sample_text = "🚀 Launching yantraOS at ₹99,999 with 100% precision & 0 latency! ✨🔥"
         chunks = [
-            sample_text[i : i + MAX_UNICODE_CHUNK]
-            for i in range(0, len(sample_text), MAX_UNICODE_CHUNK)
+            sample_text[i : i + MAX_UNICODE_CHUNK] for i in range(0, len(sample_text), MAX_UNICODE_CHUNK)
         ]
 
         self.assertTrue(len(chunks) > 1)

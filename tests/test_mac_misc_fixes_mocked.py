@@ -37,16 +37,50 @@ class SnapGeometry(unittest.TestCase):
 
 
 class CaptureGuard(unittest.TestCase):
-    def test_locked_session_raises_structured_error(self):
+    def _engine(self, locked):
+        fake_cg = MagicMock()
+        fake_cg.CGSessionCopyCurrentDictionary.return_value = {"CGSSessionScreenIsLocked": locked}
+        fake_cg.CGDisplayIsAsleep.return_value = False
+        return fake_cg, cap.ScreenCaptureEngine(prefer_sck=True)
+
+    def test_locked_and_quartz_failing_raises_structured_error(self):
         from extra.core.platform.base import NoInteractiveDesktopError
 
-        fake_cg = MagicMock()
-        fake_cg.CGSessionCopyCurrentDictionary.return_value = {"CGSSessionScreenIsLocked": True}
-        with patch.object(cap, "CG", fake_cg):
-            engine = cap.ScreenCaptureEngine(prefer_sck=False)
+        fake_cg, engine = self._engine(locked=True)
+        with (
+            patch.object(cap, "CG", fake_cg),
+            patch.object(engine, "_capture_screencapturekit") as sck,
+            patch.object(engine, "_capture_quartz", side_effect=RuntimeError("no image")),
+        ):
             with self.assertRaises(NoInteractiveDesktopError) as ctx:
                 engine.capture()
+        sck.assert_not_called()  # the slow SCK path is skipped while locked/asleep
         self.assertEqual(ctx.exception.reason, "macos_locked_or_asleep")
+
+    def test_reported_asleep_but_quartz_works_still_captures(self):
+        from PIL import Image
+
+        fake_cg, engine = self._engine(locked=True)
+        img = Image.new("RGB", (4, 3))
+        with (
+            patch.object(cap, "CG", fake_cg),
+            patch.object(engine, "_capture_screencapturekit") as sck,
+            patch.object(engine, "_capture_quartz", return_value=img),
+        ):
+            res = engine.capture()
+        sck.assert_not_called()
+        self.assertEqual((res.width, res.height), (4, 3))
+
+    def test_unlocked_quartz_error_is_not_masked(self):
+        fake_cg, engine = self._engine(locked=False)
+        with (
+            patch.object(cap, "CG", fake_cg),
+            patch.object(engine, "_capture_screencapturekit", return_value=None),
+            patch.object(engine, "_capture_quartz", side_effect=RuntimeError("boom")),
+        ):
+            with self.assertRaises(RuntimeError) as ctx:
+                engine.capture()
+        self.assertEqual(str(ctx.exception), "boom")
 
 
 class ServerHelpers(unittest.TestCase):
