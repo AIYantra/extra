@@ -82,6 +82,14 @@ class CaptureGuard(unittest.TestCase):
                 engine.capture()
         self.assertEqual(str(ctx.exception), "boom")
 
+    def test_mocked_or_unknown_quartz_values_are_not_treated_as_locked(self):
+        fake_cg = MagicMock()  # every attribute returns a MagicMock, like a fully mocked CG module
+        with patch.object(cap, "CG", fake_cg):
+            self.assertFalse(cap._session_locked_or_display_asleep())
+        fake_cg.CGSessionCopyCurrentDictionary.return_value = {"CGSSessionScreenIsLocked": 1}
+        with patch.object(cap, "CG", fake_cg):
+            self.assertTrue(cap._session_locked_or_display_asleep())
+
 
 class ServerHelpers(unittest.TestCase):
     def test_prune_keeps_newest(self):

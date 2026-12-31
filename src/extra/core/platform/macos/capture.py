@@ -32,18 +32,23 @@ except ImportError:
     SCK = None
 
 
+def _is_true(value: object) -> bool:
+    """Strict truthiness for Quartz results: only a real True/1 counts (unknown means 'not locked')."""
+    return value is True or (isinstance(value, int) and not isinstance(value, bool) and value == 1)
+
+
 def _session_locked_or_display_asleep() -> bool:
-    """True when the login session is locked or the main display is asleep (capture would stall)."""
+    """True only when Quartz positively reports a locked session or a sleeping main display."""
     if CG is None:
         return False
     try:
         session = CG.CGSessionCopyCurrentDictionary()
-        if session and bool(session.get("CGSSessionScreenIsLocked", False)):
+        if session is not None and _is_true(session.get("CGSSessionScreenIsLocked", False)):
             return True
     except Exception:
         pass
     try:
-        return bool(CG.CGDisplayIsAsleep(CG.CGMainDisplayID()))
+        return _is_true(CG.CGDisplayIsAsleep(CG.CGMainDisplayID()))
     except Exception:
         return False
 
